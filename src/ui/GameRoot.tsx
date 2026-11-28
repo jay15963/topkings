@@ -12,6 +12,7 @@ import { TimeController } from "@/game/time/TimeController";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
 import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
+import { registerServiceWorker } from "@/game/pwa/registerSW";
 import TitleScreen from "./TitleScreen";
 import Astrolabe from "./hud/Astrolabe";
 import TopBar from "./hud/TopBar";
@@ -27,12 +28,12 @@ interface Core {
 }
 
 function useCore(): Core {
-  const ref = useRef<Core | null>(null);
-  if (!ref.current) {
+  // Lazy state initialiser: created once per mount, stable across renders.
+  const [core] = useState<Core>(() => {
     const bus = new Bus();
-    ref.current = { bus, time: new TimeController(bus), audio: new AudioEngine() };
-  }
-  return ref.current;
+    return { bus, time: new TimeController(bus), audio: new AudioEngine() };
+  });
+  return core;
 }
 
 async function enterFullscreenLandscape(): Promise<void> {
@@ -121,7 +122,8 @@ export default function GameRoot() {
   useEffect(() => {
     const offs = [
       bus.on("pauseChange", ({ paused, reason }) => {
-        if (reason === "visibility" || reason === "orientation") return;
+        // Menu pauses are announced by the menu's own open/close sounds.
+        if (reason === "visibility" || reason === "orientation" || reason === "menu") return;
         audio.play(paused ? (reason === "auto" ? "seal" : "pause") : "resume");
       }),
       bus.on("speedChange", ({ speed }) => audio.play("speed", { speed })),
@@ -166,6 +168,7 @@ export default function GameRoot() {
   // Persist storage for the installed PWA (iOS evicts non-persisted sites after 7 days idle).
   useEffect(() => {
     navigator.storage?.persist?.().catch(() => {});
+    registerServiceWorker();
   }, []);
 
   const onStart = useCallback(async () => {

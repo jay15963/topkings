@@ -1,0 +1,355 @@
+/* Date plate (lapis + gold leaf, illuminated season capital) and the menu button. */
+
+.root {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 0;
+  z-index: 14;
+}
+
+.plateWrap {
+  position: absolute;
+  top: calc(var(--safe-top) + 10px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  animation: dropIn 1.1s cubic-bezier(0.2, 0.85, 0.2, 1) 0.15s both;
+}
+
+@keyframes dropIn {
+  from {
+    opacity: 0;
+    transform: translateY(-26px) scale(0.96);
+    filter: blur(3px);
+  }
+}
+
+.plate {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 48px;
+  padding: 6px 20px 6px 7px;
+  border-radius: 8px;
+  white-space: nowrap;
+  color: var(--gold-bright);
+  background:
+    radial-gradient(120% 160% at 25% -10%, rgba(96, 136, 232, 0.38), transparent 58%),
+    radial-gradient(60% 120% at 100% 120%, rgba(8, 12, 40, 0.6), transparent 70%),
+    linear-gradient(180deg, #213e92 0%, #182f73 55%, #0f1d50 100%);
+  border: 1px solid #d4a94a;
+  box-shadow:
+    inset 0 0 0 2px #0d183f,
+    inset 0 0 0 3px rgba(246, 217, 138, 0.55),
+    inset 0 10px 18px rgba(255, 255, 255, 0.05),
+    0 7px 20px rgba(10, 6, 2, 0.5),
+    0 1px 0 rgba(255, 240, 200, 0.2);
+  transition: filter 0.8s ease;
+}
+
+.plate[data-paused] {
+  filter: saturate(0.82) brightness(0.95);
+}
+
+.plate::before,
+.plate::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  background: linear-gradient(135deg, #fff1c0, #d4a94a 50%, #7d5719);
+  border: 1px solid #4d360f;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.plate::before {
+  left: -6px;
+}
+
+.plate::after {
+  right: -6px;
+}
+
+.capital {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  padding: 2px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #fff3c4 0%, #e0b65a 30%, #8a6421 62%, #f0cf7a 100%);
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(77, 54, 15, 0.7);
+}
+
+.capital svg {
+  display: block;
+  border-radius: 3px;
+}
+
+.capital::after {
+  /* gold glint travelling across the capital every few seconds */
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background: linear-gradient(115deg, transparent 35%, rgba(255, 251, 232, 0.7) 50%, transparent 65%) no-repeat;
+  background-size: 250% 100%;
+  background-position: 130% 0;
+  mix-blend-mode: soft-light;
+  animation: glint 6.5s ease-in-out 2s infinite;
+}
+
+@keyframes glint {
+  0%,
+  70% {
+    background-position: 130% 0;
+  }
+  100% {
+    background-position: -40% 0;
+  }
+}
+
+.seasonGlyph {
+  opacity: 0;
+  transition: opacity 0.9s ease;
+}
+
+.capital[data-season="primavera"] .seasonGlyph[data-glyph="primavera"],
+.capital[data-season="verao"] .seasonGlyph[data-glyph="verao"],
+.capital[data-season="outono"] .seasonGlyph[data-glyph="outono"],
+.capital[data-season="inverno"] .seasonGlyph[data-glyph="inverno"] {
+  opacity: 1;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.05;
+}
+
+.line1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.year {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 18px;
+  letter-spacing: 0.05em;
+  font-variant-numeric: lining-nums;
+  background: linear-gradient(180deg, #fff8dc 0%, #f6d98a 45%, #d4a94a 78%, #b98a35 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.65));
+}
+
+.season {
+  font-family: var(--font-ink);
+  font-style: italic;
+  font-size: 18px;
+  color: #f4e7c6;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
+
+.era {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--gold);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
+
+.sep {
+  width: 5px;
+  height: 5px;
+  background: var(--gold);
+  transform: rotate(45deg);
+  box-shadow: 0 0 4px rgba(246, 217, 138, 0.6);
+  flex: none;
+}
+
+.line2 {
+  display: block;
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition:
+    max-height 0.45s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.4s ease,
+    margin 0.45s ease;
+}
+
+.plate[data-day] .line2 {
+  max-height: 20px;
+  opacity: 1;
+  margin-top: 3px;
+}
+
+.day {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 14px;
+  color: #e9d8b0;
+  letter-spacing: 0.02em;
+}
+
+/* Pause ribbon hanging under the plate. */
+.ribbon {
+  position: relative;
+  z-index: 0;
+  margin-top: -4px;
+  opacity: 0;
+  transform: translateY(-100%) scaleY(0.4);
+  transform-origin: top center;
+  filter: drop-shadow(0 3px 4px rgba(10, 6, 2, 0.5));
+  transition:
+    transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1),
+    opacity 0.25s ease;
+}
+
+.ribbon[data-show] {
+  opacity: 1;
+  transform: none;
+}
+
+.ribbonText {
+  display: block;
+  min-height: 24px;
+  padding: 7px 24px 5px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 10.5px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #fff1d6;
+  text-shadow: 0 1px 0 rgba(60, 10, 0, 0.6);
+  background: linear-gradient(180deg, #d9502f 0%, #b23218 60%, #8e2410 100%);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 55%, 100% 100%, 0 100%, 10px 55%);
+}
+
+.ribbon[data-auto] .ribbonText {
+  background: linear-gradient(180deg, #a8301b 0%, #7f1f0f 100%);
+}
+
+/* Menu button (top right; top left in the mirrored layout). */
+.menuButton {
+  position: absolute;
+  top: calc(var(--safe-top) + 10px);
+  right: calc(var(--safe-right) + 12px);
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  pointer-events: auto;
+  background: radial-gradient(circle at 38% 30%, #3b62c8 0%, #1f3a8a 52%, #0f1d4f 100%);
+  box-shadow:
+    0 0 0 2px #d4a94a,
+    0 0 0 3.5px #4d360f,
+    inset 0 2px 4px rgba(255, 255, 255, 0.2),
+    inset 0 -4px 7px rgba(0, 0, 0, 0.45),
+    0 6px 14px rgba(10, 6, 2, 0.55);
+  transition:
+    transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1),
+    box-shadow 0.3s ease;
+  animation: dropIn 1.1s cubic-bezier(0.2, 0.85, 0.2, 1) 0.3s both;
+}
+
+.root[data-left] .menuButton {
+  right: auto;
+  left: calc(var(--safe-left) + 12px);
+}
+
+.menuButton:hover {
+  transform: scale(1.07);
+  box-shadow:
+    0 0 0 2px #f6d98a,
+    0 0 0 3.5px #4d360f,
+    inset 0 2px 4px rgba(255, 255, 255, 0.25),
+    inset 0 -4px 7px rgba(0, 0, 0, 0.45),
+    0 6px 14px rgba(10, 6, 2, 0.55),
+    0 0 22px rgba(246, 217, 138, 0.45);
+}
+
+.menuButton:active {
+  transform: scale(0.94);
+}
+
+.menuButton[aria-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.menuButton:focus-visible {
+  outline: 2px solid #fff1c0;
+  outline-offset: 4px;
+}
+
+.menuLine line {
+  stroke: #f6d98a;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+
+.menuLine path {
+  fill: #f6d98a;
+}
+
+.menuButton:hover .menuLine {
+  animation: shimmer 0.9s ease;
+}
+
+@keyframes shimmer {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 900px), (max-height: 430px) {
+  .plate {
+    min-height: 42px;
+    gap: 9px;
+    padding: 5px 16px 5px 6px;
+  }
+  .capital {
+    width: 33px;
+    height: 33px;
+  }
+  .year,
+  .season {
+    font-size: 15.5px;
+  }
+  .era {
+    font-size: 10.5px;
+  }
+  .day {
+    font-size: 12.5px;
+  }
+  .line1 {
+    gap: 7px;
+  }
+}
+
+@media (max-width: 640px) {
+  .era,
+  .eraSep {
+    display: none;
+  }
+}

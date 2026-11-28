@@ -1,0 +1,546 @@
+/* O Astrolábio — gold leaf, lapis lazuli and watercolour. The instrument centre sits 74 px
+   (24 px clear zone + 50 px instrument radius) from the right/bottom edges plus the safe area. */
+
+.root {
+  position: absolute;
+  width: 320px;
+  height: 320px;
+  right: calc(var(--safe-right) + 74px - 160px);
+  bottom: calc(var(--safe-bottom) + 74px - 160px);
+  z-index: 12;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+  animation: arrive 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.root[data-left] {
+  right: auto;
+  left: calc(var(--safe-left) + 74px - 160px);
+}
+
+@media (max-height: 360px) {
+  .root {
+    transform: scale(0.86);
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 40px 40px;
+    rotate: -12deg;
+  }
+}
+
+.root[data-left] {
+  animation-name: arriveLeft;
+}
+
+@keyframes arriveLeft {
+  from {
+    opacity: 0;
+    translate: -40px 40px;
+    rotate: 12deg;
+  }
+}
+
+.layer {
+  position: absolute;
+  pointer-events: none;
+}
+
+.layer svg,
+.moons,
+.ui {
+  display: block;
+  overflow: visible;
+}
+
+/* ---------------------------------------------------------------- calendar ring */
+
+.ring {
+  transition: transform 1.8s cubic-bezier(0.45, 0.05, 0.2, 1);
+}
+
+.root[data-southern] .ring {
+  transform: rotate(180deg);
+}
+
+.hand {
+  will-change: transform;
+}
+
+/* ---------------------------------------------------------------- rim sheen */
+
+.sheen {
+  opacity: 0.6;
+  mix-blend-mode: screen;
+  will-change: transform;
+  animation: spin 11s linear infinite;
+  transition: opacity 0.8s ease;
+}
+
+.root[data-paused] .sheen {
+  animation-play-state: paused;
+  opacity: 0.22;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.specks {
+  mix-blend-mode: screen;
+}
+
+.twinkle {
+  animation: twinkle 3.4s ease-in-out infinite;
+}
+
+.root[data-paused] .twinkle {
+  animation-play-state: paused;
+}
+
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ---------------------------------------------------------------- sun / eclipse */
+
+.sun {
+  will-change: transform;
+  transition:
+    opacity 0.8s ease,
+    filter 0.8s ease;
+}
+
+.root[data-paused] .sun {
+  opacity: 0.5;
+  filter: saturate(0.7) brightness(0.85);
+}
+
+.corona {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity 0.5s ease,
+    transform 0.6s ease;
+}
+
+.root[data-paused] .corona {
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 1s ease 0.45s,
+    transform 1.3s cubic-bezier(0.2, 0.8, 0.2, 1) 0.4s;
+}
+
+.coronaGlow,
+.coronaRays {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+
+.coronaGlow {
+  background: radial-gradient(
+    circle,
+    transparent 0 10.4px,
+    rgba(255, 252, 232, 0.98) 11.3px,
+    rgba(252, 228, 160, 0.8) 13px,
+    rgba(236, 188, 92, 0.42) 18px,
+    rgba(212, 169, 74, 0.15) 26px,
+    transparent 34px
+  );
+  animation: pulse 3.4s ease-in-out infinite;
+}
+
+.coronaRays {
+  background: repeating-conic-gradient(
+    from 6deg,
+    rgba(255, 238, 178, 0.7) 0deg 2.5deg,
+    rgba(255, 238, 178, 0) 2.5deg 9deg,
+    rgba(255, 238, 178, 0.38) 9deg 10.5deg,
+    rgba(255, 238, 178, 0) 10.5deg 20deg
+  );
+  -webkit-mask: radial-gradient(circle, transparent 0 10.5px, #000 12px, rgba(0, 0, 0, 0.55) 21px, transparent 34px);
+  mask: radial-gradient(circle, transparent 0 10.5px, #000 12px, rgba(0, 0, 0, 0.55) 21px, transparent 34px);
+  animation:
+    raySpin 48s linear infinite,
+    pulse 3.4s ease-in-out infinite reverse;
+}
+
+.root:not([data-paused]) .coronaGlow,
+.root:not([data-paused]) .coronaRays {
+  animation-play-state: paused;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    scale: 1;
+    opacity: 0.82;
+  }
+  50% {
+    scale: 1.1;
+    opacity: 1;
+  }
+}
+
+@keyframes raySpin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.eclipseMoon {
+  transform: translateX(46px);
+  transition: transform 0.7s cubic-bezier(0.5, 0, 0.75, 0);
+}
+
+.root[data-paused] .eclipseMoon {
+  transform: translateX(0);
+  transition: transform 1s cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.diamond {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.root[data-paused] .diamond {
+  animation: diamond 1.2s ease-out 0.75s both;
+}
+
+@keyframes diamond {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
+
+/* Wax seal on an automatic pause. */
+.sealRipple {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 2.5px solid rgba(194, 56, 31, 0.95);
+  box-shadow:
+    0 0 22px rgba(194, 56, 31, 0.65),
+    inset 0 0 16px rgba(246, 217, 138, 0.55);
+  animation: ripple 1.4s cubic-bezier(0.15, 0.7, 0.2, 1) forwards;
+}
+
+@keyframes ripple {
+  0% {
+    transform: scale(0.5);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+/* ---------------------------------------------------------------- moons */
+
+.spark {
+  position: absolute;
+  left: 149px;
+  top: 149px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  background: radial-gradient(
+    circle,
+    #fffef6 0 16%,
+    rgba(255, 236, 170, 0.95) 28%,
+    rgba(232, 186, 90, 0.4) 52%,
+    transparent 72%
+  );
+}
+
+.moonGlow {
+  position: absolute;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(
+    circle,
+    rgba(255, 244, 200, 0.95) 0 24%,
+    rgba(246, 217, 138, 0.5) 40%,
+    rgba(212, 169, 74, 0.14) 58%,
+    transparent 71%
+  );
+  opacity: 0;
+  transform: scale(0.65);
+  transition:
+    opacity 0.5s ease,
+    transform 0.7s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+.moonGlow[data-state="lit"] {
+  opacity: 0.2;
+  transform: scale(0.78);
+}
+
+.moonGlow[data-hover] {
+  opacity: 0.55;
+  transform: scale(0.95);
+}
+
+.moonGlow[data-state="active"] {
+  opacity: 1;
+  transform: scale(1);
+  animation: breathe 3.6s ease-in-out infinite;
+}
+
+.root[data-paused] .moonGlow[data-state="active"] {
+  opacity: 0.38;
+  animation-play-state: paused;
+}
+
+.root[data-lagging] .moonGlow[data-state="active"] {
+  animation: lag 0.9s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    scale: 1;
+  }
+  50% {
+    scale: 1.13;
+  }
+}
+
+@keyframes lag {
+  0%,
+  100% {
+    scale: 1;
+    filter: none;
+  }
+  50% {
+    scale: 0.92;
+    filter: hue-rotate(-18deg) saturate(1.6);
+  }
+}
+
+.flare {
+  position: absolute;
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  background:
+    radial-gradient(circle, rgba(255, 255, 246, 0.95) 0 9%, rgba(255, 236, 170, 0.6) 22%, transparent 48%),
+    repeating-conic-gradient(rgba(255, 240, 200, 0.55) 0deg 2.5deg, transparent 2.5deg 30deg);
+  -webkit-mask: radial-gradient(circle, #000 0 30%, transparent 70%);
+  mask: radial-gradient(circle, #000 0 30%, transparent 70%);
+}
+
+.flare[data-on] {
+  animation: flare 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes flare {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) rotate(0deg);
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7) rotate(30deg);
+  }
+}
+
+.moons {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.6s ease,
+    filter 0.6s ease;
+}
+
+.root[data-paused] .moons {
+  filter: saturate(0.75) brightness(0.92);
+}
+
+.moon {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform 0.5s cubic-bezier(0.3, 1.7, 0.45, 1),
+    opacity 0.45s ease;
+  outline: none;
+}
+
+.moon[data-state="active"] {
+  transform: scale(1.14);
+}
+
+.moon[data-hover] {
+  transform: scale(1.08);
+}
+
+.moon[data-state="active"][data-hover] {
+  transform: scale(1.2);
+}
+
+.moon[data-pressed] {
+  transform: scale(0.93);
+  transition-duration: 0.12s;
+}
+
+.moonDark {
+  fill: #121937;
+  stroke: rgba(246, 217, 138, 0.38);
+  stroke-width: 0.5;
+}
+
+.moonLit {
+  transition: opacity 0.45s ease;
+}
+
+.moon[data-state="dim"] .moonLit {
+  opacity: 0.42;
+}
+
+.moon[data-state="dim"] .moonRim {
+  opacity: 0.7;
+}
+
+.moon[data-state="lit"] .moonLit {
+  opacity: 0.85;
+}
+
+.moonRim {
+  transition: stroke-width 0.3s ease;
+}
+
+.moon[data-state="active"] .moonRim {
+  stroke-width: 2.8;
+}
+
+.moon:focus-visible .moonRim {
+  stroke: #fffbe8;
+  stroke-width: 3.2;
+}
+
+.halo {
+  opacity: 0.7;
+}
+
+.moon[data-state="active"] .halo {
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------------- interaction */
+
+.ui {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.hit {
+  fill: transparent;
+  pointer-events: all;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.longRing {
+  fill: none;
+  stroke: #fff1c0;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dashoffset: var(--circ);
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 4px rgba(246, 217, 138, 0.95));
+  transition:
+    stroke-dashoffset 0.12s ease,
+    opacity 0.15s ease;
+}
+
+.longRing[data-on] {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition:
+    stroke-dashoffset 0.41s linear,
+    opacity 0.1s ease;
+}
+
+.drag {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.drag[data-on] {
+  opacity: 1;
+}
+
+.drag line {
+  stroke: #fff1c0;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 4 5;
+  filter: drop-shadow(0 0 3px rgba(246, 217, 138, 0.95));
+}
+
+.drag[data-on] line {
+  animation: dash 0.55s linear infinite;
+}
+
+.drag circle {
+  fill: #fffbe8;
+  filter: drop-shadow(0 0 5px rgba(246, 217, 138, 1));
+  transition: r 0.2s ease;
+}
+
+.drag[data-target] circle {
+  r: 7px;
+  fill: rgba(255, 251, 232, 0.35);
+  stroke: #fffbe8;
+  stroke-width: 1.5;
+}
+
+@keyframes dash {
+  to {
+    stroke-dashoffset: -9;
+  }
+}

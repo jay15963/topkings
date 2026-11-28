@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TopKings design</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE document: the team's source of truth, edited to be scanned, set like a codex folio
+   IDEA an illuminated atlas codex from the Era do Lume: parchment plate, piano-key neatline, gold leaf
+   PICTURE the four phases as a dotted route on an old map, gold-leaf milestone seals, M0 shimmering
+   COLOUR parchment ground, iron-gall ink #3b2a1a, lapis lazuli, vermilion route, gold leaf; night = ultramarine + gold
+   TYPE Cinzel (display) + Cormorant Garamond (text)
+   LAYOUT laptop: title top-left, compass rose top-right, phase route across the full width; phone: title, then phases down a margin route */
+:root{color-scheme:light dark;
+--bg:light-dark(#efe0bc,#0b1431);
+--bg2:light-dark(#e7d3a6,#111c45);
+--ink:light-dark(#3b2a1a,#eee2c2);
+--soft:light-dark(#674f35,#b8b29c);
+--lapis:light-dark(#1d3a8a,#a9bdff);
+--lapisf:light-dark(#1d3a8a,#1a2f78);
+--verm:light-dark(#b3301a,#ff8a6a);
+--gold:light-dark(#a8781e,#e3b955);
+--rule:light-dark(#c7ad7c,#2b3a70);
+--nav:light-dark(#1d3a8a,#060c24);
+--navink:#f3e7c9;
+--seal:#3b2a1a;
+--leaf:linear-gradient(135deg,#8a5d12 0%,#d7a945 28%,#f7df92 46%,#c18f2f 64%,#8a5d12 100%);
+--grain:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='a'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .23 0 0 0 0 .15 0 0 0 0 .07 0 0 0 .13 0'/%3E%3C/filter%3E%3Cfilter id='b'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .3 0 0 0 0 .1 0 0 0 .16 -.04'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23b)'/%3E%3Crect width='100%25' height='100%25' filter='url(%23a)'/%3E%3C/svg%3E")}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+:root[data-theme=dark]{--grain:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='a'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .9 0 0 0 0 .85 0 0 0 0 .6 0 0 0 .06 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23a)'/%3E%3C/svg%3E")}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--grain:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='a'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .9 0 0 0 0 .85 0 0 0 0 .6 0 0 0 .06 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23a)'/%3E%3C/svg%3E")}}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+body{margin:0;background-color:var(--bg);background-image:var(--grain);color:var(--ink);font:500 18px/1.5 "Cormorant Garamond","EB Garamond",Garamond,"Palatino Linotype",Georgia,serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3,h4{font-family:Cinzel,"Palatino Linotype",Palatino,Georgia,serif;line-height:1.05;letter-spacing:-.01em;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,54px);font-weight:700}
+h2{font-size:clamp(30px,3.8vw,44px);font-weight:700;margin-bottom:14px}
+h3{font-size:21px;font-weight:600;margin:26px 0 10px;color:var(--lapis)}
+h4{font-size:17px;font-weight:600;margin:18px 0 8px}
+p{margin:0 0 12px}
+a{color:var(--lapis)}
+b,strong{font-weight:700}
+em{font-style:italic}
+.in{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));border-top:3px double var(--rule)}
+.dek{font-style:italic;font-size:20px;color:var(--soft);max-width:68ch}
+.cap{max-width:72ch}
+.in>p,.in>.note{max-width:78ch}
+.cap::first-letter{font-family:Cinzel,"Palatino Linotype",Palatino,Georgia,serif;font-weight:700;font-style:normal;float:left;font-size:3.3em;line-height:.82;padding:.14em .16em .1em;margin:.08em .16em 0 0;color:#f4dc93;background:#1d3a8a;border:2px solid #c99a35;box-shadow:inset 0 0 0 2px #1d3a8a,inset 0 0 0 3px #e9c66a}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:8px 56px;align-items:start}
+.flow{columns:2 360px;column-gap:56px;column-rule:1px solid var(--rule)}
+.flow>*,.flow li{break-inside:avoid}
+ul,ol{margin:0 0 14px;padding-left:1.25em}
+li{margin:0 0 7px}
+ul>li{list-style:none;position:relative}
+ul>li::before{content:"";position:absolute;left:-1em;top:.62em;width:.38em;height:.38em;background:var(--leaf);transform:rotate(45deg);box-shadow:0 0 0 1px color-mix(in srgb,var(--gold) 50%,transparent)}
+ol>li::marker{font-family:Cinzel,"Palatino Linotype",Palatino,Georgia,serif;font-weight:700;color:var(--verm)}
+.num{font-variant-numeric:lining-nums tabular-nums}
+.nw{white-space:nowrap}
+.scroll,pre{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin:6px 0 16px;font-variant-numeric:lining-nums}
+th{text-align:left;font:700 16px/1.2 "Cormorant Garamond",Georgia,serif;color:var(--soft);padding:8px 12px 8px 0;border-bottom:1.5px solid var(--ink);vertical-align:bottom}
+td{padding:8px 12px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+td:first-child{font-weight:700}
+.r{text-align:right}
+.moon{width:22px;height:22px;vertical-align:-5px;margin-right:6px;flex:none}
+.v{display:inline-block;font:700 15px/1 "Cormorant Garamond",Georgia,serif;padding:5px 9px 4px;border-radius:999px;white-space:nowrap}
+.vp{background:var(--verm);color:#fff6e6}
+.vf{background:var(--lapisf);color:#f3e7c9}
+.va{background:var(--leaf);color:#3b2a1a}
+pre{margin:0;padding:16px 18px;background:var(--bg2);border:1px solid var(--rule);border-radius:4px;font:13.5px/1.35 ui-monospace,Consolas,"Cascadia Mono",Menlo,monospace;color:var(--ink)}
+code{font-family:ui-monospace,Consolas,Menlo,monospace;font-size:.84em;overflow-wrap:anywhere}
+pre code{font-size:inherit;overflow-wrap:normal}
+.codebox{margin:8px 0 16px}
+.cbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.cbar span{font-style:italic;color:var(--soft)}
+.copy{min-height:44px;padding:0 16px;font:600 16px "Cormorant Garamond",Georgia,serif;color:var(--ink);background:transparent;border:1px solid var(--ink);border-radius:999px;cursor:pointer}
+.copy:hover{background:var(--bg2)}
+.copy:focus-visible,.toc a:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.note{font-size:16px;font-style:italic;color:var(--soft)}
+.panel{background:var(--bg2);border:1px solid var(--rule);border-radius:4px;padding:16px 20px 6px}
+
+/* hero plate */
+.hero{position:relative;padding:clamp(34px,4.6vw,64px) max(5vw,30px,env(safe-area-inset-right,0px)) clamp(30px,4vw,52px) max(5vw,30px,env(safe-area-inset-left,0px));background:radial-gradient(ellipse 120% 90% at 50% 40%,transparent 55%,color-mix(in srgb,var(--ink) 14%,transparent))}
+.hero>svg.frame{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.hero .in{position:relative}
+.head{max-width:760px}
+.sum{font-size:clamp(19px,1.8vw,22px);margin:14px 0 6px;max-width:58ch}
+.meta{font-size:16px;font-style:italic;color:var(--soft);margin:0}
+.trk-h{font-size:22px;font-weight:600;margin:clamp(26px,3vw,40px) 0 14px;color:var(--lapis)}
+.track{position:relative;display:grid;gap:0 18px}
+.track>svg{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;overflow:visible}
+.ph{border:1px solid var(--rule);border-radius:4px;padding:16px 16px 6px}
+.ph.cur{background:color-mix(in srgb,var(--gold) 13%,var(--bg));border-color:var(--gold)}
+.seal{position:relative;z-index:2;width:68px;height:68px;border-radius:50%;display:grid;place-items:center;font:700 21px/1 Cinzel,"Palatino Linotype",Palatino,Georgia,serif;color:var(--lapis);background:var(--bg);border:2px solid var(--ink);box-shadow:0 0 0 4px var(--bg),0 0 0 5px var(--rule);margin-bottom:14px}
+.cur .seal{color:var(--seal);background:var(--leaf);border-color:#6f4a0e;box-shadow:0 0 0 4px var(--bg),0 0 0 5.5px var(--gold),0 3px 0 5px color-mix(in srgb,#3b2a1a 18%,transparent);overflow:visible}
+.cur .seal span{position:relative;z-index:1}
+.cur .seal::after{content:"";position:absolute;inset:0;border-radius:50%;background:linear-gradient(115deg,transparent 36%,rgba(255,251,226,.9) 50%,transparent 64%) no-repeat;background-size:260% 100%;background-position:160% 0;animation:shine 3.6s ease-in-out infinite}
+.cur .seal::before{content:"";position:absolute;inset:-9px;border-radius:50%;border:1.5px solid var(--gold);opacity:0;animation:halo 3.6s ease-out infinite}
+@keyframes shine{0%{background-position:160% 0}55%,100%{background-position:-60% 0}}
+@keyframes halo{0%{transform:scale(.9);opacity:.85}70%,100%{transform:scale(1.25);opacity:0}}
+.nm{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-bottom:12px}
+.nm h3{margin:0;font-size:22px;color:var(--ink)}
+.st{font:700 15px/1 "Cormorant Garamond",Georgia,serif;padding:5px 10px 4px;border-radius:999px;border:1px solid var(--soft);color:var(--soft);white-space:nowrap}
+.cur .st{background:var(--leaf);border-color:#8a5d12;color:#3b2a1a}
+.exit{border-top:1.5px solid var(--ink);border-bottom:1px solid var(--rule);padding:10px 0 8px;margin-bottom:12px}
+.exit>b{display:block;font:600 14px/1.2 Cinzel,"Palatino Linotype",Palatino,Georgia,serif;color:var(--verm);margin-bottom:4px}
+.exit p{margin:0 0 4px}
+.exit .note{margin-top:6px}
+.del>b{display:block;font:600 14px/1.2 Cinzel,"Palatino Linotype",Palatino,Georgia,serif;color:var(--soft);margin-bottom:6px}
+.del ul{font-size:16.5px;line-height:1.35}
+.del li{margin-bottom:6px}
+.in>.qbar{margin:22px 0 0;padding:14px 18px;background:var(--lapisf);color:#f3e7c9;border-radius:4px;font-size:18px;max-width:none}
+.qbar b{color:#f4d98a}
+@media(min-width:1100px){
+.track{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:auto auto auto auto}
+.ph{display:grid;grid-row:span 4;grid-template-rows:subgrid;align-content:start}
+.head{padding-right:240px;max-width:1000px}
+}
+@media(max-width:1099px){
+.del ul{columns:2 200px;column-gap:32px}
+.track{grid-template-columns:minmax(0,1fr);gap:14px}
+.ph{display:grid;grid-template-columns:60px minmax(0,1fr);column-gap:16px}
+.ph>*{grid-column:2}
+.ph>.seal{grid-column:1;grid-row:1/span 3;width:58px;height:58px;font-size:18px}
+
+}
+
+/* section links */
+.toc{background:var(--nav);position:relative;z-index:5;border-top:2px solid #c99a35;border-bottom:2px solid #c99a35}
+.toc .scroll{display:flex;max-width:1240px;margin:0 auto;padding:0 max(5vw,16px);scrollbar-width:thin}
+.toc a{flex:none;display:flex;align-items:center;min-height:46px;padding:0 9px;color:var(--navink);text-decoration:none;font:600 17px "Cormorant Garamond",Georgia,serif;white-space:nowrap;border-bottom:3px solid transparent}
+.toc a:hover{border-bottom-color:#e9c66a}
+.toc a.on{border-bottom-color:#e9c66a;color:#f4d98a}
+@media(min-width:900px){.toc{position:sticky;top:0}}
+
+/* small graphics */
+.zoom{margin:10px 0 6px}
+.zb{display:flex;height:44px;border-radius:3px;overflow:hidden;border:1px solid var(--ink)}
+.zb i{display:flex;align-items:center;justify-content:center;font:600 15px Cinzel,"Palatino Linotype",Palatino,Georgia,serif;font-style:normal;color:#f3e7c9;white-space:nowrap}
+.zt{position:relative;height:24px;font-size:15px;color:var(--soft)}
+.zt span{position:absolute;top:4px;transform:translateX(-50%);white-space:nowrap}
+.zt span:first-child{transform:none}
+.zt span:last-child{transform:translateX(-100%)}
+dl{margin:8px 0 14px}
+dt{font-weight:700;font-family:Cinzel,"Palatino Linotype",Palatino,Georgia,serif;font-size:16px;margin-top:10px}
+dd{margin:2px 0 0}
+.bars{display:grid;grid-template-columns:max-content minmax(0,1fr) 2.6em;gap:6px 12px;align-items:center;margin:8px 0 12px}
+.bars span{font-weight:600}
+.bars s{display:block;height:14px;text-decoration:none;background:linear-gradient(90deg,var(--lapisf),color-mix(in srgb,var(--lapisf) 70%,var(--verm)));border-radius:0 3px 3px 0;width:var(--w)}
+.bars em{font-style:normal;text-align:right;font-variant-numeric:lining-nums tabular-nums;font-weight:700}
+.tl{position:relative;height:10px;margin:8px 0 2px;border-bottom:1px solid var(--soft)}
+.tl i{position:absolute;bottom:-4px;height:8px;left:var(--a);width:var(--w,8px);margin-left:-4px;background:var(--leaf);border-radius:4px;border:1px solid #8a5d12}
+.tl i.z{background:var(--verm);border-color:var(--verm)}
+.swatches{display:flex;flex-wrap:wrap;gap:10px 22px;margin:4px 0 18px;padding:0;list-style:none}
+.swatches li{display:flex;align-items:center;gap:10px;margin:0}
+.swatches li::before{display:none}
+.swatches i{width:30px;height:30px;border-radius:50%;border:1.5px solid var(--ink);flex:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px;padding:0;margin:8px 0 14px}
+.chips li{margin:0;padding:6px 14px 5px;border:1.5px dashed var(--soft);border-radius:999px;font-weight:600}
+.chips li::before{display:none}
+footer{background:var(--nav);color:#f3e7c9;border-top:2px solid #c99a35}
+footer p{margin:0;font-style:italic}
+@media(max-width:600px){
+body{font-size:17.5px}
+table{font-size:16px}
+th,td{padding:6px 8px 6px 0}
+.stack thead{display:none}
+.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}
+.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.4em;text-align:start}
+.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.4em;white-space:normal;font-weight:600;color:var(--soft)}
+.stack td:empty{display:none}
+.flow{column-rule:none}
+.cap::first-letter{font-size:2.8em}
+}
+@media(prefers-reduced-motion:reduce){
+html{scroll-behavior:auto}
+.cur .seal::after,.cur .seal::before{animation:none}
+.cur .seal::before{opacity:0}
+}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<defs>
+<mask id="k1"><path d="M12 3a9 9 0 0 1 0 18z" fill="#fff"/><ellipse cx="12" cy="12" rx="6.4" ry="9.4" fill="#000"/></mask>
+<mask id="k2"><path d="M12 3a9 9 0 0 1 0 18z" fill="#fff"/><ellipse cx="12" cy="12" rx="2.6" ry="9.4" fill="#000"/></mask>
+<mask id="k3"><path d="M12 3a9 9 0 0 1 0 18z" fill="#fff"/><ellipse cx="12" cy="12" rx="5.2" ry="9" fill="#fff"/></mask>
+</defs>
+<symbol id="mo0" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10.6" style="fill:none;stroke:var(--gold);stroke-width:1.6"/><circle cx="12" cy="12" r="8" style="fill:var(--ink)"/></symbol>
+<symbol id="mo1" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" style="fill:none;stroke:var(--soft);stroke-width:.8"/><circle cx="12" cy="12" r="9" mask="url(#k1)" style="fill:var(--gold)"/></symbol>
+<symbol id="mo2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" style="fill:none;stroke:var(--soft);stroke-width:.8"/><circle cx="12" cy="12" r="9" mask="url(#k2)" style="fill:var(--gold)"/></symbol>
+<symbol id="mo3" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" style="fill:none;stroke:var(--soft);stroke-width:.8"/><circle cx="12" cy="12" r="9" mask="url(#k3)" style="fill:var(--gold)"/></symbol>
+<symbol id="mo4" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" style="fill:var(--gold)"/></symbol>
+<symbol id="mo5" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.4" style="fill:var(--gold)"/><circle cx="12" cy="12" r="10.6" style="fill:none;stroke:var(--gold);stroke-width:1.2;stroke-dasharray:1.6 1.6"/></symbol>
+</svg>
+
+<header class="hero" id="fases">
+<svg class="frame" id="frame" aria-hidden="true"></svg>
+<div class="in">
+<div class="head">
+<h1>TopKings — Design do Jogo</h1>
+<p class="sum">O trilho do projeto e o design completo da Era do Lume. Toda decisão nova entra no GDD antes de virar código.</p>
+<p class="meta">Título provisório; subtítulo do protótipo: A Era do Lume. Fonte da verdade: docs/GDD.md, revisão de 28/11/2026.</p>
+</div>
+
+<h2 class="trk-h">Fases de desenvolvimento: o trilho</h2>
+<div class="track" id="track">
+<svg id="route" aria-hidden="true"></svg>
+
+<article class="ph cur">
+<div class="seal"><span>M0</span></div>
+<div class="nm"><h3>Terra Bela</h3><span class="st">em andamento</span></div>
+<div class="exit"><b>Critério de saída</b><p>60 fps no PC, ≥45 fps em celular intermediário; zoom do globo inteiro até ~150 km sem “pipocar”; tudo com som.</p></div>
+<div class="del"><b>Entrega</b><ul>
+<li>Mapa real da Terra em estilo manuscrito iluminado: relevo, água animada, costas com tinta, rios, Nascentes e Veios de Lume, nuvens, dia/noite com constelações</li>
+<li>Pan, zoom e pinça com volta ao mundo</li>
+<li><b>Astrolábio</b> (pausa + 5 velocidades) com calendário a.S., estações e Leis do Tempo</li>
+<li>Fila de avisos</li>
+<li>Trilha sonora e efeitos procedurais</li>
+<li>Tela de título</li>
+<li>PWA instalável</li>
+<li>Deploy GitHub Pages</li>
+</ul></div>
+</article>
+
+<article class="ph">
+<div class="seal"><span>M1</span></div>
+<div class="nm"><h3>Atlas Vivo</h3><span class="st">pendente</span></div>
+<div class="exit"><b>Critério de saída</b><p>4000 a.S. → 0 em ~17 min na vel. 5 num celular; ≥30 nascimentos de civs visíveis; alguém de fora assiste 2 min e diz que “parece vivo”.</p><p class="note">Divergência no GDD: com vel. 5 = 1 ano/s, 4000 anos levam ~67 min.</p></div>
+<div class="del"><b>Entrega</b><ul>
+<li>~150 bandos semeados por fertilidade</li>
+<li>Campo de influência (“tinta viva”) num Worker</li>
+<li>Nascimento de civs: união tribal com carimbo, secessão com rachadura, colonização da IA</li>
+<li>Nomes, bandeiras, cores OKLCH, rótulos curvos</li>
+<li>Lume capturável e Nascentes que se esgotam</li>
+<li>1 Nume por civ que se divide com a língua</li>
+<li>Ermos com Rascunhos fixos</li>
+<li>Névoa de pergaminho do jogador</li>
+<li>Crônica com toque-para-voar</li>
+<li>A Lacuna crescendo no céu</li>
+<li>Fim mínimo no Ano 0 (varredura sépia + Crônica + Legado)</li>
+<li>Harness headless de tuning</li>
+</ul></div>
+</article>
+
+<article class="ph">
+<div class="seal"><span>M2</span></div>
+<div class="nm"><h3>A Coroa</h3><span class="st">pendente</span></div>
+<div class="exit"><b>Critério de saída</b><p>Uma campanha de 1000 anos jogável de ponta a ponta no celular.</p></div>
+<div class="del"><b>Entrega</b><ul>
+<li>Jogar como dinastia</li>
+<li>Exércitos com rota/ETA/confirmação, HPA* + splines, zonas de controle, posturas</li>
+<li>Bolha e cartão de batalha com Tormenta/Tremor</li>
+<li>Cercos, ocupação hachurada, colonos</li>
+<li>Economia (Comida, Riqueza, Mão de obra, Autoridade)</li>
+<li>IA de guerra com as mesmas ordens do jogador</li>
+<li>Profecia</li>
+<li>Rei-Nume e Mandato</li>
+<li>Heróis e Semideuses</li>
+<li>Caçar/domar Rascunhos</li>
+<li>Relicários</li>
+<li>Juramento do Silêncio</li>
+</ul></div>
+</article>
+
+<article class="ph">
+<div class="seal"><span>M3</span></div>
+<div class="nm"><h3>Profundidade</h3><span class="st">pendente</span></div>
+<div class="exit"><b>Critério de saída</b><p>Protótipo completo 4000 a.S. → Ano 0.</p></div>
+<div class="del"><b>Entrega</b><ul>
+<li>Ideias como frentes (24), Escolas × Engenho × Mãos Nuas</li>
+<li>Sucessão e guerra civil, casamento e união pessoal, federações, independência colonial</li>
+<li>Panteões completos, Cisma, sincretismo, Numes Apagados</li>
+<li>Campo de Fé na GPU</li>
+<li>Suprimento, estações e atrito</li>
+<li>Saara Verde</li>
+<li>Minguante, Elipse, Século Calado</li>
+<li>Cinemática completa do Silêncio, Desmandato e Juízo</li>
+<li>Livro do Silêncio com timelapse exportável</li>
+<li>Save/load</li>
+<li>Build Android</li>
+</ul></div>
+</article>
+</div>
+
+<p class="qbar"><b>Barra de qualidade em todas as fases:</b> o jogo deve ser <em>magnífico</em> em beleza, efeitos, sons e animações. Nada é “placeholder feio”: se algo entra na tela, entra bonito, animado e com som.</p>
+</div>
+</header>
+
+<nav class="toc" aria-label="Seções do documento"><div class="scroll">
+<a href="#fases">Fases</a><a href="#visao">Visão e pilares</a><a href="#tempo">Controle do tempo</a><a href="#mapa">Mapa e fronteiras</a><a href="#civs">Civilizações</a><a href="#dinastia">Dinastia</a><a href="#economia">Economia e Ideias</a><a href="#guerra">Guerra</a><a href="#lore">Lore</a><a href="#arte">Direção de arte</a><a href="#som">Som</a><a href="#tec">Tecnologia</a><a href="#creditos">Créditos</a><a href="#fora">Fora do protótipo</a>
+</div></nav>
+
+<main>
+
+<section class="band" id="visao"><div class="in">
+<h2>Visão e pilares</h2>
+<p class="cap">Um <b>grand strategy em tempo real, 2D, no mapa real da Terra</b>, para navegador em tela cheia e PWA instalável (celular primeiro, paisagem). Civilizações <b>não são históricas</b>: nascem proceduralmente a partir de 4000 a.S. por uniões, revoltas, colonização e fusão de tribos. O jogador é uma <b>dinastia</b>. O mundo começa <b>mágico</b> (Era do Lume), perde a magia no <b>Dia 0</b> (o Silêncio) e, nas eras futuras, vai de máquinas a vapor até o cosmos em busca da magia perdida.</p>
+<h3>Pilares</h3>
+<ol class="flow">
+<li><b>Terra real, nomes inventados.</b> Geografia de dados públicos; todo nome é procedural.</li>
+<li><b>Sem províncias, sem hexágonos.</b> Território é um campo contínuo: fronteiras de <b>tinta viva</b> que escorrem, preenchem espaço e racham.</li>
+<li><b>Civilizações nascem.</b> Nove caminhos de nascimento; a história é emergente e registrada numa Crônica com causas.</li>
+<li><b>Movimento estilo mapa de campanha de Total War</b>, em tempo real com <b>velocidades estilo Paradox</b> e <b>pausa automática</b> em eventos importantes.</li>
+<li><b>Beleza absoluta.</b> Cada era tem seu visual; a Era do Lume é um <b>atlas iluminado</b> com folha de ouro, tinta e aquarela.</li>
+</ol>
+</div></section>
+
+<section class="band" id="tempo"><div class="in">
+<h2>Controle do tempo</h2>
+<p class="cap">RTS em tempo real com pausa e 5 velocidades. <b>1 tick de simulação = 1 dia de jogo.</b> Campanha completa até o Dia 0: <b class="nw">6–9 h</b>, em sessões de <span class="nw">20–40 min</span>. Se o Worker não acompanhar, a velocidade cai suavemente (nunca pula passos) e o anel mostra o ritmo real.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Vel.</th><th>Glifo</th><th>Ritmo</th><th class="r">1 ano dura</th><th>Uso</th></tr></thead>
+<tbody>
+<tr><td class="num">0</td><td class="nw"><svg class="moon" aria-hidden="true"><use href="#mo0"/></svg>Eclipse</td><td>pausa</td><td class="r">—</td><td>decidir, traçar rotas (ordens funcionam pausado)</td></tr>
+<tr><td class="num">1</td><td class="nw"><svg class="moon" aria-hidden="true"><use href="#mo1"/></svg>Lua fina</td><td class="nw">1 dia/s</td><td class="r nw">6 min</td><td>batalha, cerco</td></tr>
+<tr><td class="num">2</td><td class="nw"><svg class="moon" aria-hidden="true"><use href="#mo2"/></svg>Crescente</td><td class="nw">1 semana/s</td><td class="r nw">52 s</td><td>marcha</td></tr>
+<tr><td class="num">3</td><td class="nw"><svg class="moon" aria-hidden="true"><use href="#mo3"/></svg>Gibosa</td><td class="nw">1 mês/s</td><td class="r nw">12 s</td><td>gestão</td></tr>
+<tr><td class="num">4</td><td class="nw"><svg class="moon" aria-hidden="true"><use href="#mo4"/></svg>Cheia</td><td class="nw">1 estação/s</td><td class="r nw">4 s</td><td>paz, expansão</td></tr>
+<tr><td class="num">5</td><td class="nw"><svg class="moon" aria-hidden="true"><use href="#mo5"/></svg>Cheia com halo</td><td class="nw">1 ano/s</td><td class="r nw">1 s</td><td>séculos calmos</td></tr>
+</tbody></table></div>
+<p><b>Camadas da simulação:</b> exércitos todo dia; campo de influência a cada 5 dias; economia todo mês; demografia, línguas e ideias todo ano.</p>
+
+<div class="two">
+<div>
+<h3>O Astrolábio</h3>
+<p class="note">HUD de tempo, canto inferior direito.</p>
+<ul>
+<li>Botão de pausa de <span class="nw">72 px</span> a <code>24px + safe-area</code> das bordas; <b>anel do calendário</b> com as 4 estações em aquarela e ponteiro de ouro (na vel. 5 dá uma volta por segundo).</li>
+<li><b>Arco das cinco luas:</b> alvos de <span class="nw">48 px</span> num arco de 90° (raio ~104 px), da esquerda (1) para cima (5). Subir = acelerar. Arrastar do centro até uma lua escolhe a velocidade.</li>
+<li>Toque longo no Astrolábio abre as <b>Leis do Tempo</b>. Faixa de <span class="nw">24 px</span> livre ao redor. Opção “mão esquerda” espelha o layout.</li>
+<li>Gestos: <b>toque com dois dedos</b> no mapa = pausa/retoma. Teclado: Espaço, 1–5, +/−, Tab (próximo aviso), C (Crônica), M (modo de mapa), F (tela cheia).</li>
+<li><b>Pausado:</b> a tinta congela no meio do traço, rios e nuvens param, a aquarela perde ~15% da cor, bordas escurecem como pergaminho, som abafado, o centro vira um eclipse com coroa dourada pulsando.</li>
+<li>Sair do app, trocar de aba ou virar para retrato <b>pausa e salva</b>.</li>
+<li>A pele do Astrolábio muda por era (ampulheta-astrolábio de ouro → alavanca de latão → relógio de sol holográfico → pulsar); a posição nunca muda.</li>
+</ul>
+<h3>Avisos</h3>
+<p>Até 3 cartões no canto superior esquerdo + contador. Cada um: símbolo em folha de ouro, título procedural, data, distância em dias de viagem; os que pausaram têm um pequeno eclipse. Tocar = câmera voa até o local (pincelada); deslizar = dispensa; toque longo = silencia o tipo. Tudo fica na Crônica.</p>
+</div>
+<div>
+<h3>Leis do Tempo</h3>
+<p>Pausa automática. Cada categoria: <span class="v vp">Pausar</span> <span class="v vf">Frear</span> (cai para vel. 2), <span class="v va">Avisar</span> ou Silenciar.</p>
+<div class="scroll"><table>
+<thead><tr><th>Categoria</th><th>Padrão</th></tr></thead>
+<tbody>
+<tr><td>Decisão da dinastia</td><td><span class="v vp">Pausar</span> (fixo)</td></tr>
+<tr><td>Guerra declarada contra você/aliado</td><td><span class="v vp">Pausar</span></td></tr>
+<tr><td>Batalha do seu exército</td><td><span class="v vp">Pausar</span> + abre cartão; vel. máx. 1 durante a batalha</td></tr>
+<tr><td>Cerco cai</td><td><span class="v vp">Pausar</span></td></tr>
+<tr><td>Revolta, secessão, guerra de sucessão</td><td><span class="v vp">Pausar</span></td></tr>
+<tr><td>Morte do chefe, herdeiro, proposta de casamento</td><td><span class="v vp">Pausar</span></td></tr>
+<tr><td>Presságio divino / sinais do Silêncio</td><td><span class="v vp">Pausar</span></td></tr>
+<tr><td>Civ nasce a ≤30 dias de viagem da sua fronteira</td><td><span class="v vf">Frear</span></td></tr>
+<tr><td>Exército chegou, suprimento crítico</td><td><span class="v vf">Frear</span></td></tr>
+<tr><td>Frente de ideia chega, terra nova revelada</td><td><span class="v va">Avisar</span></td></tr>
+<tr><td>Seca na estepe, fatos distantes</td><td><span class="v va">Avisar</span></td></tr>
+</tbody></table></div>
+<p><b>Anti-spam:</b> vários eventos no mesmo tick = 1 pausa; mesma categoria+origem não repausa por 90 dias de jogo; <span class="nw">1,5 s</span> de folga após retomar.</p>
+</div>
+</div>
+
+<h3>Layout em paisagem</h3>
+<div class="codebox">
+<div class="cbar"><span>Polegar esquerdo cuida da atenção; polegar direito, do tempo.</span><button class="copy" type="button" data-copy="wire" id="copy-wire">Copiar</button></div>
+<pre id="wire"><code>+------------------------------------------------------------------------------+
+| (O) Casa Vessar   2731 a.S. · Verão · Era do Lume     [Crônica][Árvore][≡]   |
+|  Legado 1.240     Riqueza 320 · Grão 1,1k · Lume 14 · Autoridade 62%         |
+| [! Guerra: Liga Livre de V.]                                                 |
+| [* Nasce: Reino de Toruma ]          M A P A                                 |
+|  +4 avisos                                                   (4)  (5)        |
+|                                                          (3)                 |
+|                                                        (2)    .-------.      |
+|                                                       (1)     |ECLIPSE|      |
+| [Próx. aviso] [Mapa: Reinos ^]  [Mover|Acampar|OK]            '-------'      |
++------------------------------------------------------------------------------+
+  polegar esquerdo: atenção                              polegar direito: tempo</code></pre>
+</div>
+</div></section>
+
+<section class="band" id="mapa"><div class="in">
+<h2>Mapa e fronteiras</h2>
+<div class="two">
+<div>
+<ul>
+<li><b>Dados reais (públicos):</b> Natural Earth (costas, lagos, rios, geleiras; domínio público), NOAA ETOPO (relevo e batimetria; domínio público), clima/biomas (Köppen-Geiger, Beck et al., CC BY 4.0, ou equivalente aberto). Créditos obrigatórios na tela de créditos.</li>
+<li><b>Dados em equiretangular</b> (lon −180..180, lat 90..−90). <b>Exibição em projeção Patterson</b> (cilíndrica, feita para mapas-múndi bonitos), recortada em ~80°N–58°S, com <b>volta leste-oeste</b>. A moldura do topo desta página é graduada nessa projeção.</li>
+<li><b>Grade de simulação</b> (M1+): <span class="nw">1024×512</span> (~39 km/célula) com tabela de km por linha; renderização em <span class="nw">4096×2048</span> (M0) e detalhe procedural no zoom próximo.</li>
+</ul>
+<h3>Três faixas de zoom que se fundem suavemente</h3>
+<div class="zoom" role="img" aria-label="Faixas de zoom por largura visível, em escala logarítmica: Atlas de 40.000 a 8.000 km, Campanha de 8.000 a 1.500 km, Campo de 1.500 a 150 km">
+<div class="zb"><i style="width:28.8%;background:#1d3a8a">Atlas</i><i style="width:30%;background:#3a5bb8">Campanha</i><i style="width:41.2%;background:#8a5d12">Campo</i></div>
+<div class="zt"><span style="left:0">40.000 km</span><span style="left:28.8%">8.000</span><span style="left:58.8%">1.500</span><span style="left:100%">150 km</span></div>
+</div>
+<p class="note">Largura visível do mapa, em escala logarítmica.</p>
+<dl>
+<dt>Atlas</dt><dd>cores políticas, nomes curvos, nuvens, terminador dia/noite, cidades como glifos.</dd>
+<dt>Campanha</dt><dd>relevo e biomas, fronteiras em tinta, vinhetas de cidades, miniaturas de exércitos, rios principais.</dd>
+<dt>Campo</dt><dd>quase só linhas, detalhe de relevo, árvores, plantações, estradas, poeira e pegadas, todos os rios.</dd>
+</dl>
+<h4>Render das fronteiras</h4>
+<p>Owner/ctrl como texturas inteiras na GPU; contornos suaves por ponderação bilinear + ruído de baixa frequência; jump-flood para distância até a fronteira; preenchimento aquarela (pigmento acumulado nos 0–8 px da borda); linha de tinta 1,5–2,5 px; “borda molhada” que brilha 5 s na terra recém-ganha; hachura contestada; listras de ocupação; cores OKLCH com linhagem (filhas herdam o tom ±20–40°, vizinhos ΔE_OK ≥ 0,10, checagem de daltonismo).</p>
+</div>
+<div>
+<h3>Fronteiras de “tinta viva” (M1)</h3>
+<p>Campo de controle contínuo. Emissores:</p>
+<div class="scroll"><table>
+<thead><tr><th>Emissor</th><th class="r">Força</th></tr></thead>
+<tbody>
+<tr><td>Acampamento</td><td class="r num">25</td></tr>
+<tr><td>Aldeia / vila / cidade</td><td class="r num nw">45 / 80 / 130</td></tr>
+<tr><td>Capital</td><td class="r num">+30</td></tr>
+<tr><td>Forte (só militar)</td><td class="r num">70</td></tr>
+<tr><td>Horda nômade (móvel)</td><td class="r num">40</td></tr>
+<tr><td>Exército em terra inimiga</td><td class="r">zona de controle → ocupação</td></tr>
+</tbody></table></div>
+<h4>Custo de entrada por terreno (base 10)</h4>
+<div class="bars">
+<span>Campo</span><s style="--w:11.1%"></s><em>10</em>
+<span>Floresta</span><s style="--w:17.8%"></s><em>16</em>
+<span>Colinas</span><s style="--w:24.4%"></s><em>22</em>
+<span>Pântano</span><s style="--w:27.8%"></s><em>25</em>
+<span>Deserto</span><s style="--w:33.3%"></s><em>30</em>
+<span>Montanha</span><s style="--w:50%"></s><em>45</em>
+<span>Geleira</span><s style="--w:100%"></s><em>90</em>
+</div>
+<p>Estradas ×0,4; ao longo de rio ×0,6; atravessar rio +15. Mar raso perto da costa 20, só com navegação.</p>
+<ul>
+<li><b>Expansão depende do terreno:</b> planícies em anos, montanhas em décadas, desertos travam; rios viram faixas de civilização. Fronteiras naturais emergem sozinhas.</li>
+<li><b>Histerese:</b> um desafiante precisa de P &gt; ctrl × 1,25 por 30 ticks para virar a célula. Contestado (±20%) = metade da renda, desenhado hachurado.</li>
+<li><b>Fronteira × núcleo:</b> núcleo cresce +1/ano com autoridade &gt; 0,5; fronteira (&lt;25) rende 25% e vira fácil; núcleo (≥100) rende tudo e é 2× mais difícil de virar.</li>
+<li><b>Autoridade</b> = dias de viagem até a capital vs. alcance (6/10/18/35 dias para tribo/chefia/reino/império). Transferência política (secessão, união) <b>reatribui instantaneamente a bacia</b> da cidade, com animação de rachadura/carimbo, depois o CA assenta.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="civs"><div class="in">
+<h2>Civilizações</h2>
+<div class="two">
+<div>
+<h3>Mundo inicial (4000 a.S.)</h3>
+<p>Mapa de fertilidade (clima × proximidade de rio × costa × (1 − declive)); Poisson-disk ponderado ~250 km → <b>~40 culturas-berço</b>, <b>~150 bandos</b>. Vales de rios são <em>prováveis</em>, não garantidos. Seeds compartilháveis (<code>mundo#A7F3</code>). Simulação determinística (RNG xoshiro128 com seed, ponto fixo, tabelas no lugar de <code>Math.sin/exp</code>, checksum anual).</p>
+<h3>Estágios</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Estágio</th><th>Requisitos</th><th class="r">Alcance</th></tr></thead>
+<tbody>
+<tr><td>Bando</td><td>—</td><td class="r">—</td></tr>
+<tr><td>Tribo</td><td>1–4 aldeias, 2k+ pop</td><td class="r nw">6 dias</td></tr>
+<tr><td>Chefia</td><td>3+ assentamentos, 20k pop, líder com prestígio ≥40</td><td class="r nw">10 dias</td></tr>
+<tr><td>Reino</td><td>vila de 5k+, 8+ assentamentos, escrita</td><td class="r nw">18 dias</td></tr>
+<tr><td>Império</td><td>1M pop e 2+ culturas ou 3+ reinos súditos</td><td class="r nw">35 dias</td></tr>
+</tbody></table></div>
+<h3>Nove formas de nascer</h3>
+<ol>
+<li><b>Êxodo</b> de um bando superpovoado (150–600 km).</li>
+<li><b>União tribal</b> (3+ tribos da mesma cultura, líder dominante ou ameaça externa): carimbo de tinta.</li>
+<li><b>Federação</b> contra hegemon &gt;2× mais forte (dissolve após 80 anos sem ameaça).</li>
+<li><b>Casamento → união pessoal → reino unido</b> (50 anos com lealdade média &gt;60).</li>
+<li><b>Colônia → independência</b> (“Nova X”, “Liga Livre de Y”) quando a identidade colonial &gt;70 e a lealdade cai.</li>
+<li><b>Guerra civil de sucessão</b> (leis: primogenitura, eletiva, tanistria, senioridade).</li>
+<li><b>Colapso</b> em 3–8 sucessoras (legitimidade &lt;20 e tamanho &gt;1,5× capacidade).</li>
+<li><b>Conquista da estepe</b> que é assimilada após ~4 gerações.</li>
+<li><b>Senhor da guerra:</b> general sem pagamento e sem contato com a capital se declara rei.</li>
+</ol>
+<p>Mais os nascimentos mágicos: <b>Revolta do Profeta</b>, <b>União por Mandato</b>, <b>Cisma</b>, <b>Crepúsculo de um Nume</b>, <b>Êxodo dos Hereges</b>.</p>
+</div>
+<div>
+<h3>Lealdade: fonte única de verdade das revoltas</h3>
+<p>Por assentamento, por mês:</p>
+<div class="codebox">
+<div class="cbar"><span>Fórmula da lealdade mensal</span><button class="copy" type="button" data-copy="loyal" id="copy-loyal">Copiar</button></div>
+<pre id="loyal"><code>+0,04·legitimidade − 1,5·max(0, dias/alcance − 1)
+− 0,8·distânciaCultural − 0,5·sobreextensão
+− cansaço de guerra − impostos
++ 0,3·guarnição + 1·ligado por estrada</code></pre>
+</div>
+<p>Abaixo de 25 por 5 anos → agrupamento por flood-fill → secessão com probabilidade <code>(popGrupo/popPolity) × (1 − coesão/100)</code>. Mínimo de 30 anos de vida por polity; <b>prenúncio</b> visível (brilho de inquietação, ícone “fermentando”) 5–20 anos antes.</p>
+<h3>Coroa × Cultura</h3>
+<p>Fronteira política anda rápido, cultura devagar (~1 célula/5 anos). Onde não batem, a terra é instável: é ali que nascem civs. Modo de mapa mostra onde revoltas fermentam.</p>
+<h3>Identidade procedural</h3>
+<ul>
+<li><b>Línguas:</b> fonologia por cultura (8–22 consoantes, 3–7 vogais, sílabas CV/CVC/CCVN…), ~60 morfemas. Na cisão cultural aplicam-se 2–4 mudanças sonoras (p→f, k→h/_V, queda de vogal final, a→o): “Kerasu” → “Hersu”, “Kras”.</li>
+<li><b>Nomes de civs:</b> raiz inventada + <b>descritor em português</b>: “Liga Livre de Vessa”, “Reino Unido de Tavar-Ithra”, “Nova Karum”, “Segundo Império de Oru”. Filtro de palavrões/ofensas (pt/en/es).</li>
+<li><b>Bandeiras hereditárias:</b> divisão heráldica + 2–3 tinturas + carga (~40 glifos vetoriais). Rebelde inverte tinturas; união esquarteja; colônia leva a mãe no cantão. Estandartes totêmicos antes de ~1500 a.S. <b>Filtro contra símbolos de ódio</b> (cruzes de braços dobrados, runas duplas em raio etc.).</li>
+<li><b>Crônica:</b> eventos <code>{ano, tipo, atores, lugar, causas[]}</code> renderizados por modelos (“Em 2311 a.S., as cidades costeiras de Vessa, cansadas do tributo de Karum, ergueram-se sob Ithra Venn e proclamaram a Liga Livre de Vessa.”). Eras nomeadas automaticamente. <b>Árvore das Nações</b> e <b>Árvore dos Deuses</b>. <b>Timelapse</b> (raster 512×256 a cada 10–25 anos, RLE).</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="dinastia"><div class="in">
+<h2>O jogador: a Dinastia</h2>
+<div class="flow">
+<p class="cap">Você começa como os anciãos de um bando de ~800 pessoas num vale que escolhe. A cerimônia <b>“Nasce um povo”</b> (nome, estandarte, língua) é o primeiro grande momento. Quando o reino se parte, você <b>segue o herdeiro</b> para um dos pedaços (pode liderar a revolta contra o próprio império). Sem herdeiros no trono: exílio numa corte estrangeira, casar de volta ou revoltar. Fim só quando a linhagem se extingue. A “Mãe das Nações” pode virar <b>deusa</b> das nações-filhas.</p>
+</div>
+</div></section>
+
+<section class="band" id="economia"><div class="in">
+<h2>Economia, Ideias e objetivos</h2>
+<ul class="flow">
+<li><b>Recursos:</b> Comida (local), Riqueza, Mão de obra, Autoridade (capital político) e <b>Lume</b> (magia).</li>
+<li><b>Recursos estratégicos</b> seguem a geologia: cobre e ferro em cordilheiras, <b>estanho raríssimo</b> (6–10 jazidas), cavalos na estepe, madeira, sal, incenso.</li>
+<li><b>Assentamentos:</b> Acampamento 200 → Aldeia 1k → Vila 5k → Cidade 20k → Grande Cidade 80k; crescimento logístico limitado pela comida da área (raio ≈ 30 km × √nível). Um <b>foco</b> por cidade (Crescer/Construir/Recrutar) e uma <b>Grande Obra</b> por nível (Celeiro, Muralhas, Templo, Porto, Biblioteca). Sem fila de construção.</li>
+<li><b>Ideias em vez de árvore:</b> ~24 (Cobre, Irrigação, Escrita, Bronze, Carro de guerra, Vela, Ferro, Moeda, Alfabeto, Falange, Estradas, Arco montado, Filosofia…) inventadas onde há condições e <b>espalhadas pelo mapa como frentes brilhantes</b>. Fechar fronteiras protege a tradição e atrasa.</li>
+<li><b>Rotas do Estanho:</b> caravanas e navios visíveis; cortá-las enfraquece exércitos de bronze e alimenta o <b>Grande Colapso</b> (~1200 a.S.).</li>
+<li><b>Pulso da Estepe:</b> ciclos de seca lançam hordas nômades.</li>
+<li><b>Saara Verde:</b> bioma alternativo que seca entre ~3500 e 2500 a.S., ligado ao Lume.</li>
+<li><b>Legado:</b> povos governados/ano, Ideias inventadas primeiro (+300), cidades fundadas (+50, ×3 se existirem no fim), civs-filhas (+200 + 5% do legado delas), Ambições.</li>
+<li><b>Ambições:</b> escolha 1 de 3 cartas por era (“Controle as duas margens do grande rio”).</li>
+</ul>
+</div></section>
+
+<section class="band" id="guerra"><div class="in">
+<h2>Guerra (M2)</h2>
+<ul class="flow">
+<li>Exércitos são tokens livres. Tocar → tocar destino → prévia da rota curva (string-pulling + Catmull-Rom) com ETA, trechos coloridos (atrito vermelho, embarque azul, travessia de rio âmbar) → tocar de novo para confirmar, ou arrastar.</li>
+<li><b>Pathfinding</b> HPA* em clusters 32×32 sobre a mesma grade de custo; flow fields só para migrações. <b>Passos de montanha</b> detectados no relevo (nomeados, viram gargalos). Rios grandes só em vaus/pontes; rios rio-abaixo são vias rápidas. <b>Estradas de desejo</b> surgem onde exércitos e caravanas passam. Embarque na costa (2 dias, defesa ×0,5); mar aberto exige Ideia; ventos e correntes ±40%.</li>
+<li><b>Marcha:</b> 15 km/dia (Aurora) → 25 km/dia, ×1,6 em estradas.</li>
+<li><b>Zona de controle</b> 20 km + 5 km/10k homens (máx. 60). <b>Posturas:</b> Marcha, Defender, Guardar área, Saquear, Seguir.</li>
+<li><b>Bolha de batalha</b> (1–6 dias de jogo, reforços entram), resolução diária tipo Lanchester, moral, perseguição; <b>cartão de batalha</b> animado em 3 atos com 2 decisões: <b>Comprometer reservas</b> ou <b>Recuar</b>. Batalhas viram marcos com nome (“Batalha do Vau Cinzento”).</li>
+<li><b>Cercos:</b> HP de muralha, comida da guarnição, fome × assalto × surtida; anel de tendas.</li>
+<li><b>Suprimento</b> por Dijkstra a partir das cidades; 30 dias de comida, depois forragem; terra saqueada fica esgotada. <b>Estações reais</b> por latitude (neve, rios congelados, monções).</li>
+<li><b>Anti-APM:</b> limite de exércitos (2 + 1 por era), ordens persistentes, delegação a generais, pausas automáticas.</li>
+<li><b>Prodígios</b> no cartão de batalha (Tormenta, Tremor).</li>
+</ul>
+</div></section>
+
+<section class="band" id="lore"><div class="in">
+<h2>A Lore (cânone)</h2>
+<h3>A criação</h3>
+<p class="cap">Antes do tempo só existia a <b>Iomar</b>, um mar de tinta viva e sem forma que sonhava. Um gesto, a <b>Primeira Linha</b>, separou a água do céu; o mundo é o que secou dessa tinta. O que ainda está molhado é o <b>Lume</b>, uma luz líquida que, no mapa, aparece como <b>folha de ouro</b>. É isso que os mortais chamam de magia.</p>
+
+<h3>Nascentes e Veios (Terra real)</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Nascente</th><th>Onde</th><th>Domínio</th></tr></thead>
+<tbody>
+<tr><td>Fornalha</td><td>vulcões</td><td>fogo, forja</td></tr>
+<tr><td>Encontro</td><td>confluências de grandes rios</td><td>fertilidade, cheias</td></tr>
+<tr><td>Agulha</td><td>grandes picos</td><td>céu, visão</td></tr>
+<tr><td>Fenda</td><td>rifts (Vale do Rift, Baikal, Mar Morto)</td><td>profecia</td></tr>
+<tr><td>Véu</td><td>auroras acima de ~60°</td><td>pulsa no inverno real</td></tr>
+<tr><td>Cicatriz</td><td>crateras de impacto reais</td><td><b>Lume Forasteiro</b>: veio de fora, poderoso, marca a linhagem como <em>Manchada</em> (visões de algo lá fora, nunca mutação física)</td></tr>
+</tbody></table></div>
+<p><b>Veios</b> ligam as Nascentes ao longo de rios e falhas tectônicas: são as estradas mágicas da era (influência e exércitos andam mais rápido sobre eles). <b>Ermos</b> (Amazônia, Congo, taiga, Saara Verde) são as regiões mais selvagens. Nascentes saem de tipos de relevo, nunca de listas de santuários reais.</p>
+
+<h3>Os deuses</h3>
+<ul class="flow">
+<li><b>Numes:</b> nascem quando um povo cultua uma Nascente por gerações e o Lume se coagula num deus. Nome na língua do povo + epíteto em português (“Ormah, Senhora das Marés”); cada Nume tem uma <b>constelação</b> no céu noturno. <b>Cisão</b> acompanha as mudanças sonoras (<em>Tarvu</em> → <em>Tervo</em> / <em>Darú</em>; heresia vira casus belli). <b>União</b> gera sincretismo (<em>Tarvu-Isel</em>). <b>Conquista</b> rebaixa o vencido a servo ou demônio. <b>Esquecido</b> vira <b>Nume Apagado</b>, que assombra ruínas. <b>Vigor</b> = soma do campo de Fé. Fé atravessa fronteiras.</li>
+<li><b>Sem-Nome:</b> correntes da Iomar que ninguém cultua: terremotos, marés, tempestades. Só apaziguáveis.</li>
+<li><b>Semideuses:</b> heróis/fundadores em apoteose; o túmulo emite Fé.</li>
+<li><b>Rei-Nume:</b> o chefe da dinastia pode se proclamar divino (perda de autoridade por distância cai pela metade dentro do campo do culto; herdeiro sem <b>Mandato</b> abre crise).</li>
+</ul>
+
+<div class="two">
+<div>
+<h3>Rascunhos e Ermos</h3>
+<p><b>Rascunhos</b> são criaturas que a Iomar esboçou e nunca terminou; no mapa, iluminuras que fugiram da margem:</p>
+<ul>
+<li><b>Serpe-Abissal:</b> afunda colônias costeiras.</li>
+<li><b>Colosso de Basalto:</b> dorme nas cordilheiras, acorda com Tremor.</li>
+<li><b>Vurme Ígneo:</b> voa entre vulcões, queima colheitas.</li>
+<li><b>Lobos-Tormenta:</b> correm com as hordas da estepe.</li>
+<li><b>Ilhamar:</b> baleia do tamanho de uma ilha; dá para fundar cidade nas costas.</li>
+</ul>
+<p>Bloqueiam a colonização: <b>matar</b> (Legado, mas a região perde Lume), <b>domar</b> (guardião ou unidade única) ou deixar.</p>
+</div>
+<div>
+<h3>O preço da magia</h3>
+<ul>
+<li><b>Esgotamento:</b> o núcleo extrai mais e esgota mais rápido; Nascente apagada por décadas.</li>
+<li><b>Saara seca junto com o Lume.</b></li>
+<li><b>Borrão:</b> magia demais deforma fronteiras e terreno.</li>
+<li><b>Fome divina:</b> deuses fracos exigem sacrifícios.</li>
+<li><b>Manchado.</b></li>
+<li><b>Refluxo:</b> quanto mais o mundo é povoado, menos Lume no total.</li>
+</ul>
+</div>
+</div>
+
+<h3>Prodígios</h3>
+<p class="note">Custam Lume + Fé, recarga em dias de jogo; só ao alcance de Nascente/Veio seu.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Prodígio</th><th>Efeito</th><th>Preço</th></tr></thead>
+<tbody>
+<tr><td>Colheita Abençoada</td><td>mais comida; anula fome da seca</td><td>esgota a Nascente local</td></tr>
+<tr><td>Tormenta</td><td>dispersa e desgasta frota inimiga</td><td>pode virar para a sua costa</td></tr>
+<tr><td>Tremor</td><td>derruba muralhas num cerco</td><td>danifica tudo no raio, inclusive o seu</td></tr>
+<tr><td>Profecia</td><td>revela o próximo grande evento 1 ano antes</td><td>vizinhos descobrem seu profeta</td></tr>
+<tr><td>Chuva no Deserto</td><td>atrasa o Saara secar</td><td>custo altíssimo</td></tr>
+</tbody></table></div>
+<p><b>Escolas de magia são Ideias</b> (Astromancia, Geomancia, Hidromancia, Escrita Viva). <b>Engenho</b> = Ideias sem Lume (alavanca, metalurgia, calendário, irrigação), fracas antes do Ano 0 e as únicas que sobrevivem a ele; quem as espalha é o culto herético das <b>Mãos Nuas</b>. <b>Maravilhas</b> sobre Nascentes (Torre dos Mil Olhos, Escadaria do Céu, Farol de Lume) viram ruínas depois do Ano 0.</p>
+
+<h3>Calendário e contagem regressiva</h3>
+<p>Calendário <b>a.S./d.S.</b> (antes/depois do Silêncio). O jogador vê a contagem; as civs não. Cada régua vai de 4000 a.S., à esquerda, ao Ano 0, à direita.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Ano</th><th>Evento</th></tr></thead>
+<tbody>
+<tr><td class="nw">4000 a.S.</td><td>Lume no auge<div class="tl"><i style="--a:0%"></i></div></td></tr>
+<tr><td class="nw">3500–2500 a.S.</td><td>O Saara Verde seca<div class="tl"><i style="--a:12.5%;--w:25%;margin-left:0"></i></div></td></tr>
+<tr><td class="nw">~1200 a.S.</td><td><b>Grande Colapso</b>: o Primeiro Refluxo<div class="tl"><i style="--a:70%"></i></div></td></tr>
+<tr><td class="nw">500 a.S.</td><td><b>O Minguante</b>: Nascentes apagam uma a uma; surge a <b>Lacuna</b>, um vazio no céu que engole estrelas<div class="tl"><i style="--a:87.5%"></i></div></td></tr>
+<tr><td class="nw">300 a.S.</td><td><b>A Elipse</b>: sábios desenham onde o deus vai descer (cone que se estreita)<div class="tl"><i style="--a:92.5%"></i></div></td></tr>
+<tr><td class="nw">100 a.S.</td><td><b>O Século Calado</b>: oráculos se calam um a um (cada um pausa o jogo); na última década as velocidades altas travam; no último ano só a vel. 1<div class="tl"><i style="--a:97.5%;--w:2.5%;margin-left:0"></i></div></td></tr>
+<tr><td class="nw"><b>Ano 0</b></td><td><b>O Silêncio</b><div class="tl"><i class="z" style="--a:100%"></i></div></td></tr>
+</tbody></table></div>
+
+<h3>O Silêncio (Dia 0)</h3>
+<ul class="flow">
+<li><b>O Silente</b> é o deus que vem. Nunca é desenhado: onde pisa, o pergaminho fica <b>em branco</b>. Cada civ dá a ele um nome na própria língua. Sem forma humana nem iconografia cristã.</li>
+<li>Desce no <b>Marco Zero</b>: onde o Lume esteve mais concentrado no último século. Um império muito mágico pode estar construindo o próprio Marco Zero.</li>
+<li><b>A cena:</b> pausa, a interface some; uma linha de luz branca varre o globo em ~30 s; o ouro descasca e sobe ao céu; lápis-lazúli e vermelhão escorrem até virar sépia e tinta ferrogálica; Rascunhos petrificam em <b>Ossadas</b>; a constelação de cada Nume colapsa numa <b>estrela-lacre</b>; um coro para no meio da nota e sobra o arranhar de uma pena. O mapa termina como desenho técnico.</li>
+<li><b>Desmandato:</b> teocracias perdem o mandato divino e se partem em sucessoras (mecanismos de nascimento já existentes). Magos viram <b>Sábios</b>.</li>
+<li><b>Ouro que resta:</b> só os <b>Relicários</b> que guardaram Lume e as <b>Cicatrizes</b> (Lume de fora).</li>
+<li><b>Juramento do Silêncio:</b> <b>Lembrar</b> (bônus futuro na busca cósmica), <b>Aceitar</b> (estabilidade durante o Desmandato) ou <b>Amaldiçoar</b> (Ambição eterna “Retomar o que foi Tomado”).</li>
+<li><b>Leituras (nunca respondidas):</b> o <b>Libertador</b>, o <b>Cobrador</b> (a magia era um empréstimo), o <b>Jardineiro</b> (podou a Terra para ela crescer sozinha). <b>Verdade oculta:</b> os Numes, inchados de fé, iam rasgar a página do mundo.</li>
+<li><b>Fim do protótipo:</b> epílogo automático do Desmandato (~30 s, 0→10 d.S.), <b>Livro do Silêncio</b> (Crônica, Árvore das Nações, timelapse de 4000 anos terminando na varredura de luz), placar de Legado (<em>Sangue, Terra, Filhas, Memória, Fratura Resistida</em>). Gancho: a estrela-lacre do Nume da sua dinastia <b>pisca duas vezes</b>: <em>“Em 1950 d.S., alguém vai apontar um telescópio para ela.”</em> O mundo pós-Silêncio é salvo como semente do próximo módulo.</li>
+</ul>
+
+<h3>O arco completo (depois do protótipo)</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Era</th><th>Datas</th><th>Lore</th><th>Visual do mapa</th><th>Pele do Astrolábio</th></tr></thead>
+<tbody>
+<tr><td>Lume</td><td class="nw">4000 a.S.–0</td><td>magia, deuses, fantasia</td><td>manuscrito iluminado com folha de ouro</td><td>ampulheta-astrolábio de ouro e lápis-lazúli</td></tr>
+<tr><td>Ideias</td><td class="nw">0–1200</td><td>a necessidade gera invenção no lugar do problema; estudar Cicatrizes dá pesquisa</td><td>xilogravura e nanquim, sem ouro (só Cicatrizes e Relicários brilham)</td><td>clepsidra de bronze</td></tr>
+<tr><td>Velas</td><td class="nw">1200–1600</td><td>o Lume teria fugido “para a borda do mundo”; navegações e colonização em massa</td><td>carta portulana, rosas-dos-ventos, linhas de rumo</td><td>astrolábio náutico</td></tr>
+<tr><td>Latão</td><td class="nw">1600–1870</td><td>steampunk; máquinas queimam <b>Carvão-de-Nume</b> (Ossadas fossilizadas); trilhos e telégrafo encolhem dias de viagem; fuligem</td><td>cobre gravado, blueprint, manômetros</td><td>alavanca de latão</td></tr>
+<tr><td>Trovão</td><td class="nw">1870–1950</td><td>guerras mundiais dieselpunk entre <b>blocos ideológicos procedurais</b>; a <b>Grande Bigorna</b> explora uma Cicatriz e o <b>Golpe da Bigorna</b> racha um lacre</td><td>mesa de guerra rebitada, propaganda, estática</td><td>tecla de telégrafo</td></tr>
+<tr><td>Solar</td><td class="nw">1950–2150</td><td>o <b>Eco</b>: todas as Cicatrizes vibram apontando para o céu; solarpunk, Saara reverdece</td><td>holograma verde e ouro: <b>o ouro volta</b></td><td>relógio de sol holográfico</td></tr>
+<tr><td>Bruta</td><td class="nw">2150→</td><td>no cosmos, a <b>Iomar Bruta</b>: Sem-Nome do tamanho de nebulosas e os <b>Numes Exilados</b>, <em>os deuses da sua partida</em>, deformados por 2000 anos de lacre</td><td>carta estelar gótica em preto, osso e ouro sujo</td><td>pulsar</td></tr>
+</tbody></table></div>
+
+<div class="two">
+<div>
+<h3>A Era do Trovão</h3>
+<p>Tom de regime totalitário dieselpunk (comícios, propaganda, máquinas de guerra) contra aliança de nações livres a vapor, mas os blocos nascem do mundo procedural por um gerador de <b>Doutrinas</b> (eixos autoridade × abertura × fé no Progresso), ex.: “Hegemonia Fundida de Dravna” × “Pacto das Marés Livres” × “Assembleia dos Teares”.</p>
+<p><b>Sem nações, ideologias ou símbolos reais</b> (coerência com o mundo procedural; §86a StGB, Lei 7.716/89, regras das lojas). A tirania pode ser a <em>sua</em> dinastia; atrocidades entram na Crônica como consequência grave, nunca como bônus.</p>
+</div>
+<div class="panel">
+<h3 style="margin-top:4px">Regras de originalidade</h3>
+<ul>
+<li>Deuses nascem de <b>lugar e fé</b>, nunca de emoções num reino caótico.</li>
+<li>A Iomar Bruta é um <b>mar</b>, nunca uma “dimensão”.</li>
+<li>O Lume Forasteiro dá visões, não mutação.</li>
+<li>Nada de cometa anunciando deus: é a <b>Lacuna</b>.</li>
+<li>“Cicatriz” só para crateras.</li>
+<li>Nunca “Rei Silente”.</li>
+<li>Sem raça que colhe mundos.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="arte"><div class="in">
+<h2>Direção de arte: Era do Lume, o “Atlas Iluminado”</h2>
+<p class="dek">Paleta de manuscrito sobre pergaminho com grão em duas oitavas ancorado no mundo.</p>
+<ul class="swatches" aria-label="Paleta">
+<li><i style="background:#2647a6"></i>lápis-lazúli</li>
+<li><i style="background:#c8371f"></i>vermelhão</li>
+<li><i style="background:#2f8a63"></i>malaquita</li>
+<li><i style="background:#e2b23c"></i>ouro-pigmento</li>
+<li><i style="background:#3b2a1a"></i>tinta ferrogálica <code>#3b2a1a</code></li>
+<li><i style="background:#2338c4"></i>ultramar</li>
+</ul>
+<ul class="flow">
+<li><b>Relevo:</b> hillshade estilo Imhof multi-azimute (luz principal 315°, preenchimentos 270° e 360°; <b>a luz fica sempre no quadrante NO</b>), AO de céu, destaque de cristas por curvatura; tintas hipsométricas cruzadas com bioma × mês.</li>
+<li><b>Neve</b> por meses abaixo de 0 °C × mês atual, borda dissolvida por ruído (snowline com as estações). Em velocidades 4–5 as estações são suavizadas (passa-baixa ~2 s) para não piscar.</li>
+<li><b>Água:</b> gradiente de profundidade em 3 paradas; <b>linhas d’água gravadas</b> (3–5 linhas paralelas à costa), espuma animada 0–3 km, duas camadas de normal rolando + brilho do sol; rios como faixas com fluxo animado.</li>
+<li><b>Folha de ouro:</b> Nascentes, Veios e molduras com normal + especular guiados pelo sol e pelo <b>giroscópio</b>/ponteiro: inclinar o celular faz o ouro reluzir.</li>
+<li><b>Veios</b> fluem (ruído correndo no UV) e pulsam quando se gasta Lume; <b>congelam na pausa</b>.</li>
+<li><b>Nuvens</b> fbm advectadas por faixas de vento (alísios L→O, ventos de oeste O→L), sombra deslocada pelo vetor solar; somem abaixo da faixa Campanha.</li>
+<li><b>Dia/noite:</b> terminador analítico pelo ponto subsolar (declinação ±23,44°); lado noturno em ultramar com <b>constelações dos Numes</b> em ouro e templos acesos como velas. Relógio cosmético próprio (1 dia ≈ 3 min).</li>
+<li><b>Desconhecido:</b> pergaminho vazio com sépia, cartelas e <b>feras na margem</b> do mar inexplorado (o desenho indica o covil aproximado).</li>
+<li><b>Efeitos:</b> tormenta em espiral de tinta, tremor como rachadura no papel, profecia como pena desenhando o mapa, carimbo de cera na pausa automática, tinta que sangra ao revelar terra.</li>
+<li><b>Interface:</b> capitulares iluminadas, folha de ouro, lápis-lazúli; fontes OFL (IM Fell, Cinzel ou equivalentes) via MSDF/web fonts; acentos pt-BR (ç ã õ).</li>
+<li><b>Settlements:</b> vinhetas 3/4 em 5 níveis montadas de partes SVG por bioma (adobe e teto plano no árido, madeira no temperado, palafitas no alagado), tingidas pela paleta da civ; plantações em patchwork Voronoi que mudam com as estações.</li>
+<li><b>Exércitos:</b> miniatura em base redonda com estandarte heráldico procedural e placa de força; marcha com balanço, poeira e pegadas; navios a vela. Alvos ≥44 pt.</li>
+</ul>
+</div></section>
+
+<section class="band" id="som"><div class="in">
+<h2>Som</h2>
+<ul class="flow">
+<li><b>Música generativa por era.</b> Era do Lume: drone modal + coro em formantes + harpa/lira dedilhada em modo dórico/frígio, frases que respiram com o estado do mundo (guerra adensa percussão, paz abre espaço).</li>
+<li><b>Ambiente por zoom e bioma:</b> ondas sobre o mar, vento nas montanhas, pássaros/insetos na terra, crepitar perto de vulcões; tudo com crossfade.</li>
+<li><b>UI:</b> pausa = gongo grave + coro corta; retomar = sino que se abre; velocidade = notas de harpa ascendentes (uma por lua); aviso = carrilhão; pausa automática = <b>carimbo de cera</b> (baque + estalo); zoom entre faixas = farfalhar de pergaminho; hover/toque = tique de pena.</li>
+<li><b>Momentos:</b> “Nasce um povo” (fanfarra de trompas de chifre + carimbo), Dia 0 (coro que para no meio da nota, silêncio, pena).</li>
+<li><b>Mixagem</b> com volume mestre/música/efeitos, mudo, abafamento na pausa, pausa total quando a aba fica oculta.</li>
+</ul>
+</div></section>
+
+<section class="band" id="tec"><div class="in">
+<h2>Tecnologia</h2>
+<ul class="flow">
+<li><b>Next.js 16</b> (App Router) com <code>output: 'export'</code> → estático no <b>GitHub Pages</b> agora, <b>Vercel</b> depois (mesmo build). Página única do lado do cliente; nada de <code>window</code>/three.js no topo dos módulos.</li>
+<li><b>three.js</b> (WebGL2, câmera ortográfica, ShaderMaterial em quad de tela cheia + malhas instanciadas). React/DOM para o HUD, atualizado por <code>ref</code> + <code>requestAnimationFrame</code> (nada de estado React por tick).</li>
+<li><b>Simulação</b> (M1+) em <b>Web Worker</b> com ArrayBuffers transferíveis (sem SharedArrayBuffer: GitHub Pages não define COOP/COEP). Determinística; o mesmo TypeScript roda headless em Node para o harness de tuning e, no futuro, num servidor.</li>
+<li><b>Áudio:</b> Web Audio API procedural (síntese + ruído + convolução), destravado no primeiro toque.</li>
+<li><b>PWA:</b> manifest (<code>display: fullscreen</code>, <code>display_override</code>, <code>orientation: landscape</code>), ícones, service worker gerado depois do <code>next build</code> sobre <code>out/</code> com cache versionado; <code>navigator.storage.persist()</code>. Android: <code>requestFullscreen()</code> + <code>screen.orientation.lock('landscape')</code> no botão “Jogar”. iOS: instalar na tela de início, <code>viewport-fit=cover</code>, aviso “Gire o aparelho” (que pausa).</li>
+<li><b>Hospedagem:</b> domínio próprio desde já (aprovado): origem estável para saves (IndexedDB) e PWA. Enquanto o domínio não existir, <code>NEXT_PUBLIC_BASE_PATH=/&lt;repo&gt;</code> aplicado também a <code>fetch()</code> de dados, Workers, manifest e service worker. <code>.nojekyll</code> + <code>actions/deploy-pages</code>.</li>
+<li><b>Pipeline de dados</b> (<code>npm run bake</code>, Node): baixa e checa dados brutos em <code>data/raw/</code> (fora do git), gera texturas e JSON em <code>public/data/</code> com <code>manifest.json</code>.</li>
+<li><b>Orçamento mobile:</b> 60 fps alvo, 30 fps piso; render a min(DPR, 2) com escala 0,75 no terreno se preciso; ~8 draw calls; GPU ≤150 MB no M0; renderiza só quando algo muda e 30 fps ocioso.</li>
+</ul>
+</div></section>
+
+<section class="band"><div class="in two">
+<div id="creditos">
+<h2>Créditos de dados</h2>
+<ul>
+<li>Natural Earth (domínio público)</li>
+<li>NOAA ETOPO (domínio público)</li>
+<li>Clima/biomas conforme a fonte escolhida no bake (ex.: Beck et al., Köppen-Geiger, CC BY 4.0)</li>
+<li>Listas de vulcões/crateras como fatos geográficos</li>
+</ul>
+<p>Todos citados na tela de créditos.</p>
+</div>
+<div id="fora">
+<h2>Fora do protótipo</h2>
+<p>Fica fora do protótipo (M0–M3):</p>
+<ul class="chips">
+<li>multiplayer/servidor</li><li>batalhas táticas</li><li>combate naval profundo</li><li>qualquer coisa depois do Ano 0</li><li>monetização</li><li>contas/nuvem</li><li>loja iOS</li><li>WebGPU</li>
+</ul>
+</div>
+</div></section>
+
+</main>
+
+<footer class="band"><div class="in">
+<p>Esta página reproduz docs/GDD.md, revisão de 28/11/2026. Decisões novas entram no GDD antes de virar código; a fase atual é M0, Terra Bela.</p>
+</div></footer>
+
+<script>
+{
+const NS = 'http://www.w3.org/2000/svg';
+const hero = document.getElementById('fases');
+const frame = document.getElementById('frame');
+const track = document.getElementById('track');
+const route = document.getElementById('route');
+const D2R = Math.PI / 180;
+const patY = (deg) => { const p = deg * D2R; return 1.0148 * p + 0.23185 * p ** 5 - 0.14499 * p ** 9 + 0.02406 * p ** 13; };
+const f1 = (n) => Math.round(n * 10) / 10;
+
+const drawFrame = () => {
+  const W = hero.clientWidth, H = hero.clientHeight;
+  if (!W || !H) return;
+  const m = W < 600 ? 6 : 12, t = W < 600 ? 6 : 9;
+  frame.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  let s = '';
+  const x0 = m + t, x1 = W - m - t, y0 = m + t, y1 = H - m - t;
+  for (let i = 0; i < 36; i += 2) {
+    const a = x0 + (x1 - x0) * i / 36, w = (x1 - x0) / 36;
+    s += `<rect x="${f1(a)}" y="${m}" width="${f1(w)}" height="${t}"/><rect x="${f1(a)}" y="${f1(H - m - t)}" width="${f1(w)}" height="${t}"/>`;
+  }
+  const lats = [80, 70, 60, 50, 40, 30, 20, 10, 0, -10, -20, -30, -40, -50, -58];
+  const top = patY(80), span = patY(80) - patY(-58);
+  for (let i = 0; i < lats.length - 1; i += 2) {
+    const a = y0 + (y1 - y0) * (top - patY(lats[i])) / span;
+    const b = y0 + (y1 - y0) * (top - patY(lats[i + 1])) / span;
+    s += `<rect x="${m}" y="${f1(a)}" width="${t}" height="${f1(b - a)}"/><rect x="${f1(W - m - t)}" y="${f1(a)}" width="${t}" height="${f1(b - a)}"/>`;
+  }
+  const eq = y0 + (y1 - y0) * (top - patY(0)) / span;
+  let out = `<g style="fill:var(--ink)">${s}</g>`;
+  out += `<rect x="${m}" y="${m}" width="${W - 2 * m}" height="${H - 2 * m}" style="fill:none;stroke:var(--ink);stroke-width:1.2"/>`;
+  out += `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" style="fill:none;stroke:var(--ink);stroke-width:.8"/>`;
+  out += `<rect x="${x0 + 4}" y="${y0 + 4}" width="${x1 - x0 - 8}" height="${y1 - y0 - 8}" style="fill:none;stroke:var(--gold);stroke-width:1.1"/>`;
+  out += `<g style="fill:var(--verm)"><circle cx="${m + t / 2}" cy="${f1(eq)}" r="${t / 2 + 1.5}"/><circle cx="${W - m - t / 2}" cy="${f1(eq)}" r="${t / 2 + 1.5}"/></g>`;
+  for (const [cx, cy] of [[m, m], [W - m - t, m], [m, H - m - t], [W - m - t, H - m - t]]) out += `<rect x="${cx}" y="${cy}" width="${t}" height="${t}" style="fill:var(--gold);stroke:var(--ink);stroke-width:.8"/>`;
+  if (W >= 1100) out += rose(W - Math.max(W * 0.05, 30) - 92, Math.max(W * 0.035, 34) + 114, 84);
+  frame.innerHTML = out;
+};
+
+const rose = (cx, cy, R) => {
+  let g = `<g transform="translate(${f1(cx)} ${f1(cy)})">`;
+  g += `<circle r="${R}" style="fill:color-mix(in srgb,var(--bg) 70%,transparent);stroke:var(--ink);stroke-width:1.2"/><circle r="${R - 7}" style="fill:none;stroke:var(--ink);stroke-width:.7"/><circle r="${R * 0.42}" style="fill:none;stroke:var(--gold);stroke-width:1"/>`;
+  for (let i = 0; i < 72; i++) {
+    const a = i * 5 * D2R, l = i % 18 === 0 ? 7 : i % 2 === 0 ? 4.5 : 2.5;
+    g += `<line x1="${f1(Math.sin(a) * R)}" y1="${f1(-Math.cos(a) * R)}" x2="${f1(Math.sin(a) * (R - l))}" y2="${f1(-Math.cos(a) * (R - l))}" style="stroke:var(--ink);stroke-width:.7"/>`;
+  }
+  const pt = (deg, L, w, lit, dark) => `<g transform="rotate(${deg})"><path d="M0 0L0 ${-L}L${-w} ${-w * 1.1}Z" style="fill:${lit};stroke:var(--ink);stroke-width:.6"/><path d="M0 0L0 ${-L}L${w} ${-w * 1.1}Z" style="fill:${dark};stroke:var(--ink);stroke-width:.6"/></g>`;
+  for (let k = 0; k < 8; k++) g += pt(22.5 + k * 45, R * 0.56, R * 0.07, 'var(--bg)', 'var(--rule)');
+  for (let k = 0; k < 4; k++) g += pt(45 + k * 90, R * 0.74, R * 0.1, '#e9c66a', '#a8781e');
+  for (let k = 0; k < 4; k++) g += pt(k * 90, R * 0.93, R * 0.13, '#3a5bb8', '#142a66');
+  g += `<circle r="${R * 0.07}" style="fill:#e9c66a;stroke:var(--ink);stroke-width:.8"/>`;
+  g += `<text y="${-R - 9}" text-anchor="middle" style="font:700 17px Cinzel,"Palatino Linotype",Palatino,Georgia,serif;fill:var(--verm)">N</text></g>`;
+  return g;
+};
+
+const drawRoute = () => {
+  const r = track.getBoundingClientRect();
+  const W = track.clientWidth, H = track.clientHeight;
+  if (!W || !H) return;
+  const pts = [...track.querySelectorAll('.seal')].map((el) => {
+    const b = el.getBoundingClientRect();
+    return [b.left - r.left + b.width / 2, b.top - r.top + b.height / 2, b.width / 2];
+  });
+  if (pts.length < 2) return;
+  route.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const horiz = Math.abs(pts[1][1] - pts[0][1]) < 8;
+  let d = `M${f1(pts[0][0])} ${f1(pts[0][1])}`;
+  for (let i = 1; i < pts.length; i++) {
+    const [xa, ya] = pts[i - 1], [xb, yb] = pts[i];
+    const a = (i % 2 ? 1 : -1) * (horiz ? 15 : 13);
+    if (horiz) { const dx = xb - xa; d += ` C${f1(xa + dx * 0.35)} ${f1(ya + a)} ${f1(xa + dx * 0.65)} ${f1(yb - a)} ${f1(xb)} ${f1(yb)}`; }
+    else { const dy = yb - ya; d += ` C${f1(xa + a)} ${f1(ya + dy * 0.35)} ${f1(xb - a)} ${f1(ya + dy * 0.65)} ${f1(xb)} ${f1(yb)}`; }
+  }
+  const [lx, ly] = pts[pts.length - 1];
+  const tail = horiz
+    ? `M${f1(lx)} ${f1(ly)} C${f1(lx + (W - lx) * 0.4)} ${f1(ly - 12)} ${f1(lx + (W - lx) * 0.7)} ${f1(ly + 10)} ${f1(W - 6)} ${f1(ly)}`
+    : `M${f1(lx)} ${f1(ly)} C${f1(lx - 10)} ${f1(ly + (H - ly) * 0.4)} ${f1(lx + 10)} ${f1(ly + (H - ly) * 0.7)} ${f1(lx)} ${f1(H - 6)}`;
+  route.innerHTML =
+    `<path d="${d}" style="fill:none;stroke:color-mix(in srgb,var(--gold) 38%,transparent);stroke-width:9;stroke-linecap:round"/>` +
+    `<path d="${d}" style="fill:none;stroke:var(--verm);stroke-width:3.2;stroke-linecap:round;stroke-dasharray:.1 9"/>` +
+    `<path d="${tail}" style="fill:none;stroke:var(--verm);stroke-width:2.6;stroke-linecap:round;stroke-dasharray:.1 9;opacity:.45"/>`;
+};
+
+const roHero = new ResizeObserver(() => { drawFrame(); drawRoute(); });
+roHero.observe(hero);
+const roTrack = new ResizeObserver(drawRoute);
+roTrack.observe(track);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { drawFrame(); drawRoute(); });
+
+for (const btn of document.querySelectorAll('.copy')) {
+  btn.addEventListener('click', () => {
+    const src = document.getElementById(btn.dataset.copy);
+    if (!src) return;
+    const done = (msg) => { btn.textContent = msg; setTimeout(() => { btn.textContent = 'Copiar'; }, 1600); };
+    try {
+      navigator.clipboard.writeText(src.textContent).then(() => done('Copiado'), () => done('Cópia bloqueada'));
+    } catch (e) { done('Cópia bloqueada'); }
+  });
+}
+
+const links = [...document.querySelectorAll('.toc a')];
+const byId = new Map(links.map((a) => [a.getAttribute('href').slice(1), a]));
+const io = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    for (const a of links) a.classList.toggle('on', a === byId.get(e.target.id));
+  }
+}, { rootMargin: '-20% 0px -70% 0px' });
+for (const id of byId.keys()) { const el = document.getElementById(id); if (el) io.observe(el); }
+}
+</script>
+</body>
+</html>

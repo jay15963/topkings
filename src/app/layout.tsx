@@ -36,7 +36,11 @@ export const metadata: Metadata = {
     statusBarStyle: "black-translucent",
   },
   icons: {
-    icon: [{ url: `${base}/icons/icon-192.png`, sizes: "192x192", type: "image/png" }],
+    icon: [
+      { url: `${base}/icons/favicon.ico`, sizes: "16x16 32x32 48x48" },
+      { url: `${base}/icons/favicon-32.png`, sizes: "32x32", type: "image/png" },
+      { url: `${base}/icons/icon-192.png`, sizes: "192x192", type: "image/png" },
+    ],
     apple: [{ url: `${base}/icons/apple-touch-icon.png`, sizes: "180x180" }],
   },
 };

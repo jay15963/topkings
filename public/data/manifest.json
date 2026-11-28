@@ -1,0 +1,507 @@
+{
+  "version": 1,
+  "generator": "npm run bake (scripts/bake/index.mjs)",
+  "projection": "equirectangular (plate carrée), lon −180→180 left→right, lat +90→−90 top→bottom, WGS84 degrees",
+  "calendar": "game day 0 = northern vernal equinox; game month m = days [m·365/12, (m+1)·365/12)",
+  "totalBytes": 16366885,
+  "files": {
+    "elevation.webp": {
+      "path": "/data/elevation.webp",
+      "bytes": 7527686,
+      "sha256_16": "61b4f7e2d3e269ea",
+      "kind": "raster",
+      "format": "WebP lossless, RGB",
+      "filter": "R alone may be sampled LINEAR (8-bit sqrt elevation). For the full 12 bits sample NEAREST (or 4 taps + manual bilinear).",
+      "channels": {
+        "R": "high 8 bits of the 12-bit elevation code v",
+        "G": "low 4 bits of v in the high nibble: G = (v & 15) << 4 | 8",
+        "B": "sub-pixel terrain roughness (std-dev of the 2′ ETOPO samples inside the pixel, blurred 10 km), 32 levels: rough_m = 1200·((B − 4)/8/31)². Use to modulate procedural relief detail at close zoom."
+      },
+      "decode": {
+        "code": "v = R·16 + floor(G/16)   (0..4095; linear-filtered approximation: v ≈ R·16 + 8)",
+        "elevation_m": "v ≥ 2048 → z = 8800·((v − 2048)/2047)²   (land, 0…8800 m);  v < 2048 → z = −11000·((2047 − v)/2047)²   (sea floor, 0…−11000 m)",
+        "glsl": "float v = floor(c.r*255.0+0.5)*16.0 + floor(c.g*255.0/16.0); float z = v >= 2048.0 ? 8800.0*pow((v-2048.0)/2047.0,2.0) : -11000.0*pow((2047.0-v)/2047.0,2.0);",
+        "precision": "12 bits, sqrt-compressed: < 0.5 m near sea level, ~4 m at 1000 m, ≤ 9 m at 8800 m, ≤ 11 m in the deepest trenches",
+        "note": "Cell means at ~9.8 km: the highest pixel is ~6400 m (summits are averaged). Sign comes from ETOPO, not from the coastline: use masks.webp for land/sea."
+      },
+      "width": 4096,
+      "height": 2048,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "relief.webp": {
+      "path": "/data/relief.webp",
+      "bytes": 1506036,
+      "sha256_16": "4076968fc7648e6c",
+      "kind": "raster",
+      "format": "WebP lossy (q88), grayscale (R=G=B)",
+      "filter": "LINEAR, mipmaps welcome",
+      "channels": {
+        "R": "Imhof multi-directional Lambert hillshade (main light 315° (NW), fills 270° and 360°, sun 45° high). Flat ground = 180 (= sin 45°·255). Land exaggerated ×22, sea floor ×7, slopes soft-clamped; 60% shading computed at 2′ then averaged + 40% generalised (12 km blur) for large forms."
+      },
+      "decode": {
+        "shade": "s = R/255; relative to flat: s/0.707 (≈1 on plains, <1 in shade, >1 on lit slopes)"
+      },
+      "width": 4096,
+      "height": 2048,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "masks.webp": {
+      "path": "/data/masks.webp",
+      "bytes": 349554,
+      "sha256_16": "602aeff5e34d13eb",
+      "kind": "raster",
+      "format": "WebP lossless, RGB",
+      "filter": "LINEAR",
+      "channels": {
+        "R": "land coverage 0..255 (Natural Earth 10m land + minor islands, anti-aliased, 2×2 supersampled). The Caspian Sea is water (as in Natural Earth).",
+        "G": "lake coverage (Natural Earth 10m lakes + Europe/North America supplements); always ≤ R",
+        "B": "glacier / ice coverage (glaciated areas + Antarctic ice shelves; shelves lie over the sea, R = 0 there)"
+      },
+      "width": 4096,
+      "height": 2048,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "coast_sdf.webp": {
+      "path": "/data/coast_sdf.webp",
+      "bytes": 1488382,
+      "sha256_16": "c3d8bb7a73703d71",
+      "kind": "raster",
+      "format": "WebP lossless, RGB",
+      "filter": "LINEAR",
+      "channels": {
+        "R": "signed distance to the ocean coastline (lakes count as land): d_km = (R − 128)·150/127, positive inland, clamped to ±150 km. 128 ≈ coast.",
+        "G": "same for the shoreline of ALL water (ocean + lakes): d_km = (G − 128)·150/127. Use for water-lining around lakes too.",
+        "B": "open-ocean distance from land: d_km = B/255·2000 (0 on land, saturates at 2000 km). Smooth, 1024×512 upsampled. For sea marginalia / depth washes."
+      },
+      "decode": {
+        "method": "Exact EDT (vector propagation, latitude-aware km metric, wraps E–W) on an 8192×4096 binary mask, averaged 2×2."
+      },
+      "width": 4096,
+      "height": 2048,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "climate.webp": {
+      "path": "/data/climate.webp",
+      "bytes": 795656,
+      "sha256_16": "1ee1e438c7661e63",
+      "kind": "raster",
+      "format": "WebP lossless, RGB, 2048×1024",
+      "filter": "LINEAR",
+      "channels": {
+        "R": "annual mean air temperature over land, °C = R/255·85 + (-50)  (lapse-rate downscaled with ETOPO, 6.5 K/km; blurred 8 km)",
+        "G": "moisture 0..1 = G/255: aridity index P/PET (Thornthwaite PET) mapped as clamp((log10(AI) + 1.5)/2, 0, 1): ≈0 hyper-arid desert, 0.25 arid, 0.4 semi-arid, 0.6 sub-humid, 0.75 humid (AI 1), 1 very wet; blurred 22 km",
+        "B": "seasonal half-range of monthly air temperature, °C = B/255·40"
+      },
+      "decode": {
+        "monthly_temperature": "T(gameDay) ≈ Tmean − amp·cos(2π·(gameDay − dCold)/365), dCold = 300 in the north, 118 in the south (fitted: 304 / 119). Gives a continuous snowline through the year.",
+        "coverage": "Land fields are extended smoothly over the sea (so coast pixels are valid); use ocean.png for water. Antarctica (no station coverage) is modelled: Tmean = −11 − 0.0126·z °C, amp = 8 + 0.0028·z °C."
+      },
+      "width": 2048,
+      "height": 1024,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "ocean.png": {
+      "path": "/data/ocean.png",
+      "bytes": 210058,
+      "sha256_16": "dc6999d9ba1e1107",
+      "kind": "raster",
+      "format": "PNG, RGB, 1024×512",
+      "filter": "LINEAR",
+      "channels": {
+        "R": "annual mean sea-surface temperature, °C = R/255·34 + (-2)",
+        "G": "seasonal half-range of SST, °C = G/255·16 (same phase convention as climate.webp)",
+        "B": "maximum monthly sea-ice concentration in the year, 0..1 = B/255"
+      },
+      "decode": {
+        "coverage": "Sea fields are extended smoothly over land so coast pixels are valid."
+      },
+      "width": 1024,
+      "height": 512,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "snow.png": {
+      "path": "/data/snow.png",
+      "bytes": 283315,
+      "sha256_16": "315f11763cd75305",
+      "kind": "raster",
+      "format": "PNG, RGB, 4096×2048",
+      "filter": "NEAREST (bit masks; for smooth edges decode 4 taps and blend, then add noise)",
+      "channels": {
+        "R": "land snow, game months 0–7: bit m set ⇔ monthly mean temperature at that pixel's elevation < 0 °C in game month m",
+        "G": "low nibble: land snow months 8–11 (bit m−8); high nibble: sea-ice months 8–11 (bit m−8+4)",
+        "B": "sea ice, game months 0–7: bit m set ⇔ climatological ice concentration ≥ 25% (OISST 1991–2020, smoothed 70 km)"
+      },
+      "decode": {
+        "glsl": "int r=int(c.r*255.+.5), g=int(c.g*255.+.5), b=int(c.b*255.+.5); int snow = r | ((g & 15) << 8); int ice = b | ((g >> 4) << 8); bool snowy = ((snow >> month) & 1) == 1;",
+        "months": "Game month m spans game days [m·365/12, (m+1)·365/12); day 0 = northern vernal equinox (~20 March). Month 0 ≈ late Mar–Apr, 3 ≈ late Jun–Jul, 6 ≈ late Sep–Oct, 9 ≈ late Dec–Jan. Values are evaluated at each game month's centre from the calendar-month climatology.",
+        "permanent": "Glaciers / ice sheets (masks.B ≥ 0.5) have all 12 snow bits; Antarctic ice shelves all 12 sea-ice bits."
+      },
+      "width": 4096,
+      "height": 2048,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "koppen.png": {
+      "path": "/data/koppen.png",
+      "bytes": 118539,
+      "sha256_16": "88abcc35cc4c861b",
+      "kind": "raster",
+      "format": "PNG, grayscale, 2048×1024",
+      "filter": "NEAREST",
+      "channels": {
+        "L": "Köppen–Geiger class 1..30 (Beck et al. 2018, present day), 0 = far ocean; classes are extended ~120 km past coasts. See koppenLegend."
+      },
+      "width": 2048,
+      "height": 1024,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "landmask_small.png": {
+      "path": "/data/landmask_small.png",
+      "bytes": 33235,
+      "sha256_16": "83b6fe9deb5468ba",
+      "kind": "raster",
+      "format": "PNG, RGB, 512×256 (for CPU sampling: sea fraction)",
+      "filter": "any",
+      "channels": {
+        "R": "land coverage",
+        "G": "lake coverage",
+        "B": "ice coverage (same as masks.webp, area-averaged)"
+      },
+      "decode": {
+        "seaFraction": "water = 1 − R/255 + G/255"
+      },
+      "width": 512,
+      "height": 256,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "elevation_small.png": {
+      "path": "/data/elevation_small.png",
+      "bytes": 649710,
+      "sha256_16": "5b785ed93e8c9c60",
+      "kind": "raster",
+      "format": "PNG, RGB, 1024×512 (for CPU sampling: mountain fraction)",
+      "filter": "any",
+      "channels": {
+        "R": "high 8 bits of the 12-bit elevation code (same as elevation.webp)",
+        "G": "low 4 bits << 4 | 8",
+        "B": "0"
+      },
+      "width": 1024,
+      "height": 512,
+      "note": "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile."
+    },
+    "rivers.json": {
+      "path": "/data/rivers.json",
+      "bytes": 2946508,
+      "sha256_16": "0aef8bbe489c6fef",
+      "kind": "vector",
+      "format": "JSON {version, note, toleranceDeg, maxRank, count, rivers: [{rank, width, points: [[lon,lat],…], lake?, intermittent?}]}",
+      "decode": {
+        "rank": "0 = largest … 11 = smallest (Natural Earth scalerank − 1); sorted by rank",
+        "width": "Natural Earth stroke weight: 0.15 (brook) … 2 (great river); use as relative line width",
+        "points": "ordered upstream → downstream (best effort from smoothed elevation; mouths at the coast); simplified 0.008° (~0.9 km); split at the antimeridian",
+        "lake": "true for lake centerlines (draw under/inside lakes or skip)"
+      }
+    },
+    "rivers_coarse.json": {
+      "path": "/data/rivers_coarse.json",
+      "bytes": 404581,
+      "sha256_16": "d0659a0b4fb11641",
+      "kind": "vector",
+      "format": "same schema as rivers.json; ranks 0–6 only, simplified 0.04° (~4.5 km) — for the Atlas zoom band"
+    },
+    "nascentes.json": {
+      "path": "/data/nascentes.json",
+      "bytes": 8884,
+      "sha256_16": "95282391780ac4e8",
+      "kind": "vector",
+      "format": "JSON Nascente[] (src/game/core/types.ts): {id, type, lon, lat, power}",
+      "decode": {
+        "id": "stable per bake: 100·(typeIndex+1) + rank within the type; type order: fornalha, encontro, agulha, fenda, veu, cicatriz",
+        "fornalha": "volcanoes (curated coordinates; power = prominence)",
+        "encontro": "confluences of large rivers detected from the river network (power = size of both rivers)",
+        "agulha": "great peaks: isolated maxima of ETOPO 2′ (> 3900 m, > 1800 m local relief, highest within 260 km), spread world-wide",
+        "fenda": "continental rifts (curated points on land)",
+        "veu": "auroral oval on land, 59–70°N (power peaks at 67°N; pulses in real winter). None in the south: the southern oval lies over Antarctica, outside the map crop.",
+        "cicatriz": "confirmed impact structures (power ∝ log diameter, + bonus for iconic small craters)",
+        "range": "all within 56.5°S–78.5°N (the renderer's crop)"
+      }
+    },
+    "veios.json": {
+      "path": "/data/veios.json",
+      "bytes": 44741,
+      "sha256_16": "0513bf0f717487c9",
+      "kind": "vector",
+      "format": "JSON [{a, b, strength, points: [[lon,lat],…]}] — a, b are Nascente ids",
+      "decode": {
+        "points": "Polyline from Nascente a to Nascente b (endpoints exact). Longitudes are UNWRAPPED (continuous; may go beyond ±180 near the antimeridian): draw at offsets −360/0/+360 for the wrap.",
+        "strength": "0..1 (spanning-tree Veios ≥ ~0.5, extra loops weaker; scaled by the Nascentes' power, slightly weaker when very long). Sorted strongest first.",
+        "method": "Least-cost paths on a 2048×1024 grid (cheap along major rivers, valleys and ridgelines; mild slope penalty; ×22–32 over open water; open-water runs ≤ 260 km so only straits are crossed), minimum spanning forest + loops where the network detour is ≥ 1.9× the direct path; Chaikin-smoothed and simplified."
+      }
+    }
+  },
+  "stats": {
+    "nascentes": {
+      "fornalha": 46,
+      "encontro": 20,
+      "agulha": 22,
+      "fenda": 16,
+      "veu": 11,
+      "cicatriz": 20
+    },
+    "nascentesTotal": 135,
+    "veios": 133,
+    "rivers": 10997
+  },
+  "koppenLegend": [
+    {
+      "value": 1,
+      "code": "Af",
+      "name": "Tropical, rainforest"
+    },
+    {
+      "value": 2,
+      "code": "Am",
+      "name": "Tropical, monsoon"
+    },
+    {
+      "value": 3,
+      "code": "Aw",
+      "name": "Tropical, savannah"
+    },
+    {
+      "value": 4,
+      "code": "BWh",
+      "name": "Arid, desert, hot"
+    },
+    {
+      "value": 5,
+      "code": "BWk",
+      "name": "Arid, desert, cold"
+    },
+    {
+      "value": 6,
+      "code": "BSh",
+      "name": "Arid, steppe, hot"
+    },
+    {
+      "value": 7,
+      "code": "BSk",
+      "name": "Arid, steppe, cold"
+    },
+    {
+      "value": 8,
+      "code": "Csa",
+      "name": "Temperate, dry summer, hot summer"
+    },
+    {
+      "value": 9,
+      "code": "Csb",
+      "name": "Temperate, dry summer, warm summer"
+    },
+    {
+      "value": 10,
+      "code": "Csc",
+      "name": "Temperate, dry summer, cold summer"
+    },
+    {
+      "value": 11,
+      "code": "Cwa",
+      "name": "Temperate, dry winter, hot summer"
+    },
+    {
+      "value": 12,
+      "code": "Cwb",
+      "name": "Temperate, dry winter, warm summer"
+    },
+    {
+      "value": 13,
+      "code": "Cwc",
+      "name": "Temperate, dry winter, cold summer"
+    },
+    {
+      "value": 14,
+      "code": "Cfa",
+      "name": "Temperate, no dry season, hot summer"
+    },
+    {
+      "value": 15,
+      "code": "Cfb",
+      "name": "Temperate, no dry season, warm summer"
+    },
+    {
+      "value": 16,
+      "code": "Cfc",
+      "name": "Temperate, no dry season, cold summer"
+    },
+    {
+      "value": 17,
+      "code": "Dsa",
+      "name": "Cold, dry summer, hot summer"
+    },
+    {
+      "value": 18,
+      "code": "Dsb",
+      "name": "Cold, dry summer, warm summer"
+    },
+    {
+      "value": 19,
+      "code": "Dsc",
+      "name": "Cold, dry summer, cold summer"
+    },
+    {
+      "value": 20,
+      "code": "Dsd",
+      "name": "Cold, dry summer, very cold winter"
+    },
+    {
+      "value": 21,
+      "code": "Dwa",
+      "name": "Cold, dry winter, hot summer"
+    },
+    {
+      "value": 22,
+      "code": "Dwb",
+      "name": "Cold, dry winter, warm summer"
+    },
+    {
+      "value": 23,
+      "code": "Dwc",
+      "name": "Cold, dry winter, cold summer"
+    },
+    {
+      "value": 24,
+      "code": "Dwd",
+      "name": "Cold, dry winter, very cold winter"
+    },
+    {
+      "value": 25,
+      "code": "Dfa",
+      "name": "Cold, no dry season, hot summer"
+    },
+    {
+      "value": 26,
+      "code": "Dfb",
+      "name": "Cold, no dry season, warm summer"
+    },
+    {
+      "value": 27,
+      "code": "Dfc",
+      "name": "Cold, no dry season, cold summer"
+    },
+    {
+      "value": 28,
+      "code": "Dfd",
+      "name": "Cold, no dry season, very cold winter"
+    },
+    {
+      "value": 29,
+      "code": "ET",
+      "name": "Polar, tundra"
+    },
+    {
+      "value": 30,
+      "code": "EF",
+      "name": "Polar, frost"
+    }
+  ],
+  "credits": [
+    {
+      "id": "naturalearth",
+      "source": "Natural Earth — 1:10m physical vectors (land, minor islands, lakes + regional supplements, glaciated areas, Antarctic ice shelves, rivers + lake centerlines with scale rank + regional supplements)",
+      "license": "Public domain",
+      "url": "https://www.naturalearthdata.com/",
+      "citation": "Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.",
+      "usedFor": [
+        "masks.webp",
+        "coast_sdf.webp",
+        "rivers.json",
+        "landmask_small.png",
+        "nascentes.json (encontro)"
+      ]
+    },
+    {
+      "id": "etopo2022",
+      "source": "NOAA NCEI ETOPO 2022 15 arc-second Global Relief Model (ice surface), subsampled to 2 arc-minutes via NOAA CoastWatch ERDDAP (dataset ETOPO_2022_v1_15s)",
+      "license": "Public domain (U.S. Government work; NOAA)",
+      "url": "https://www.ncei.noaa.gov/products/etopo-global-relief-model",
+      "citation": "NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global Relief Model. NOAA National Centers for Environmental Information. https://doi.org/10.25921/fd45-gt74",
+      "usedFor": [
+        "elevation.webp",
+        "relief.webp",
+        "elevation_small.png",
+        "nascentes.json (agulha)",
+        "veios.json"
+      ]
+    },
+    {
+      "id": "koppen",
+      "source": "Köppen-Geiger climate classification, present day (1980–2016), 0.0833° — Beck et al. (2018), Beck_KG_V1",
+      "license": "CC BY 4.0",
+      "url": "https://doi.org/10.6084/m9.figshare.6396959",
+      "citation": "Beck, H.E., N.E. Zimmermann, T.R. McVicar, N. Vergopolan, A. Berg, E.F. Wood: Present and future Köppen-Geiger climate classification maps at 1-km resolution, Scientific Data 5:180214, doi:10.1038/sdata.2018.214 (2018).",
+      "usedFor": [
+        "koppen.png",
+        "climate.webp (moisture blend)"
+      ]
+    },
+    {
+      "id": "ghcn_cams",
+      "source": "GHCN_CAMS Gridded 2 m Temperature (Land), 0.5°, monthly long-term mean 1991–2020 — NOAA PSL",
+      "license": "Public domain (NOAA); please cite",
+      "url": "https://psl.noaa.gov/data/gridded/data.ghcncams.html",
+      "citation": "Fan, Y., and H. van den Dool (2008), A global monthly land surface air temperature analysis for 1948-present, J. Geophys. Res., 113, D01103, doi:10.1029/2007JD008470. Data provided by the NOAA PSL, Boulder, Colorado, USA, https://psl.noaa.gov",
+      "usedFor": [
+        "climate.webp",
+        "snow.png"
+      ]
+    },
+    {
+      "id": "precl",
+      "source": "NOAA's PRECipitation REConstruction over Land (PREC/L), 0.5°, monthly long-term mean 1991–2020 — NOAA PSL",
+      "license": "Public domain (NOAA); please cite",
+      "url": "https://psl.noaa.gov/data/gridded/data.precl.html",
+      "citation": "Chen, M., P. Xie, J. E. Janowiak, and P. A. Arkin, 2002: Global Land Precipitation: A 50-yr Monthly Analysis Based on Gauge Observations, J. of Hydrometeorology, 3, 249-266. Data provided by the NOAA PSL, Boulder, Colorado, USA, https://psl.noaa.gov",
+      "usedFor": [
+        "climate.webp (moisture)"
+      ]
+    },
+    {
+      "id": "oisst",
+      "source": "NOAA OI SST V2 — monthly long-term means 1991–2020 of sea surface temperature and sea-ice concentration, 1° — NOAA PSL",
+      "license": "Public domain (NOAA); please cite",
+      "url": "https://psl.noaa.gov/data/gridded/data.noaa.oisst.v2.html",
+      "citation": "Reynolds, R.W., N.A. Rayner, T.M. Smith, D.C. Stokes, and W. Wang, 2002: An Improved In Situ and Satellite SST Analysis for Climate. J. Climate, 15, 1609-1625. Data provided by the NOAA PSL, Boulder, Colorado, USA, https://psl.noaa.gov",
+      "usedFor": [
+        "ocean.png",
+        "snow.png (sea-ice bits)"
+      ]
+    },
+    {
+      "id": "volcanoes",
+      "source": "Coordinates of prominent volcanoes (geographic facts, curated; cross-checked against the Smithsonian Global Volcanism Program catalogue)",
+      "license": "Facts (not copyrightable); curated list by the TopKings bake",
+      "url": "https://volcano.si.edu/",
+      "citation": "Global Volcanism Program, Smithsonian Institution (reference for coordinates).",
+      "usedFor": [
+        "nascentes.json (fornalha)"
+      ]
+    },
+    {
+      "id": "craters",
+      "source": "Coordinates and diameters of large confirmed impact structures (geographic facts, curated; reference: Earth Impact Database)",
+      "license": "Facts (not copyrightable); curated list by the TopKings bake",
+      "url": "http://www.passc.net/EarthImpactDatabase/",
+      "citation": "Earth Impact Database, Planetary and Space Science Centre, University of New Brunswick (reference for coordinates).",
+      "usedFor": [
+        "nascentes.json (cicatriz)"
+      ]
+    }
+  ],
+  "creditsText_ptBR": [
+    "Natural Earth — dados vetoriais físicos 1:10m (domínio público)",
+    "NOAA NCEI ETOPO 2022 — relevo e batimetria (domínio público)",
+    "Köppen-Geiger — Beck et al. (2018), Scientific Data, CC BY 4.0",
+    "NOAA PSL — GHCN_CAMS (temperatura), PREC/L (precipitação), OISST V2 (temperatura do mar e gelo marinho) (domínio público)",
+    "Coordenadas de vulcões (Smithsonian GVP) e crateras de impacto (Earth Impact Database) como fatos geográficos"
+  ]
+}

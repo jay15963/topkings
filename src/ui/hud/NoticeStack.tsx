@@ -1,14 +1,563 @@
-// STUB — replaced by the time/HUD module. Keep the props.
 "use client";
 
+/**
+ * Avisos (GDD §2): up to three parchment cards in the top-left corner (top-right when
+ * mirrored) plus a "+N avisos" counter, and the "Próximo aviso" button in the bottom-left.
+ *
+ * Card: gold-leaf category glyph, procedural title, date (season at the place), a small wax
+ * seal with an eclipse when it paused the game. It unrolls and its ink bleeds in.
+ * Tap = fly the camera there · swipe left = dismiss (with fling physics) · long-press =
+ * silence that category (toast with "Desfazer"). Cards expire after a while of running time.
+ * Every notice also lives in the Crônica (TimeController.chronicle / useChronicle).
+ */
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { Bus } from "@/game/core/bus";
+import type { Notice, NoticeCategory } from "@/game/core/types";
 import type { TimeController } from "@/game/time/TimeController";
+import { formatNoticeDate } from "@/game/time/calendar";
+import { CategoryGlyph, svgId } from "./glyphs";
+import { haptic, hud, prefersReducedMotion, useLeftHanded } from "./hudStore";
+import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
+import styles from "./NoticeStack.module.css";
 
 export interface NoticeStackProps {
   bus: Bus;
   time: TimeController;
 }
 
-export default function NoticeStack(_props: NoticeStackProps) {
-  return null;
+type Leaving = null | "swipe" | "next" | "expire" | "silence";
+
+interface Item {
+  n: Notice;
+  leaving: Leaving;
+}
+
+interface Toast {
+  id: number;
+  text: string;
+  undo?: () => void;
+}
+
+const MAX_VISIBLE = 3;
+const MAX_KEPT = 60;
+const FLY_WIDTH_KM = 2600;
+const LIFE_PAUSED_S = 60;
+const LIFE_NOTIFY_S = 24;
+const LONG_PRESS_MS = 600;
+
+export default function NoticeStack({ bus, time }: NoticeStackProps) {
+  const left = useLeftHanded();
+  const [items, setItems] = useState<Item[]>([]);
+  const [paused, setPaused] = useState(() => time.state.paused);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [nudge, setNudge] = useState(0);
+  const itemsRef = useRef(items);
+  const toastTimer = useRef(0);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
+  useEffect(() => {
+    const offs = [
+      bus.on("notice", (n) =>
+        setItems((list) => {
+          // Newest first, except that a notice which paused the game stays above quieter ones
+          // that arrived on the same day (it is the reason the world stopped).
+          let i = 0;
+          while (i < list.length && list[i].n.paused && !n.paused && list[i].n.day === n.day) i++;
+          const next = [...list.slice(0, i), { n, leaving: null }, ...list.slice(i)];
+          return next.slice(0, MAX_KEPT);
+        }),
+      ),
+      bus.on("pauseChange", ({ paused: p }) => setPaused(p)),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [bus]);
+
+  const dismiss = useCallback((id: number, how: Exclude<Leaving, null>) => {
+    setItems((list) => list.map((it) => (it.n.id === id && !it.leaving ? { ...it, leaving: how } : it)));
+  }, []);
+
+  const gone = useCallback(
+    (id: number) => {
+      setItems((list) => list.filter((it) => it.n.id !== id));
+      bus.emit("noticeDismissed", { id });
+    },
+    [bus],
+  );
+
+  const flyTo = useCallback(
+    (n: Notice) => {
+      if (n.lon === undefined || n.lat === undefined) return false;
+      bus.emit("flyTo", { lon: n.lon, lat: n.lat, widthKm: FLY_WIDTH_KM });
+      return true;
+    },
+    [bus],
+  );
+
+  const showToast = useCallback((t: Omit<Toast, "id">) => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ ...t, id: performance.now() });
+    toastTimer.current = window.setTimeout(() => setToast(null), 5200);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  const next = useCallback(() => {
+    const top = itemsRef.current.find((it) => !it.leaving);
+    if (!top) {
+      setNudge((k) => k + 1);
+      return;
+    }
+    if (!flyTo(top.n)) bus.emit("sfx", { name: "tick" });
+    dismiss(top.n.id, "next");
+  }, [bus, dismiss, flyTo]);
+
+  useEffect(() => hud.onSignal((s) => s.type === "nextNotice" && next()), [next]);
+
+  // Cards expire after a while of *running* time (paused time, incl. the menu, does not count).
+  const lifeRef = useRef(new Map<number, number>());
+  useEffect(() => {
+    const STEP = 0.5;
+    const iv = window.setInterval(() => {
+      if (time.state.paused) return;
+      let shownCount = 0;
+      for (const it of itemsRef.current) {
+        if (it.leaving) continue;
+        if (shownCount++ >= MAX_VISIBLE) break;
+        const life = lifeRef.current.get(it.n.id) ?? (it.n.paused ? LIFE_PAUSED_S : LIFE_NOTIFY_S);
+        if (life - STEP <= 0) {
+          lifeRef.current.delete(it.n.id);
+          dismiss(it.n.id, "expire");
+        } else lifeRef.current.set(it.n.id, life - STEP);
+      }
+    }, STEP * 1000);
+    return () => window.clearInterval(iv);
+  }, [time, dismiss]);
+
+  const silence = useCallback(
+    (n: Notice) => {
+      const cat = n.category;
+      haptic([20, 50, 20]);
+      if (time.isLawFixed(cat)) {
+        showToast({ text: "As decisões da dinastia não podem ser silenciadas" });
+        return;
+      }
+      const previous = time.lawFor(cat);
+      time.setLaw(cat, "silence");
+      bus.emit("sfx", { name: "close" });
+      dismiss(n.id, "silence");
+      showToast({
+        text: `${CATEGORY_SHORT[cat]} silenciados`,
+        undo: () => {
+          time.setLaw(cat, previous);
+          bus.emit("sfx", { name: "tick" });
+          setToast(null);
+        },
+      });
+    },
+    [bus, dismiss, showToast, time],
+  );
+
+  // Leaving cards stay mounted until their exit animation ends (only visible cards can leave).
+  const visible: Item[] = [];
+  let shown = 0;
+  for (const it of items) {
+    if (it.leaving) visible.push(it);
+    else if (shown < MAX_VISIBLE) {
+      visible.push(it);
+      shown++;
+    }
+  }
+  const visibleIds = new Set(visible.map((v) => v.n.id));
+  const hiddenCount = items.filter((it) => !it.leaving && !visibleIds.has(it.n.id)).length;
+  const activeCount = items.filter((it) => !it.leaving).length;
+
+  return (
+    <div className={styles.root} style={{ pointerEvents: "none" }} data-left={left || undefined} data-paused={paused || undefined}>
+      <div className={styles.stack} aria-live="polite">
+        {visible.map((it) => (
+          <NoticeCard
+            key={it.n.id}
+            item={it}
+            left={left}
+            onTap={(n) => {
+              if (!flyTo(n)) bus.emit("sfx", { name: "tick" });
+            }}
+            onSwipe={(id) => {
+              bus.emit("sfx", { name: "tick" });
+              haptic(6);
+              dismiss(id, "swipe");
+            }}
+            onLongPress={silence}
+            onGone={gone}
+          />
+        ))}
+        <div className={styles.more} data-show={hiddenCount > 0 || undefined}>
+          <span>+{hiddenCount}</span> {hiddenCount === 1 ? "aviso" : "avisos"}
+        </div>
+      </div>
+
+      <button
+        type="button"
+        key={`next${nudge}`}
+        className={styles.next}
+        data-empty={activeCount === 0 || undefined}
+        data-nudge={nudge > 0 || undefined}
+        onClick={next}
+        onPointerEnter={(e) => e.pointerType === "mouse" && bus.emit("sfx", { name: "tick" })}
+        aria-label={activeCount ? `Próximo aviso (${activeCount})` : "Nenhum aviso"}
+      >
+        <svg viewBox="-12 -12 24 24" width="22" height="22" aria-hidden>
+          <path d="M-9 4 C-4 4 1 1 4 -6" fill="none" stroke="#f6d98a" strokeWidth={1.4} strokeLinecap="round" />
+          <path d="M9 -10 C3 -8 -2 -3 -4 4 C-1 1 3 -2 6 -5 C3 -2 0 1 -3 5" fill="#f6d98a" opacity={0.9} />
+          <path d="M2 6 L9 6 M6 3 L9 6 L6 9" fill="none" stroke="#fff1c0" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span className={styles.nextLabel}>Próximo aviso</span>
+        {activeCount > 0 && (
+          <span key={activeCount} className={styles.badge}>
+            {activeCount}
+          </span>
+        )}
+      </button>
+
+      {toast && (
+        <div key={toast.id} className={styles.toast} role="status">
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button type="button" className={styles.undo} onClick={toast.undo}>
+              Desfazer
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------------------------- card
+
+interface CardProps {
+  item: Item;
+  left: boolean;
+  onTap: (n: Notice) => void;
+  onSwipe: (id: number) => void;
+  onLongPress: (n: Notice) => void;
+  onGone: (id: number) => void;
+}
+
+interface Drag {
+  id: number;
+  x0: number;
+  y0: number;
+  t0: number;
+  dx: number;
+  moved: boolean;
+  long: boolean;
+  timer: number;
+  samples: Array<{ x: number; t: number }>;
+}
+
+const CATEGORY_TONE: Partial<Record<NoticeCategory, string>> = {
+  omen: "lapis",
+  distant: "ink",
+  war: "vermilion",
+  battle: "vermilion",
+  siege: "vermilion",
+  revolt: "vermilion",
+  civBirth: "malachite",
+  idea: "malachite",
+};
+
+function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardProps) {
+  const { n, leaving } = item;
+  const uid = svgId(useId());
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const exitedRef = useRef(false);
+  const [pressing, setPressing] = useState(false);
+  const [flown, setFlown] = useState(0);
+  const dir = left ? 1 : -1; // swipe toward the nearest screen edge
+
+  // Enter: open the slot smoothly (siblings glide down).
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || prefersReducedMotion() || typeof wrap.animate !== "function") return;
+    const h = wrap.scrollHeight;
+    wrap.animate([{ height: "0px", opacity: 0 }, { height: `${h}px`, opacity: 1 }], {
+      duration: 420,
+      easing: "cubic-bezier(.2,.8,.2,1)",
+    });
+  }, []);
+
+  // Exit animations, then collapse the slot and report gone.
+  useEffect(() => {
+    if (!leaving || exitedRef.current) return;
+    exitedRef.current = true;
+    const wrap = wrapRef.current;
+    const card = cardRef.current;
+    if (!wrap || !card || prefersReducedMotion() || typeof card.animate !== "function") {
+      onGone(n.id);
+      return;
+    }
+    const w = card.offsetWidth;
+    const from = dragRef.current?.dx ?? currentX(card);
+    let exit: Animation;
+    if (leaving === "expire") {
+      exit = card.animate(
+        [
+          { transform: `translateX(${from}px)`, opacity: 1, filter: "blur(0)" },
+          { transform: `translateX(${from + dir * 24}px)`, opacity: 0, filter: "blur(3px) sepia(1)" },
+        ],
+        { duration: 650, easing: "ease-in", fill: "forwards" },
+      );
+    } else if (leaving === "silence") {
+      exit = card.animate(
+        [
+          { transform: `translateX(${from}px) scale(1)`, opacity: 1, filter: "grayscale(0)" },
+          { transform: `translateX(${from}px) scale(0.94)`, opacity: 0, filter: "grayscale(1) blur(2px)" },
+        ],
+        { duration: 520, easing: "ease-in", fill: "forwards" },
+      );
+    } else {
+      const v = leaving === "swipe" ? Math.max(0.9, Math.abs(flingVelocity(dragRef.current))) : 1.4;
+      const dist = w + 90 - Math.abs(from);
+      exit = card.animate(
+        [
+          { transform: `translateX(${from}px) rotate(0deg)`, opacity: 1 },
+          { transform: `translateX(${from + dir * dist}px) rotate(${dir * 7}deg)`, opacity: 0 },
+        ],
+        { duration: Math.max(170, Math.min(420, dist / v)), easing: "cubic-bezier(.3,.6,.4,1)", fill: "forwards" },
+      );
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(fallback);
+      onGone(n.id);
+    };
+    // Animations stall in hidden tabs; never leave a ghost card behind.
+    const fallback = window.setTimeout(finish, 2000);
+    exit.onfinish = () => {
+      const h = wrap.offsetHeight;
+      const collapse = wrap.animate([{ height: `${h}px` }, { height: "0px" }], {
+        duration: 260,
+        easing: "cubic-bezier(.4,0,.2,1)",
+        fill: "forwards",
+      });
+      collapse.onfinish = finish;
+    };
+  }, [leaving, n.id, onGone, dir]);
+
+  const life = n.paused ? LIFE_PAUSED_S : LIFE_NOTIFY_S;
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (leaving || (e.pointerType === "mouse" && e.button !== 0)) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    const d: Drag = {
+      id: e.pointerId,
+      x0: e.clientX,
+      y0: e.clientY,
+      t0: performance.now(),
+      dx: 0,
+      moved: false,
+      long: false,
+      timer: 0,
+      samples: [{ x: e.clientX, t: performance.now() }],
+    };
+    d.timer = window.setTimeout(() => {
+      d.long = true;
+      setPressing(false);
+      onLongPress(n);
+    }, LONG_PRESS_MS);
+    dragRef.current = d;
+    setPressing(true);
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId || d.long) return;
+    const raw = e.clientX - d.x0;
+    const dy = e.clientY - d.y0;
+    if (!d.moved && Math.hypot(raw, dy) > 8) {
+      d.moved = true;
+      window.clearTimeout(d.timer);
+      setPressing(false);
+    }
+    if (!d.moved) return;
+    // Free toward the edge, rubber band the other way.
+    const toward = raw * dir > 0;
+    d.dx = toward ? raw : raw * 0.25;
+    d.samples.push({ x: e.clientX, t: performance.now() });
+    if (d.samples.length > 6) d.samples.shift();
+    const card = cardRef.current;
+    if (card) {
+      const p = Math.min(1, Math.abs(d.dx) / 220);
+      card.style.transform = `translateX(${d.dx}px) rotate(${(d.dx / 60).toFixed(2)}deg)`;
+      card.style.opacity = toward ? String(1 - p * 0.6) : "1";
+    }
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<HTMLElement>, cancelled = false) => {
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId) return;
+    window.clearTimeout(d.timer);
+    setPressing(false);
+    if (d.long) {
+      dragRef.current = null;
+      return;
+    }
+    const card = cardRef.current;
+    if (d.moved) {
+      const v = flingVelocity(d);
+      if (!cancelled && (d.dx * dir > 80 || v * dir > 0.45)) {
+        onSwipe(n.id);
+        return; // keep dragRef for the exit animation's start point
+      }
+      // Spring back.
+      if (card) {
+        const from = d.dx;
+        card.style.transform = "";
+        card.style.opacity = "";
+        card.animate?.(
+          [
+            { transform: `translateX(${from}px) rotate(${from / 60}deg)` },
+            { transform: `translateX(${-from * 0.08}px) rotate(0deg)`, offset: 0.7 },
+            { transform: "translateX(0) rotate(0deg)" },
+          ],
+          { duration: 480, easing: "cubic-bezier(.2,.9,.3,1)" },
+        );
+      }
+      dragRef.current = null;
+      return;
+    }
+    dragRef.current = null;
+    if (cancelled) return;
+    // Tap: ink ripple + fly.
+    if (card) inkRipple(card, e.clientX, e.clientY);
+    setFlown((k) => k + 1);
+    onTap(n);
+  };
+
+  const tone = CATEGORY_TONE[n.category] ?? "lapis";
+
+  return (
+    <div ref={wrapRef} className={styles.slot}>
+      <article
+        ref={cardRef}
+        className={styles.card}
+        data-tone={tone}
+        data-paused={n.paused || undefined}
+        data-pressing={pressing || undefined}
+        data-located={n.lon !== undefined || undefined}
+        role="button"
+        tabIndex={0}
+        aria-label={`${CATEGORY_LABEL[n.category]}: ${n.title}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(e) => onPointerUp(e)}
+        onPointerCancel={(e) => onPointerUp(e, true)}
+        onContextMenu={(e) => e.preventDefault()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onTap(n);
+          else if (e.key === "Delete" || e.key === "Backspace") onSwipe(n.id);
+        }}
+      >
+        <span className={styles.paper} aria-hidden />
+        {flown > 0 && <span key={flown} className={styles.flash} aria-hidden />}
+        <span className={styles.medallion} aria-hidden>
+          <svg viewBox="-14 -14 28 28" width="100%" height="100%">
+            <defs>
+              <linearGradient id={`${uid}-g`} x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stopColor="#fff3c4" />
+                <stop offset="0.35" stopColor="#f0cd76" />
+                <stop offset="0.65" stopColor="#b98a35" />
+                <stop offset="1" stopColor="#f6dc94" />
+              </linearGradient>
+            </defs>
+            <g transform="scale(0.92)">
+              <CategoryGlyph category={n.category} paint={`url(#${uid}-g)`} />
+            </g>
+          </svg>
+        </span>
+        <span className={styles.text}>
+          <span className={styles.title}>{n.title}</span>
+          <span className={styles.meta}>
+            <span className={styles.date}>{formatNoticeDate(n.day, n.lat)}</span>
+            {n.lon !== undefined && (
+              <span className={styles.fly} aria-hidden>
+                <svg viewBox="-12 -12 24 24" width="11" height="11">
+                  <path d="M-9 7 C-4 6 2 1 8 -8" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" />
+                  <path d="M3 -8 L8 -8 L8 -3" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+            )}
+          </span>
+          {n.body && <span className={styles.body}>{n.body}</span>}
+        </span>
+        {n.paused && (
+          <span className={styles.seal} aria-label="Pausou o jogo" title="Pausou o jogo">
+            <svg viewBox="-14 -14 28 28" width="100%" height="100%">
+              <defs>
+                <radialGradient id={`${uid}-wax`} cx="0.38" cy="0.32" r="0.75">
+                  <stop offset="0" stopColor="#e2603d" />
+                  <stop offset="0.6" stopColor="#ab2c17" />
+                  <stop offset="1" stopColor="#661508" />
+                </radialGradient>
+              </defs>
+              <path d={WAX} fill={`url(#${uid}-wax)`} />
+              <circle r={7.6} fill="none" stroke="#5a1206" strokeWidth={0.9} opacity={0.6} />
+              <circle r={5.4} fill="#f6d98a" opacity={0.9} />
+              <circle r={4.4} fill="#4a0f05" />
+              <circle cx={-0.9} cy={-0.9} r={4.4} fill="none" stroke="#f9b195" strokeWidth={0.5} opacity={0.5} />
+            </svg>
+          </span>
+        )}
+        <span className={styles.life} style={{ animationDuration: `${life}s` }} aria-hidden />
+      </article>
+    </div>
+  );
+}
+
+const WAX = (() => {
+  const pts: string[] = [];
+  for (let i = 0; i < 22; i++) {
+    const a = (i / 22) * Math.PI * 2;
+    const r = 11.4 + Math.sin(i * 3.1) * 0.9 + Math.cos(i * 1.7) * 0.6;
+    pts.push(`${(Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)}`);
+  }
+  return `M${pts.join(" L")} Z`;
+})();
+
+function flingVelocity(d: Drag | null): number {
+  if (!d || d.samples.length < 2) return 0;
+  const a = d.samples[0];
+  const b = d.samples[d.samples.length - 1];
+  const dt = b.t - a.t;
+  return dt > 0 ? (b.x - a.x) / dt : 0;
+}
+
+function currentX(el: HTMLElement): number {
+  const m = /translateX\((-?[\d.]+)px\)/.exec(el.style.transform);
+  return m ? Number(m[1]) : 0;
+}
+
+/** An ink drop that spreads where the card was tapped (ephemeral DOM, removed when done). */
+function inkRipple(card: HTMLElement, x: number, y: number): void {
+  if (prefersReducedMotion()) return;
+  const r = card.getBoundingClientRect();
+  const host = (card.querySelector(`.${styles.paper}`) as HTMLElement | null) ?? card;
+  const s = document.createElement("span");
+  s.className = styles.ripple;
+  s.style.left = `${x - r.left}px`;
+  s.style.top = `${y - r.top}px`;
+  host.appendChild(s);
+  s.addEventListener("animationend", () => s.remove(), { once: true });
 }

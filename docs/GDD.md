@@ -12,8 +12,8 @@
 
 | Fase | Nome | Entrega | Critério de saída | Status |
 |---|---|---|---|---|
-| **M0** | Terra Bela | Mapa real da Terra em estilo manuscrito iluminado: relevo, água animada, costas com tinta, rios, Nascentes e Veios de Lume, nuvens, dia/noite com constelações, pan/zoom/pinça com volta ao mundo; **Astrolábio** (pausa + 5 velocidades) com calendário a.S., estações e Leis do Tempo; fila de avisos; trilha sonora e efeitos procedurais; tela de título; PWA instalável; deploy GitHub Pages | 60 fps no PC, ≥45 fps em celular intermediário; zoom do globo inteiro até ~150 km sem "pipocar"; tudo com som | **em andamento** |
-| **M1** | Atlas Vivo | ~150 bandos semeados por fertilidade; campo de influência ("tinta viva") num Worker; nascimento de civs (união tribal com carimbo, secessão com rachadura, colonização da IA); nomes, bandeiras, cores OKLCH, rótulos curvos; Lume capturável e Nascentes que se esgotam; 1 Nume por civ que se divide com a língua; Ermos com Rascunhos fixos; névoa de pergaminho do jogador; Crônica com toque-para-voar; a Lacuna crescendo no céu; fim mínimo no Ano 0 (varredura sépia + Crônica + Legado); harness headless de tuning | 4000 a.S. → 0 em ~17 min na vel. 5 num celular, ≥30 nascimentos de civs visíveis, alguém de fora assiste 2 min e diz que "parece vivo" | pendente |
+| **M0** | Terra Bela | A Terra real como **Maquete Iluminada** (§9): relevo em volume pintado à mão, cores saturadas, água estilizada com espuma, rios, florestas de miniaturas por bioma e estação, Nascentes como monumentos de Lume e Veios de ouro, nuvens com sombra, dia/noite com constelações, câmera que inclina com o zoom e efeito de miniatura (tilt-shift); pan/zoom/pinça com volta ao mundo; **Astrolábio** (pausa + 5 velocidades) com calendário a.S., estações e Leis do Tempo; fila de avisos; trilha sonora e efeitos procedurais; tela de título; PWA instalável; deploy GitHub Pages | 60 fps no PC, ≥45 fps em celular intermediário; zoom do globo inteiro até ~150 km sem "pipocar"; tudo com som; quem abre diz "uau" no primeiro segundo | **em andamento** |
+| **M1** | Atlas Vivo | ~150 bandos semeados por fertilidade; campo de influência ("tinta viva") num Worker; nascimento de civs (união tribal com carimbo, secessão com rachadura, colonização da IA); nomes, bandeiras, cores OKLCH, rótulos curvos; Lume capturável e Nascentes que se esgotam; 1 Nume por civ que se divide com a língua; Ermos com Rascunhos fixos; **névoa de gesso** do jogador (terra não explorada = maquete sem pintura); cidades-miniatura que crescem com a população (5 estágios); Crônica com toque-para-voar; a Lacuna crescendo no céu; fim mínimo no Ano 0 (o ouro se apaga e a cor escorre + Crônica + Legado); harness headless de tuning | 4000 a.S. → 0 inteiro na vel. 5 (~67 min) num celular sem perder ritmo, ≥30 nascimentos de civs visíveis, alguém de fora assiste 2 min e diz que "parece vivo" | pendente |
 | **M2** | A Coroa | Jogar como dinastia; exércitos com rota/ETA/confirmação, HPA* + splines, zonas de controle, posturas; bolha e cartão de batalha com Tormenta/Tremor; cercos; ocupação hachurada; colonos; economia (Comida, Riqueza, Mão de obra, Autoridade); IA de guerra com as mesmas ordens do jogador; Profecia; Rei-Nume e Mandato; Heróis e Semideuses; caçar/domar Rascunhos; Relicários; Juramento do Silêncio | uma campanha de 1000 anos jogável de ponta a ponta no celular | pendente |
 | **M3** | Profundidade | Ideias como frentes (24), Escolas × Engenho × Mãos Nuas; sucessão e guerra civil, casamento e união pessoal, federações, independência colonial; panteões completos, Cisma, sincretismo, Numes Apagados; campo de Fé na GPU; suprimento, estações e atrito; Saara Verde; Minguante, Elipse, Século Calado; cinemática completa do Silêncio, Desmandato e Juízo; Livro do Silêncio com timelapse exportável; save/load; build Android | protótipo completo 4000 a.S. → Ano 0 | pendente |
 
@@ -23,14 +23,14 @@
 
 ## 1. Visão
 
-Um **grand strategy em tempo real, 2D, no mapa real da Terra**, para navegador em tela cheia e PWA instalável (celular primeiro, paisagem). Civilizações **não são históricas**: nascem proceduralmente a partir de 4000 a.S. por uniões, revoltas, colonização e fusão de tribos. O jogador é uma **dinastia**. O mundo começa **mágico** (Era do Lume), perde a magia no **Dia 0** (o Silêncio) e, nas eras futuras, vai de máquinas a vapor até o cosmos em busca da magia perdida.
+Um **grand strategy em tempo real, 2,5D, no mapa real da Terra** (uma maquete pintada vista de cima, com câmera que inclina ao aproximar), para navegador em tela cheia e PWA instalável (celular primeiro, paisagem). Civilizações **não são históricas**: nascem proceduralmente a partir de 4000 a.S. por uniões, revoltas, colonização e fusão de tribos. O jogador é uma **dinastia**. O mundo começa **mágico** (Era do Lume), perde a magia no **Dia 0** (o Silêncio) e, nas eras futuras, vai de máquinas a vapor até o cosmos em busca da magia perdida.
 
 ### Pilares
 1. **Terra real, nomes inventados.** Geografia de dados públicos; todo nome é procedural.
 2. **Sem províncias, sem hexágonos.** Território é um campo contínuo — fronteiras de **tinta viva** que escorrem, preenchem espaço e racham.
 3. **Civilizações nascem.** Nove caminhos de nascimento; a história é emergente e registrada numa Crônica com causas.
 4. **Movimento estilo mapa de campanha de Total War**, em tempo real com **velocidades estilo Paradox** e **pausa automática** em eventos importantes.
-5. **Beleza absoluta.** Cada era tem seu visual; a Era do Lume é um **atlas iluminado** com folha de ouro, tinta e aquarela.
+5. **Beleza absoluta.** Cada era tem seu visual; a Era do Lume é uma **Maquete Iluminada**: o mundo como uma maquete pintada à mão, com cores saturadas, miniaturas grandes e legíveis (árvores, cidades, exércitos, monumentos) e o ouro vivo do Lume. A moldura (HUD, título, Crônica) é de manuscrito iluminado.
 
 ---
 
@@ -56,7 +56,7 @@ Camadas da simulação: exércitos todo dia; campo de influência a cada 5 dias;
 - **Arco das cinco luas**: alvos de 48 px num arco de 90° (raio ~104 px), da esquerda (1) para cima (5). Subir = acelerar. Arrastar do centro até uma lua escolhe a velocidade.
 - Toque longo no Astrolábio abre as **Leis do Tempo**. Faixa de 24 px livre ao redor. Opção "mão esquerda" espelha o layout.
 - Gestos: **toque com dois dedos** no mapa = pausa/retoma. Teclado: Espaço, 1–5, +/−, Tab (próximo aviso), C (Crônica), M (modo de mapa), F (tela cheia).
-- **Pausado**: a tinta congela no meio do traço, rios e nuvens param, a aquarela perde ~15% da cor, bordas escurecem como pergaminho, som abafado, o centro vira um eclipse com coroa dourada pulsando.
+- **Pausado**: água, rios, nuvens, árvores e partículas congelam no meio do movimento, a maquete perde ~15% da cor, a vinheta escurece, som abafado, o centro vira um eclipse com coroa dourada pulsando.
 - Sair do app, trocar de aba ou virar para retrato **pausa e salva**.
 - A pele do Astrolábio muda por era (ampulheta-astrolábio de ouro → alavanca de latão → relógio de sol holográfico → pulsar); a posição nunca muda.
 
@@ -105,10 +105,10 @@ Até 3 cartões no canto superior esquerdo + contador. Cada um: símbolo em folh
 - **Dados reais (públicos):** Natural Earth (costas, lagos, rios, geleiras — domínio público), NOAA ETOPO (relevo e batimetria — domínio público), clima/biomas (Köppen-Geiger, Beck et al., CC BY 4.0, ou equivalente aberto). Créditos obrigatórios na tela de créditos.
 - **Dados em equiretangular** (lon −180..180, lat 90..−90). **Exibição em projeção Patterson** (cilíndrica, feita para mapas-múndi bonitos), recortada em ~80°N–58°S, com **volta leste-oeste**.
 - **Grade de simulação** (M1+): 1024×512 (~39 km/célula) com tabela de km por linha; renderização em 4096×2048 (M0) e detalhe procedural no zoom próximo.
-- **Três faixas de zoom** que se fundem suavemente:
-  - **Atlas** (40.000–8.000 km de largura): cores políticas, nomes curvos, nuvens, terminador dia/noite, cidades como glifos.
-  - **Campanha** (8.000–1.500 km): relevo e biomas, fronteiras em tinta, vinhetas de cidades, miniaturas de exércitos, rios principais.
-  - **Campo** (1.500–150 km): quase só linhas, detalhe de relevo, árvores, plantações, estradas, poeira e pegadas, todos os rios.
+- **Três faixas de zoom** que se fundem suavemente. A câmera **inclina com o zoom**: de cima no Atlas, até ~45° no Campo, para as miniaturas "ficarem em pé". O tamanho das peças acompanha o zoom (como no mapa de campanha do Total War): sempre grandes e legíveis na tela.
+  - **Atlas** (40.000–8.000 km de largura; câmera a pino): a maquete inteira pintada, nuvens grandes passando por cima, terminador dia/noite, cores políticas e nomes curvos (M1), cidades como estandartes.
+  - **Campanha** (8.000–1.500 km; inclinação 0→30°): relevo em volume, florestas de miniaturas, Nascentes monumentais, cidades e exércitos como miniaturas grandes, fronteiras (M1), rios principais. As nuvens se abrem ao entrar.
+  - **Campo** (1.500–150 km; inclinação 30→45°): a maquete completa — árvores individuais, construções, muralhas, plantações, estradas, poeira e pegadas, todos os rios, efeito de miniatura (tilt-shift) mais forte.
 
 ### Fronteiras de "tinta viva" (M1)
 - Campo de controle contínuo. Emissores: acampamento 25, aldeia/vila/cidade 45/80/130, capital +30, forte 70 (só militar), horda nômade 40 (móvel), exército em terra inimiga (zona de controle → ocupação).
@@ -243,7 +243,7 @@ Calendário **a.S./d.S.** (antes/depois do Silêncio). O jogador vê a contagem;
 | **Ano 0** | **O Silêncio** |
 
 ### O Silêncio (Dia 0)
-- **O Silente** é o deus que vem. Nunca é desenhado: onde pisa, o pergaminho fica **em branco**. Cada civ dá a ele um nome na própria língua. Sem forma humana nem iconografia cristã.
+- **O Silente** é o deus que vem. Nunca é desenhado: onde pisa, a maquete perde a pintura e volta ao **gesso branco**. Cada civ dá a ele um nome na própria língua. Sem forma humana nem iconografia cristã.
 - Desce no **Marco Zero**: onde o Lume esteve mais concentrado no último século — um império muito mágico pode estar construindo o próprio Marco Zero.
 - **A cena:** pausa, a interface some; uma linha de luz branca varre o globo em ~30 s; o ouro descasca e sobe ao céu; lápis-lazúli e vermelhão escorrem até virar sépia e tinta ferrogálica; Rascunhos petrificam em **Ossadas**; a constelação de cada Nume colapsa numa **estrela-lacre**; um coro para no meio da nota e sobra o arranhar de uma pena. O mapa termina como desenho técnico.
 - **Desmandato:** teocracias perdem o mandato divino e se partem em sucessoras (mecanismos de nascimento já existentes). Magos viram **Sábios**.
@@ -269,21 +269,27 @@ Calendário **a.S./d.S.** (antes/depois do Silêncio). O jogador vê a contagem;
 
 ---
 
-## 9. Direção de arte — Era do Lume ("Atlas Iluminado")
+## 9. Direção de arte — Era do Lume ("Maquete Iluminada")
 
-- **Base:** pergaminho com grão em duas oitavas ancorado no mundo; paleta de manuscrito: lápis-lazúli, vermelhão, malaquita, ouro-pigmento, tinta ferrogálica (#3b2a1a), ultramar.
-- **Relevo:** hillshade estilo Imhof multi-azimute (luz principal 315°, preenchimentos 270° e 360°; **a luz fica sempre no quadrante NO**), AO de céu, destaque de cristas por curvatura; tintas hipsométricas cruzadas com bioma × mês.
-- **Neve** por meses abaixo de 0 °C × mês atual, borda dissolvida por ruído (snowline com as estações). Em velocidades 4–5 as estações são suavizadas (passa-baixa ~2 s) para não piscar.
-- **Água:** gradiente de profundidade em 3 paradas; **linhas d'água gravadas** (3–5 linhas paralelas à costa), espuma animada 0–3 km, duas camadas de normal rolando + brilho do sol; rios como faixas com fluxo animado.
-- **Folha de ouro:** Nascentes, Veios e molduras com normal + especular guiados pelo sol e pelo **giroscópio**/ponteiro — inclinar o celular faz o ouro reluzir.
-- **Veios** fluem (ruído correndo no UV) e pulsam quando se gasta Lume; **congelam na pausa**.
-- **Nuvens** fbm advectadas por faixas de vento (alísios L→O, ventos de oeste O→L), sombra deslocada pelo vetor solar; somem abaixo da faixa Campanha.
-- **Dia/noite:** terminador analítico pelo ponto subsolar (declinação ±23,44°); lado noturno em ultramar com **constelações dos Numes** em ouro e templos acesos como velas. Relógio cosmético próprio (1 dia ≈ 3 min).
-- **Desconhecido:** pergaminho vazio com sépia, cartelas e **feras na margem** do mar inexplorado (o desenho indica o covil aproximado).
-- **Efeitos:** tormenta em espiral de tinta, tremor como rachadura no papel, profecia como pena desenhando o mapa, carimbo de cera na pausa automática, tinta que sangra ao revelar terra.
-- **Interface:** capitulares iluminadas, folha de ouro, lápis-lazúli; fontes OFL (IM Fell, Cinzel ou equivalentes) via MSDF/web fonts; acentos pt-BR (ç ã õ).
-- **Settlements:** vinhetas 3/4 em 5 níveis montadas de partes SVG por bioma (adobe e teto plano no árido, madeira no temperado, palafitas no alagado), tingidas pela paleta da civ; plantações em patchwork Voronoi que mudam com as estações.
-- **Exércitos:** miniatura em base redonda com estandarte heráldico procedural e placa de força; marcha com balanço, poeira e pegadas; navios a vela. Alvos ≥44 pt.
+**Conceito:** o mundo é uma **maquete pintada à mão** — a tinta da Iomar que secou em relevo — vista sobre a mesa. Cores saturadas, formas gordinhas e legíveis, peças grandes em relação ao terreno, luz quente. O **Lume** é a parte ainda molhada: ouro líquido que brilha. A moldura (HUD, título, Crônica, avisos) continua em **manuscrito iluminado**. Inspirado na legibilidade dos jogos de estratégia estilizados, mas com identidade própria: **nada de hexágonos, nada de copiar a cara de outro jogo**.
+
+- **Paleta:** pigmentos saturados e harmônicos — verdes de malaquita, ocres e dourados de savana e deserto, azul-turquesa a lápis-lazúli no mar, neve branca com sombras azuis, vermelhão nos acentos, ouro do Lume. Sombras frias, luzes quentes. Legível numa tela de 6".
+- **Terreno:** malha com **relevo real em volume** (ETOPO), exagero vertical que acompanha o zoom (cordilheiras viram cristas gordas e legíveis); sombreamento estilizado em faixas suaves + luz de contorno + oclusão de cavidades; textura de **pincelada** ancorada no mundo; encostas íngremes viram rocha com estratos; tintas por bioma × altitude × mês.
+- **Neve e gelo** por mês (snowline com as estações, borda por ruído), gelo marinho sazonal. Em velocidades 4–5 as estações são suavizadas (passa-baixa ~2 s) para não piscar.
+- **Água:** cor por profundidade (turquesa no raso, fundo visível perto da costa, lápis no fundo), ondinhas estilizadas animadas, **anéis de espuma branca** pulsando ao longo das costas, brilhos do sol; rios como fitas azuis com fluxo animado, largura por ordem.
+- **Vegetação (miniaturas):** árvores estilizadas e grandes por bioma — copas redondas (temperado), cones empilhados (taiga), palmeiras, acácias-guarda-sol (savana), megacopas da selva, bétulas, arbustos e cactos no árido, tufos na tundra. Balançam com o vento, mudam com a estação (outono laranja/vermelho, coníferas com neve no inverno). No zoom Atlas a floresta é pintura de copa no chão; ao aproximar, as miniaturas surgem sem "pipocar". **Ermos** (Amazônia, Congo, taiga) são mais densos, escuros e com névoa.
+- **Nascentes como monumentos de Lume:** Fornalha = vulcão com rios de lava dourada, brasas e fumaça; Encontro = redemoinho/lótus de luz na confluência; Agulha = agulha de cristal e ouro no pico com feixe ao céu; Fenda = rachadura de ouro com runas flutuando; Véu = cortinas de aurora verde-ouro (fortes no inverno real); Cicatriz = cratera com brilho **prateado-violeta** (Lume Forasteiro). Todas pulsam com bloom.
+- **Veios:** rios de luz dourada no chão com partículas correndo; pulsam quando se gasta Lume; **congelam na pausa**.
+- **Folha de ouro:** ouro com normal + especular guiados pelo sol e pelo **giroscópio**/ponteiro — inclinar o celular faz o ouro reluzir.
+- **Nuvens:** nuvens fofas estilizadas advectadas por faixas de vento (alísios L→O, ventos de oeste O→L), com **sombra no chão**; grandes no Atlas, a câmera **atravessa** as nuvens ao entrar na Campanha.
+- **Câmera e miniatura:** perspectiva de FOV estreito, a pino no Atlas e inclinando até ~45° no Campo (norte sempre para cima); **tilt-shift** (desfoque de miniatura) e névoa quente na distância.
+- **Dia/noite:** terminador real pelo ponto subsolar (declinação ±23,44°) iluminando o relevo; o lado noturno fica azul-violeta, o Lume brilha mais e um **véu de céu estrelado** com as **constelações dos Numes** em ouro paira sobre a maquete; templos e cidades acesos como velas (M1+). Relógio cosmético próprio (1 dia ≈ 3 min).
+- **Bordas do mundo:** norte e sul se dissolvem na Iomar — névoa/tinta viva que se move devagar. Volta leste-oeste sem emenda.
+- **Desconhecido (M1):** **névoa de gesso** — a terra não explorada é a maquete **sem pintura** (gesso branco com o relevo à mostra); explorar faz a cor escorrer e preencher. Rascunhos aparecem como esculturas inacabadas, metade pintadas e com traços de lápis.
+- **Efeitos:** tormenta em espiral, tremor como rachadura na maquete, profecia como pincel pintando o mapa, carimbo de cera na pausa automática, cor escorrendo ao revelar terra.
+- **Cidades (M1+):** miniaturas grandes montadas por código a partir de peças por bioma e cultura (adobe e teto plano no árido, madeira no temperado, palafitas no alagado, pedra nas montanhas), tingidas pela paleta da civ. **Crescem com a população em 5 estágios** (acampamento → aldeia → vila → cidade → capital), construção por construção: andaimes, muralhas que surgem, templo do Nume, fumaça das chaminés, luzes à noite; plantações em patchwork ao redor que mudam com as estações; estradas que nascem onde se passa.
+- **Exércitos (M2):** miniaturas grandes em base redonda com estandarte heráldico procedural e placa de força; marcha com balanço, poeira e pegadas; navios a vela. Alvos ≥44 pt.
+- **Interface:** capitulares iluminadas, folha de ouro, lápis-lazúli; fontes OFL (IM Fell, Cinzel ou equivalentes); acentos pt-BR (ç ã õ).
 
 ## 10. Som
 
@@ -296,13 +302,13 @@ Calendário **a.S./d.S.** (antes/depois do Silêncio). O jogador vê a contagem;
 ## 11. Tecnologia
 
 - **Next.js 16** (App Router) com `output: 'export'` → estático no **GitHub Pages** agora, **Vercel** depois (mesmo build). Página única do lado do cliente; nada de `window`/three.js no topo dos módulos.
-- **three.js** (WebGL2, câmera ortográfica, ShaderMaterial em quad de tela cheia + malhas instanciadas). React/DOM para o HUD, atualizado por `ref` + `requestAnimationFrame` (nada de estado React por tick).
+- **three.js** (WebGL2; câmera perspectiva de FOV estreito que inclina com o zoom; terreno em malha com relevo deslocado no shader e LOD por blocos; miniaturas procedurais em `InstancedMesh`; pós-processamento leve: bloom do Lume, tilt-shift, gradação de cor). Peças são geradas em código (sem arte importada) e a cena é 3D por baixo, mas a leitura é de maquete vista de cima. React/DOM para o HUD, atualizado por `ref` + `requestAnimationFrame` (nada de estado React por tick).
 - **Simulação** (M1+) em **Web Worker** com ArrayBuffers transferíveis (sem SharedArrayBuffer — GitHub Pages não define COOP/COEP). Determinística; o mesmo TypeScript roda headless em Node para o harness de tuning e, no futuro, num servidor.
 - **Áudio:** Web Audio API procedural (sintese + ruído + convolução), destravado no primeiro toque.
 - **PWA:** manifest (`display: fullscreen`, `display_override`, `orientation: landscape`), ícones, service worker gerado depois do `next build` sobre `out/` com cache versionado; `navigator.storage.persist()`. Android: `requestFullscreen()` + `screen.orientation.lock('landscape')` no botão "Jogar". iOS: instalar na tela de início, `viewport-fit=cover`, aviso "Gire o aparelho" (que pausa).
 - **Hospedagem:** domínio próprio desde já (aprovado) — origem estável para saves (IndexedDB) e PWA. Enquanto o domínio não existir, `NEXT_PUBLIC_BASE_PATH=/<repo>` aplicado também a `fetch()` de dados, Workers, manifest e service worker. `.nojekyll` + `actions/deploy-pages`.
 - **Pipeline de dados** (`npm run bake`, Node): baixa e checa dados brutos em `data/raw/` (fora do git), gera texturas e JSON em `public/data/` com `manifest.json`.
-- **Orçamento mobile:** 60 fps alvo, 30 fps piso; render a min(DPR, 2) com escala 0,75 no terreno se preciso; ~8 draw calls; GPU ≤150 MB no M0; renderiza só quando algo muda e 30 fps ocioso.
+- **Orçamento mobile:** 60 fps alvo, 30 fps piso; render a min(DPR, 2) com resolução dinâmica; ≤~60 draw calls (instancing); ≤~1,5 M triângulos no celular; GPU ≤200 MB no M0; 30 fps quando pausado ou ocioso.
 
 ## 12. Créditos de dados
-Natural Earth (domínio público) · NOAA ETOPO (domínio público) · clima/biomas conforme a fonte escolhida no bake (ex.: Beck et al., Köppen-Geiger, CC BY 4.0) · listas de vulcões/crateras como fatos geográficos. Todos citados na tela de créditos.
+Natural Earth (domínio público) · NOAA ETOPO 2022 (domínio público) · Köppen-Geiger, Beck et al. 2018 (CC BY 4.0) · NOAA PSL: GHCN_CAMS, PREC/L e OISST V2 (domínio público, citação pedida) · listas de vulcões/crateras como fatos geográficos. Todos citados na tela de créditos.

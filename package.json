@@ -8,6 +8,7 @@
     "bake": "node scripts/bake/index.mjs",
     "icons": "node scripts/icons.mjs",
     "build:sw": "node scripts/build-sw.mjs",
+    "check:pwa": "node scripts/check-pwa.mjs",
     "start": "npx serve out",
     "lint": "eslint",
     "typecheck": "tsc --noEmit"
