@@ -11,6 +11,8 @@ const nextConfig: NextConfig = {
   basePath: basePath || undefined,
   assetPrefix: basePath || undefined,
   reactStrictMode: true,
+  // The game is fullscreen; the dev badge would sit on top of the HUD and in every screenshot.
+  devIndicators: false,
 };
 
 export default nextConfig;
