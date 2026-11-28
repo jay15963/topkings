@@ -4,9 +4,13 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "build": "next build && node scripts/build-sw.mjs",
+    "bake": "node scripts/bake/index.mjs",
+    "icons": "node scripts/icons.mjs",
+    "build:sw": "node scripts/build-sw.mjs",
+    "start": "npx serve out",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "next": "16.4.6",
