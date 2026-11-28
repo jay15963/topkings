@@ -1,0 +1,308 @@
+# TopKings — Game Design Document
+
+> Título provisório. Subtítulo do protótipo: **A Era do Lume**.
+> Este arquivo é a fonte da verdade do projeto. Toda decisão nova entra aqui antes de virar código.
+> Última revisão: 2026-11-28.
+
+---
+
+## 0. Fases de desenvolvimento (o trilho)
+
+**Barra de qualidade em todas as fases:** o jogo deve ser *magnífico* em beleza, efeitos, sons e animações. Nada é "placeholder feio": se algo entra na tela, entra bonito, animado e com som.
+
+| Fase | Nome | Entrega | Critério de saída | Status |
+|---|---|---|---|---|
+| **M0** | Terra Bela | Mapa real da Terra em estilo manuscrito iluminado: relevo, água animada, costas com tinta, rios, Nascentes e Veios de Lume, nuvens, dia/noite com constelações, pan/zoom/pinça com volta ao mundo; **Astrolábio** (pausa + 5 velocidades) com calendário a.S., estações e Leis do Tempo; fila de avisos; trilha sonora e efeitos procedurais; tela de título; PWA instalável; deploy GitHub Pages | 60 fps no PC, ≥45 fps em celular intermediário; zoom do globo inteiro até ~150 km sem "pipocar"; tudo com som | **em andamento** |
+| **M1** | Atlas Vivo | ~150 bandos semeados por fertilidade; campo de influência ("tinta viva") num Worker; nascimento de civs (união tribal com carimbo, secessão com rachadura, colonização da IA); nomes, bandeiras, cores OKLCH, rótulos curvos; Lume capturável e Nascentes que se esgotam; 1 Nume por civ que se divide com a língua; Ermos com Rascunhos fixos; névoa de pergaminho do jogador; Crônica com toque-para-voar; a Lacuna crescendo no céu; fim mínimo no Ano 0 (varredura sépia + Crônica + Legado); harness headless de tuning | 4000 a.S. → 0 em ~17 min na vel. 5 num celular, ≥30 nascimentos de civs visíveis, alguém de fora assiste 2 min e diz que "parece vivo" | pendente |
+| **M2** | A Coroa | Jogar como dinastia; exércitos com rota/ETA/confirmação, HPA* + splines, zonas de controle, posturas; bolha e cartão de batalha com Tormenta/Tremor; cercos; ocupação hachurada; colonos; economia (Comida, Riqueza, Mão de obra, Autoridade); IA de guerra com as mesmas ordens do jogador; Profecia; Rei-Nume e Mandato; Heróis e Semideuses; caçar/domar Rascunhos; Relicários; Juramento do Silêncio | uma campanha de 1000 anos jogável de ponta a ponta no celular | pendente |
+| **M3** | Profundidade | Ideias como frentes (24), Escolas × Engenho × Mãos Nuas; sucessão e guerra civil, casamento e união pessoal, federações, independência colonial; panteões completos, Cisma, sincretismo, Numes Apagados; campo de Fé na GPU; suprimento, estações e atrito; Saara Verde; Minguante, Elipse, Século Calado; cinemática completa do Silêncio, Desmandato e Juízo; Livro do Silêncio com timelapse exportável; save/load; build Android | protótipo completo 4000 a.S. → Ano 0 | pendente |
+
+**Fora do protótipo:** multiplayer/servidor, batalhas táticas, combate naval profundo, qualquer coisa depois do Ano 0, monetização, contas/nuvem, loja iOS, WebGPU.
+
+---
+
+## 1. Visão
+
+Um **grand strategy em tempo real, 2D, no mapa real da Terra**, para navegador em tela cheia e PWA instalável (celular primeiro, paisagem). Civilizações **não são históricas**: nascem proceduralmente a partir de 4000 a.S. por uniões, revoltas, colonização e fusão de tribos. O jogador é uma **dinastia**. O mundo começa **mágico** (Era do Lume), perde a magia no **Dia 0** (o Silêncio) e, nas eras futuras, vai de máquinas a vapor até o cosmos em busca da magia perdida.
+
+### Pilares
+1. **Terra real, nomes inventados.** Geografia de dados públicos; todo nome é procedural.
+2. **Sem províncias, sem hexágonos.** Território é um campo contínuo — fronteiras de **tinta viva** que escorrem, preenchem espaço e racham.
+3. **Civilizações nascem.** Nove caminhos de nascimento; a história é emergente e registrada numa Crônica com causas.
+4. **Movimento estilo mapa de campanha de Total War**, em tempo real com **velocidades estilo Paradox** e **pausa automática** em eventos importantes.
+5. **Beleza absoluta.** Cada era tem seu visual; a Era do Lume é um **atlas iluminado** com folha de ouro, tinta e aquarela.
+
+---
+
+## 2. Controle do tempo
+
+RTS em tempo real com pausa e 5 velocidades. 1 tick de simulação = 1 dia de jogo.
+
+| Vel. | Glifo | Ritmo | 1 ano dura | Uso |
+|---|---|---|---|---|
+| 0 | Eclipse | pausa | — | decidir, traçar rotas (ordens funcionam pausado) |
+| 1 | Lua fina | 1 dia/s | 6 min | batalha, cerco |
+| 2 | Crescente | 1 semana/s | 52 s | marcha |
+| 3 | Gibosa | 1 mês/s | 12 s | gestão |
+| 4 | Cheia | 1 estação/s | 4 s | paz, expansão |
+| 5 | Cheia com halo | 1 ano/s | 1 s | séculos calmos |
+
+Campanha completa até o Dia 0: **6–9 h**, em sessões de 20–40 min. Se o Worker não acompanhar, a velocidade cai suavemente (nunca pula passos) e o anel mostra o ritmo real.
+
+Camadas da simulação: exércitos todo dia; campo de influência a cada 5 dias; economia todo mês; demografia, línguas e ideias todo ano.
+
+### O Astrolábio (HUD de tempo, canto inferior direito)
+- Botão de pausa de 72 px a `24px + safe-area` das bordas; **anel do calendário** com as 4 estações em aquarela e ponteiro de ouro (na vel. 5 dá uma volta por segundo).
+- **Arco das cinco luas**: alvos de 48 px num arco de 90° (raio ~104 px), da esquerda (1) para cima (5). Subir = acelerar. Arrastar do centro até uma lua escolhe a velocidade.
+- Toque longo no Astrolábio abre as **Leis do Tempo**. Faixa de 24 px livre ao redor. Opção "mão esquerda" espelha o layout.
+- Gestos: **toque com dois dedos** no mapa = pausa/retoma. Teclado: Espaço, 1–5, +/−, Tab (próximo aviso), C (Crônica), M (modo de mapa), F (tela cheia).
+- **Pausado**: a tinta congela no meio do traço, rios e nuvens param, a aquarela perde ~15% da cor, bordas escurecem como pergaminho, som abafado, o centro vira um eclipse com coroa dourada pulsando.
+- Sair do app, trocar de aba ou virar para retrato **pausa e salva**.
+- A pele do Astrolábio muda por era (ampulheta-astrolábio de ouro → alavanca de latão → relógio de sol holográfico → pulsar); a posição nunca muda.
+
+### Leis do Tempo (pausa automática)
+Cada categoria: **Pausar**, **Frear** (cai para vel. 2), **Avisar** ou **Silenciar**.
+
+| Categoria | Padrão |
+|---|---|
+| Decisão da dinastia | Pausar (fixo) |
+| Guerra declarada contra você/aliado | Pausar |
+| Batalha do seu exército | Pausar + abre cartão; vel. máx. 1 durante a batalha |
+| Cerco cai | Pausar |
+| Revolta, secessão, guerra de sucessão | Pausar |
+| Morte do chefe, herdeiro, proposta de casamento | Pausar |
+| Presságio divino / sinais do Silêncio | Pausar |
+| Civ nasce a ≤30 dias de viagem da sua fronteira | Frear |
+| Exército chegou, suprimento crítico | Frear |
+| Frente de ideia chega, terra nova revelada | Avisar |
+| Seca na estepe, fatos distantes | Avisar |
+
+Anti-spam: vários eventos no mesmo tick = 1 pausa; mesma categoria+origem não repausa por 90 dias de jogo; 1,5 s de folga após retomar.
+
+### Avisos
+Até 3 cartões no canto superior esquerdo + contador. Cada um: símbolo em folha de ouro, título procedural, data, distância em dias de viagem; os que pausaram têm um pequeno eclipse. Tocar = câmera voa até o local (pincelada); deslizar = dispensa; toque longo = silencia o tipo. Tudo fica na Crônica.
+
+### Layout em paisagem
+```
++------------------------------------------------------------------------------+
+| (O) Casa Vessar   2731 a.S. · Verão · Era do Lume     [Crônica][Árvore][≡]   |
+|  Legado 1.240     Riqueza 320 · Grão 1,1k · Lume 14 · Autoridade 62%         |
+| [! Guerra: Liga Livre de V.]                                                 |
+| [* Nasce: Reino de Toruma ]          M A P A                                 |
+|  +4 avisos                                                   (4)  (5)        |
+|                                                          (3)                 |
+|                                                        (2)    .-------.      |
+|                                                       (1)     |ECLIPSE|      |
+| [Próx. aviso] [Mapa: Reinos ^]  [Mover|Acampar|OK]            '-------'      |
++------------------------------------------------------------------------------+
+  polegar esquerdo: atenção                              polegar direito: tempo
+```
+
+---
+
+## 3. O mapa
+
+- **Dados reais (públicos):** Natural Earth (costas, lagos, rios, geleiras — domínio público), NOAA ETOPO (relevo e batimetria — domínio público), clima/biomas (Köppen-Geiger, Beck et al., CC BY 4.0, ou equivalente aberto). Créditos obrigatórios na tela de créditos.
+- **Dados em equiretangular** (lon −180..180, lat 90..−90). **Exibição em projeção Patterson** (cilíndrica, feita para mapas-múndi bonitos), recortada em ~80°N–58°S, com **volta leste-oeste**.
+- **Grade de simulação** (M1+): 1024×512 (~39 km/célula) com tabela de km por linha; renderização em 4096×2048 (M0) e detalhe procedural no zoom próximo.
+- **Três faixas de zoom** que se fundem suavemente:
+  - **Atlas** (40.000–8.000 km de largura): cores políticas, nomes curvos, nuvens, terminador dia/noite, cidades como glifos.
+  - **Campanha** (8.000–1.500 km): relevo e biomas, fronteiras em tinta, vinhetas de cidades, miniaturas de exércitos, rios principais.
+  - **Campo** (1.500–150 km): quase só linhas, detalhe de relevo, árvores, plantações, estradas, poeira e pegadas, todos os rios.
+
+### Fronteiras de "tinta viva" (M1)
+- Campo de controle contínuo. Emissores: acampamento 25, aldeia/vila/cidade 45/80/130, capital +30, forte 70 (só militar), horda nômade 40 (móvel), exército em terra inimiga (zona de controle → ocupação).
+- Custo de entrada por terreno (base 10): campo 10, floresta 16, colinas 22, pântano 25, deserto 30, montanha 45, geleira 90. Estradas ×0,4; ao longo de rio ×0,6; atravessar rio +15. Mar raso perto da costa 20 só com navegação.
+- Expansão depende do terreno: planícies em anos, montanhas em décadas, desertos travam; rios viram faixas de civilização. Fronteiras naturais emergem sozinhas.
+- Histerese: um desafiante precisa de P > ctrl × 1,25 por 30 ticks para virar a célula. Contestado (±20%) = metade da renda, desenhado hachurado.
+- **Fronteira × núcleo:** núcleo cresce +1/ano com autoridade > 0,5; fronteira (<25) rende 25% e vira fácil; núcleo (≥100) rende tudo e é 2× mais difícil de virar.
+- **Autoridade** = dias de viagem até a capital vs. alcance (6/10/18/35 dias para tribo/chefia/reino/império). Transferência política (secessão, união) **reatribui instantaneamente a bacia** da cidade, com animação de rachadura/carimbo, depois o CA assenta.
+- **Render:** owner/ctrl como texturas inteiras na GPU; contornos suaves por ponderação bilinear + ruído de baixa frequência; jump-flood para distância até a fronteira; preenchimento aquarela (pigmento acumulado nos 0–8 px da borda); linha de tinta 1,5–2,5 px; "borda molhada" que brilha 5 s na terra recém-ganha; hachura contestada; listras de ocupação; cores OKLCH com linhagem (filhas herdam o tom ±20–40°, vizinhos ΔE_OK ≥ 0,10, checagem de daltonismo).
+
+---
+
+## 4. Civilizações
+
+### Mundo inicial (4000 a.S.)
+Mapa de fertilidade (clima × proximidade de rio × costa × (1 − declive)); Poisson-disk ponderado ~250 km → **~40 culturas-berço**, **~150 bandos**. Vales de rios são *prováveis*, não garantidos. Seeds compartilháveis (`mundo#A7F3`). Simulação determinística (RNG xoshiro128 com seed, ponto fixo, tabelas no lugar de `Math.sin/exp`, checksum anual).
+
+### Estágios
+Bando → Tribo (1–4 aldeias, 2k+ pop, 6 dias) → Chefia (3+ assentamentos, 20k pop, líder com prestígio ≥40, 10 dias) → Reino (vila de 5k+, 8+ assentamentos, escrita, 18 dias) → Império (1M pop e 2+ culturas ou 3+ reinos súditos, 35 dias).
+
+### Nove formas de nascer
+1. **Êxodo** de um bando superpovoado (150–600 km).
+2. **União tribal** (3+ tribos da mesma cultura, líder dominante ou ameaça externa) — carimbo de tinta.
+3. **Federação** contra hegemon >2× mais forte (dissolve após 80 anos sem ameaça).
+4. **Casamento → união pessoal → reino unido** (50 anos com lealdade média >60).
+5. **Colônia → independência** ("Nova X", "Liga Livre de Y") quando a identidade colonial >70 e a lealdade cai.
+6. **Guerra civil de sucessão** (leis: primogenitura, eletiva, tanistria, senioridade).
+7. **Colapso** em 3–8 sucessoras (legitimidade <20 e tamanho >1,5× capacidade).
+8. **Conquista da estepe** que é assimilada após ~4 gerações.
+9. **Senhor da guerra**: general sem pagamento e sem contato com a capital se declara rei.
+
+Mais os nascimentos mágicos: **Revolta do Profeta**, **União por Mandato**, **Cisma**, **Crepúsculo de um Nume**, **Êxodo dos Hereges**.
+
+### Lealdade (fonte única de verdade das revoltas)
+Por assentamento, por mês: `+0,04·legitimidade − 1,5·max(0, dias/alcance − 1) − 0,8·distânciaCultural − 0,5·sobreextensão − cansaço de guerra − impostos + 0,3·guarnição + 1·ligado por estrada`. Abaixo de 25 por 5 anos → agrupamento por flood-fill → secessão com probabilidade `(popGrupo/popPolity) × (1 − coesão/100)`. Mínimo de 30 anos de vida por polity; **prenúncio** visível (brilho de inquietação, ícone "fermentando") 5–20 anos antes.
+
+### Coroa × Cultura
+Fronteira política anda rápido, cultura devagar (~1 célula/5 anos). Onde não batem, a terra é instável — é ali que nascem civs. Modo de mapa mostra onde revoltas fermentam.
+
+### Identidade procedural
+- **Línguas:** fonologia por cultura (8–22 consoantes, 3–7 vogais, sílabas CV/CVC/CCVN…), ~60 morfemas. Na cisão cultural aplicam-se 2–4 mudanças sonoras (p→f, k→h/_V, queda de vogal final, a→o): "Kerasu" → "Hersu", "Kras".
+- **Nomes de civs:** raiz inventada + **descritor em português**: "Liga Livre de Vessa", "Reino Unido de Tavar-Ithra", "Nova Karum", "Segundo Império de Oru". Filtro de palavrões/ofensas (pt/en/es).
+- **Bandeiras hereditárias:** divisão heráldica + 2–3 tinturas + carga (~40 glifos vetoriais). Rebelde inverte tinturas; união esquarteja; colônia leva a mãe no cantão. Estandartes totêmicos antes de ~1500 a.S. **Filtro contra símbolos de ódio** (cruzes de braços dobrados, runas duplas em raio etc.).
+- **Crônica:** eventos `{ano, tipo, atores, lugar, causas[]}` renderizados por modelos ("Em 2311 a.S., as cidades costeiras de Vessa, cansadas do tributo de Karum, ergueram-se sob Ithra Venn e proclamaram a Liga Livre de Vessa."). Eras nomeadas automaticamente. **Árvore das Nações** e **Árvore dos Deuses**. **Timelapse** (raster 512×256 a cada 10–25 anos, RLE).
+
+---
+
+## 5. O jogador: a Dinastia
+
+Você começa como os anciãos de um bando de ~800 pessoas num vale que escolhe. A cerimônia **"Nasce um povo"** (nome, estandarte, língua) é o primeiro grande momento. Quando o reino se parte, você **segue o herdeiro** para um dos pedaços (pode liderar a revolta contra o próprio império). Sem herdeiros no trono: exílio numa corte estrangeira, casar de volta ou revoltar. Fim só quando a linhagem se extingue. A "Mãe das Nações" pode virar **deusa** das nações-filhas.
+
+---
+
+## 6. Economia, Ideias e objetivos
+
+- **Recursos:** Comida (local), Riqueza, Mão de obra, Autoridade (capital político) e **Lume** (magia).
+- **Recursos estratégicos** seguem a geologia: cobre e ferro em cordilheiras, **estanho raríssimo** (6–10 jazidas), cavalos na estepe, madeira, sal, incenso.
+- **Assentamentos:** Acampamento 200 → Aldeia 1k → Vila 5k → Cidade 20k → Grande Cidade 80k; crescimento logístico limitado pela comida da área (raio ≈ 30 km × √nível). Um **foco** por cidade (Crescer/Construir/Recrutar) e uma **Grande Obra** por nível (Celeiro, Muralhas, Templo, Porto, Biblioteca). Sem fila de construção.
+- **Ideias em vez de árvore:** ~24 (Cobre, Irrigação, Escrita, Bronze, Carro de guerra, Vela, Ferro, Moeda, Alfabeto, Falange, Estradas, Arco montado, Filosofia…) inventadas onde há condições e **espalhadas pelo mapa como frentes brilhantes**. Fechar fronteiras protege a tradição e atrasa.
+- **Rotas do Estanho:** caravanas e navios visíveis; cortá-las enfraquece exércitos de bronze e alimenta o **Grande Colapso** (~1200 a.S.).
+- **Pulso da Estepe:** ciclos de seca lançam hordas nômades.
+- **Saara Verde:** bioma alternativo que seca entre ~3500 e 2500 a.S., ligado ao Lume.
+- **Legado:** povos governados/ano, Ideias inventadas primeiro (+300), cidades fundadas (+50, ×3 se existirem no fim), civs-filhas (+200 + 5% do legado delas), Ambições. **Ambições:** escolha 1 de 3 cartas por era ("Controle as duas margens do grande rio").
+
+---
+
+## 7. Guerra (M2)
+
+- Exércitos são tokens livres. Tocar → tocar destino → prévia da rota curva (string-pulling + Catmull-Rom) com ETA, trechos coloridos (atrito vermelho, embarque azul, travessia de rio âmbar) → tocar de novo para confirmar, ou arrastar.
+- **Pathfinding** HPA* em clusters 32×32 sobre a mesma grade de custo; flow fields só para migrações. **Passos de montanha** detectados no relevo (nomeados, viram gargalos). Rios grandes só em vaus/pontes; rios rio-abaixo são vias rápidas. **Estradas de desejo** surgem onde exércitos e caravanas passam. Embarque na costa (2 dias, defesa ×0,5); mar aberto exige Ideia; ventos e correntes ±40%.
+- Marcha: 15 km/dia (Aurora) → 25 km/dia, ×1,6 em estradas.
+- **Zona de controle** 20 km + 5 km/10k homens (máx. 60). **Posturas:** Marcha, Defender, Guardar área, Saquear, Seguir.
+- **Bolha de batalha** (1–6 dias de jogo, reforços entram), resolução diária tipo Lanchester, moral, perseguição; **cartão de batalha** animado em 3 atos com 2 decisões: **Comprometer reservas** ou **Recuar**. Batalhas viram marcos com nome ("Batalha do Vau Cinzento").
+- **Cercos:** HP de muralha, comida da guarnição, fome × assalto × surtida; anel de tendas.
+- **Suprimento** por Dijkstra a partir das cidades; 30 dias de comida, depois forragem; terra saqueada fica esgotada. **Estações reais** por latitude (neve, rios congelados, monções).
+- Anti-APM: limite de exércitos (2 + 1 por era), ordens persistentes, delegação a generais, pausas automáticas.
+- **Prodígios** no cartão de batalha (Tormenta, Tremor).
+
+---
+
+## 8. A Lore (cânone)
+
+### A criação
+Antes do tempo só existia a **Iomar**, um mar de tinta viva e sem forma que sonhava. Um gesto, a **Primeira Linha**, separou a água do céu; o mundo é o que secou dessa tinta. O que ainda está molhado é o **Lume** — uma luz líquida que, no mapa, aparece como **folha de ouro**. É isso que os mortais chamam de magia.
+
+### Nascentes e Veios (Terra real)
+| Nascente | Onde | Domínio |
+|---|---|---|
+| **Fornalha** | vulcões | fogo, forja |
+| **Encontro** | confluências de grandes rios | fertilidade, cheias |
+| **Agulha** | grandes picos | céu, visão |
+| **Fenda** | rifts (Vale do Rift, Baikal, Mar Morto) | profecia |
+| **Véu** | auroras acima de ~60° | pulsa no inverno real |
+| **Cicatriz** | crateras de impacto reais | **Lume Forasteiro**: veio de fora, poderoso, marca a linhagem como *Manchada* (visões de algo lá fora, nunca mutação física) |
+
+**Veios** ligam as Nascentes ao longo de rios e falhas tectônicas — são as estradas mágicas da era (influência e exércitos andam mais rápido sobre eles). **Ermos** (Amazônia, Congo, taiga, Saara Verde) são as regiões mais selvagens. Nascentes saem de tipos de relevo, nunca de listas de santuários reais.
+
+### Os deuses
+- **Numes:** nascem quando um povo cultua uma Nascente por gerações e o Lume se coagula num deus. Nome na língua do povo + epíteto em português ("Ormah, Senhora das Marés"); cada Nume tem uma **constelação** no céu noturno. **Cisão** acompanha as mudanças sonoras (*Tarvu* → *Tervo* / *Darú*; heresia vira casus belli). **União** gera sincretismo (*Tarvu-Isel*). **Conquista** rebaixa o vencido a servo ou demônio. **Esquecido** vira **Nume Apagado**, que assombra ruínas. **Vigor** = soma do campo de Fé. Fé atravessa fronteiras.
+- **Sem-Nome:** correntes da Iomar que ninguém cultua — terremotos, marés, tempestades. Só apaziguáveis.
+- **Semideuses:** heróis/fundadores em apoteose; o túmulo emite Fé.
+- **Rei-Nume:** o chefe da dinastia pode se proclamar divino (perda de autoridade por distância cai pela metade dentro do campo do culto; herdeiro sem **Mandato** abre crise).
+
+### Rascunhos e Ermos
+**Rascunhos** são criaturas que a Iomar esboçou e nunca terminou — no mapa, iluminuras que fugiram da margem: **Serpe-Abissal** (afunda colônias costeiras), **Colosso de Basalto** (dorme nas cordilheiras, acorda com Tremor), **Vurme Ígneo** (voa entre vulcões, queima colheitas), **Lobos-Tormenta** (correm com as hordas da estepe), **Ilhamar** (baleia do tamanho de uma ilha; dá para fundar cidade nas costas). Bloqueiam a colonização: **matar** (Legado, mas a região perde Lume), **domar** (guardião ou unidade única) ou deixar.
+
+### O preço da magia
+**Esgotamento** (o núcleo extrai mais e esgota mais rápido; Nascente apagada por décadas), **Saara seca junto com o Lume**, **Borrão** (magia demais deforma fronteiras e terreno), **Fome divina** (deuses fracos exigem sacrifícios), **Manchado**, **Refluxo** (quanto mais o mundo é povoado, menos Lume no total).
+
+### Prodígios (custam Lume + Fé, recarga em dias de jogo; só ao alcance de Nascente/Veio seu)
+| Prodígio | Efeito | Preço |
+|---|---|---|
+| Colheita Abençoada | mais comida; anula fome da seca | esgota a Nascente local |
+| Tormenta | dispersa e desgasta frota inimiga | pode virar para a sua costa |
+| Tremor | derruba muralhas num cerco | danifica tudo no raio, inclusive o seu |
+| Profecia | revela o próximo grande evento 1 ano antes | vizinhos descobrem seu profeta |
+| Chuva no Deserto | atrasa o Saara secar | custo altíssimo |
+
+**Escolas de magia são Ideias** (Astromancia, Geomancia, Hidromancia, Escrita Viva). **Engenho** = Ideias sem Lume (alavanca, metalurgia, calendário, irrigação), fracas antes do Ano 0 e as únicas que sobrevivem a ele; quem as espalha é o culto herético das **Mãos Nuas**. **Maravilhas** sobre Nascentes (Torre dos Mil Olhos, Escadaria do Céu, Farol de Lume) viram ruínas depois do Ano 0.
+
+### Calendário e contagem regressiva
+Calendário **a.S./d.S.** (antes/depois do Silêncio). O jogador vê a contagem; as civs não.
+
+| Ano | Evento |
+|---|---|
+| 4000 a.S. | Lume no auge |
+| 3500–2500 a.S. | O Saara Verde seca |
+| ~1200 a.S. | **Grande Colapso** — o Primeiro Refluxo |
+| 500 a.S. | **O Minguante**: Nascentes apagam uma a uma; surge a **Lacuna**, um vazio no céu que engole estrelas |
+| 300 a.S. | **A Elipse**: sábios desenham onde o deus vai descer (cone que se estreita) |
+| 100 a.S. | **O Século Calado**: oráculos se calam um a um (cada um pausa o jogo); na última década as velocidades altas travam; no último ano só a vel. 1 |
+| **Ano 0** | **O Silêncio** |
+
+### O Silêncio (Dia 0)
+- **O Silente** é o deus que vem. Nunca é desenhado: onde pisa, o pergaminho fica **em branco**. Cada civ dá a ele um nome na própria língua. Sem forma humana nem iconografia cristã.
+- Desce no **Marco Zero**: onde o Lume esteve mais concentrado no último século — um império muito mágico pode estar construindo o próprio Marco Zero.
+- **A cena:** pausa, a interface some; uma linha de luz branca varre o globo em ~30 s; o ouro descasca e sobe ao céu; lápis-lazúli e vermelhão escorrem até virar sépia e tinta ferrogálica; Rascunhos petrificam em **Ossadas**; a constelação de cada Nume colapsa numa **estrela-lacre**; um coro para no meio da nota e sobra o arranhar de uma pena. O mapa termina como desenho técnico.
+- **Desmandato:** teocracias perdem o mandato divino e se partem em sucessoras (mecanismos de nascimento já existentes). Magos viram **Sábios**.
+- **Ouro que resta:** só os **Relicários** que guardaram Lume e as **Cicatrizes** (Lume de fora).
+- **Juramento do Silêncio:** **Lembrar** (bônus futuro na busca cósmica), **Aceitar** (estabilidade durante o Desmandato) ou **Amaldiçoar** (Ambição eterna "Retomar o que foi Tomado").
+- **Leituras (nunca respondidas):** o **Libertador**, o **Cobrador** (a magia era um empréstimo), o **Jardineiro** (podou a Terra para ela crescer sozinha). **Verdade oculta:** os Numes, inchados de fé, iam rasgar a página do mundo.
+- **Fim do protótipo:** epílogo automático do Desmandato (~30 s, 0→10 d.S.), **Livro do Silêncio** (Crônica, Árvore das Nações, timelapse de 4000 anos terminando na varredura de luz), placar de Legado (*Sangue, Terra, Filhas, Memória, Fratura Resistida*). Gancho: a estrela-lacre do Nume da sua dinastia **pisca duas vezes** — *"Em 1950 d.S., alguém vai apontar um telescópio para ela."* O mundo pós-Silêncio é salvo como semente do próximo módulo.
+
+### O arco completo (depois do protótipo)
+| Era | Datas | Lore | Visual do mapa | Pele do Astrolábio |
+|---|---|---|---|---|
+| **Lume** | 4000 a.S.–0 | magia, deuses, fantasia | manuscrito iluminado com folha de ouro | ampulheta-astrolábio de ouro e lápis-lazúli |
+| **Ideias** | 0–1200 | a necessidade gera invenção no lugar do problema; estudar Cicatrizes dá pesquisa | xilogravura e nanquim, sem ouro (só Cicatrizes e Relicários brilham) | clepsidra de bronze |
+| **Velas** | 1200–1600 | o Lume teria fugido "para a borda do mundo"; navegações e colonização em massa | carta portulana, rosas-dos-ventos, linhas de rumo | astrolábio náutico |
+| **Latão** | 1600–1870 | steampunk; máquinas queimam **Carvão-de-Nume** (Ossadas fossilizadas); trilhos e telégrafo encolhem dias de viagem; fuligem | cobre gravado, blueprint, manômetros | alavanca de latão |
+| **Trovão** | 1870–1950 | guerras mundiais dieselpunk entre **blocos ideológicos procedurais**; a **Grande Bigorna** explora uma Cicatriz e o **Golpe da Bigorna** racha um lacre | mesa de guerra rebitada, propaganda, estática | tecla de telégrafo |
+| **Solar** | 1950–2150 | o **Eco**: todas as Cicatrizes vibram apontando para o céu; solarpunk, Saara reverdece | holograma verde e ouro — **o ouro volta** | relógio de sol holográfico |
+| **Bruta** | 2150→ | no cosmos, a **Iomar Bruta**: Sem-Nome do tamanho de nebulosas e os **Numes Exilados** — *os deuses da sua partida*, deformados por 2000 anos de lacre | carta estelar gótica em preto, osso e ouro sujo | pulsar |
+
+**Era do Trovão:** tom de regime totalitário dieselpunk (comícios, propaganda, máquinas de guerra) contra aliança de nações livres a vapor — mas os blocos nascem do mundo procedural por um gerador de **Doutrinas** (eixos autoridade × abertura × fé no Progresso), ex.: "Hegemonia Fundida de Dravna" × "Pacto das Marés Livres" × "Assembleia dos Teares". Sem nações, ideologias ou símbolos reais (coerência com o mundo procedural; §86a StGB, Lei 7.716/89, regras das lojas). A tirania pode ser a *sua* dinastia; atrocidades entram na Crônica como consequência grave, nunca como bônus.
+
+**Originalidade (regras):** deuses nascem de **lugar e fé** (nunca de emoções num reino caótico); a Iomar Bruta é um **mar**, nunca uma "dimensão"; o Lume Forasteiro dá visões, não mutação; nada de cometa anunciando deus (é a **Lacuna**); "Cicatriz" só para crateras; nunca "Rei Silente"; sem raça que colhe mundos.
+
+---
+
+## 9. Direção de arte — Era do Lume ("Atlas Iluminado")
+
+- **Base:** pergaminho com grão em duas oitavas ancorado no mundo; paleta de manuscrito: lápis-lazúli, vermelhão, malaquita, ouro-pigmento, tinta ferrogálica (#3b2a1a), ultramar.
+- **Relevo:** hillshade estilo Imhof multi-azimute (luz principal 315°, preenchimentos 270° e 360°; **a luz fica sempre no quadrante NO**), AO de céu, destaque de cristas por curvatura; tintas hipsométricas cruzadas com bioma × mês.
+- **Neve** por meses abaixo de 0 °C × mês atual, borda dissolvida por ruído (snowline com as estações). Em velocidades 4–5 as estações são suavizadas (passa-baixa ~2 s) para não piscar.
+- **Água:** gradiente de profundidade em 3 paradas; **linhas d'água gravadas** (3–5 linhas paralelas à costa), espuma animada 0–3 km, duas camadas de normal rolando + brilho do sol; rios como faixas com fluxo animado.
+- **Folha de ouro:** Nascentes, Veios e molduras com normal + especular guiados pelo sol e pelo **giroscópio**/ponteiro — inclinar o celular faz o ouro reluzir.
+- **Veios** fluem (ruído correndo no UV) e pulsam quando se gasta Lume; **congelam na pausa**.
+- **Nuvens** fbm advectadas por faixas de vento (alísios L→O, ventos de oeste O→L), sombra deslocada pelo vetor solar; somem abaixo da faixa Campanha.
+- **Dia/noite:** terminador analítico pelo ponto subsolar (declinação ±23,44°); lado noturno em ultramar com **constelações dos Numes** em ouro e templos acesos como velas. Relógio cosmético próprio (1 dia ≈ 3 min).
+- **Desconhecido:** pergaminho vazio com sépia, cartelas e **feras na margem** do mar inexplorado (o desenho indica o covil aproximado).
+- **Efeitos:** tormenta em espiral de tinta, tremor como rachadura no papel, profecia como pena desenhando o mapa, carimbo de cera na pausa automática, tinta que sangra ao revelar terra.
+- **Interface:** capitulares iluminadas, folha de ouro, lápis-lazúli; fontes OFL (IM Fell, Cinzel ou equivalentes) via MSDF/web fonts; acentos pt-BR (ç ã õ).
+- **Settlements:** vinhetas 3/4 em 5 níveis montadas de partes SVG por bioma (adobe e teto plano no árido, madeira no temperado, palafitas no alagado), tingidas pela paleta da civ; plantações em patchwork Voronoi que mudam com as estações.
+- **Exércitos:** miniatura em base redonda com estandarte heráldico procedural e placa de força; marcha com balanço, poeira e pegadas; navios a vela. Alvos ≥44 pt.
+
+## 10. Som
+
+- **Música generativa por era.** Era do Lume: drone modal + coro em formantes + harpa/lira dedilhada em modo dórico/frígio, frases que respiram com o estado do mundo (guerra adensa percussão, paz abre espaço).
+- **Ambiente por zoom e bioma:** ondas sobre o mar, vento nas montanhas, pássaros/insetos na terra, crepitar perto de vulcões; tudo com crossfade.
+- **UI:** pausa = gongo grave + coro corta; retomar = sino que se abre; velocidade = notas de harpa ascendentes (uma por lua); aviso = carrilhão; pausa automática = **carimbo de cera** (baque + estalo); zoom entre faixas = farfalhar de pergaminho; hover/toque = tique de pena.
+- **Momentos:** "Nasce um povo" (fanfarra de trompas de chifre + carimbo), Dia 0 (coro que para no meio da nota, silêncio, pena).
+- Mixagem com volume mestre/música/efeitos, mudo, abafamento na pausa, pausa total quando a aba fica oculta.
+
+## 11. Tecnologia
+
+- **Next.js 16** (App Router) com `output: 'export'` → estático no **GitHub Pages** agora, **Vercel** depois (mesmo build). Página única do lado do cliente; nada de `window`/three.js no topo dos módulos.
+- **three.js** (WebGL2, câmera ortográfica, ShaderMaterial em quad de tela cheia + malhas instanciadas). React/DOM para o HUD, atualizado por `ref` + `requestAnimationFrame` (nada de estado React por tick).
+- **Simulação** (M1+) em **Web Worker** com ArrayBuffers transferíveis (sem SharedArrayBuffer — GitHub Pages não define COOP/COEP). Determinística; o mesmo TypeScript roda headless em Node para o harness de tuning e, no futuro, num servidor.
+- **Áudio:** Web Audio API procedural (sintese + ruído + convolução), destravado no primeiro toque.
+- **PWA:** manifest (`display: fullscreen`, `display_override`, `orientation: landscape`), ícones, service worker gerado depois do `next build` sobre `out/` com cache versionado; `navigator.storage.persist()`. Android: `requestFullscreen()` + `screen.orientation.lock('landscape')` no botão "Jogar". iOS: instalar na tela de início, `viewport-fit=cover`, aviso "Gire o aparelho" (que pausa).
+- **Hospedagem:** domínio próprio desde já (aprovado) — origem estável para saves (IndexedDB) e PWA. Enquanto o domínio não existir, `NEXT_PUBLIC_BASE_PATH=/<repo>` aplicado também a `fetch()` de dados, Workers, manifest e service worker. `.nojekyll` + `actions/deploy-pages`.
+- **Pipeline de dados** (`npm run bake`, Node): baixa e checa dados brutos em `data/raw/` (fora do git), gera texturas e JSON em `public/data/` com `manifest.json`.
+- **Orçamento mobile:** 60 fps alvo, 30 fps piso; render a min(DPR, 2) com escala 0,75 no terreno se preciso; ~8 draw calls; GPU ≤150 MB no M0; renderiza só quando algo muda e 30 fps ocioso.
+
+## 12. Créditos de dados
+Natural Earth (domínio público) · NOAA ETOPO (domínio público) · clima/biomas conforme a fonte escolhida no bake (ex.: Beck et al., Köppen-Geiger, CC BY 4.0) · listas de vulcões/crateras como fatos geográficos. Todos citados na tela de créditos.
