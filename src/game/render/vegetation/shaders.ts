@@ -57,6 +57,7 @@ varying vec3 vSun;
 varying float vDay;
 varying float vLeaf;
 varying vec2 vCs;       // cloud-shadow uv
+varying float vFar;     // 1 when the tree is only a few px tall (Campanha): read it as a whole crown
 
 vec3 C(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 
@@ -102,8 +103,17 @@ void main() {
   vec3 col = srgb2lin(aColor);
   // per-tree hue/brightness variation, darker and richer in the Ermos
   float ermo = max(iC.z, 0.0);
-  vec3 vary = mix(vec3(0.84, 0.92, 0.86), vec3(1.12, 1.08, 0.86), h2);
+  // three-way crown palette: deep blue-green, mid green, warm olive (no single lime tone)
+  float h4 = fract(rnd * 47.13 + 0.21);
+  vec3 vary = mix(vec3(0.72, 0.84, 0.82), vec3(0.94, 0.97, 0.88), smoothstep(0.0, 0.55, h2));
+  vary = mix(vary, vec3(1.04, 0.98, 0.76), smoothstep(0.6, 1.0, h2) * (0.5 + 0.5 * h4));
+  vary *= mix(0.9, 1.04, h4);
   col *= mix(vec3(1.0), vary, aPart > 0.5 ? 1.0 : 0.3);
+  // calm the brightest yellow-greens of leaf tops (painted, not neon)
+  float lq = tkLuma(col);
+  col = mix(col, mix(vec3(lq), col, 0.86) * 0.92, isLeaf * smoothstep(0.08, 0.2, col.g - col.b));
+  // compress bright leaf highlights and lift the darkest crowns: one calm canopy, not peas on felt
+  col *= isLeaf > 0.5 ? mix(1.0, 0.86, smoothstep(0.1, 0.3, lq)) * mix(1.3, 1.0, smoothstep(0.015, 0.06, lq)) : 1.0;
   col = mix(col, col * vec3(0.6, 0.78, 0.7), ermo * 0.75 * step(0.5, aPart));
   // moisture: dry places are olive, wet ones deep green
   col = mix(col, col * vec3(1.12, 1.0, 0.72), (1.0 - smoothstep(0.25, 0.7, iC.y)) * isLeaf * 0.6);
@@ -124,11 +134,18 @@ void main() {
   float lum = tkLuma(srgb2lin(aColor)) / 0.12;
   col = mix(col, aut * mix(0.7, 1.15, clamp(lum, 0.0, 1.0)), autumn * 0.92);
   col = mix(col, C(116., 92., 86.) * mix(0.7, 1.1, clamp(lum, 0.0, 1.0)), bare * 0.85);
-  col = mix(col, C(150., 214., 86.) * mix(0.75, 1.15, clamp(lum, 0.0, 1.0)), spring * 0.45);
+  // spring flush: some trees only, a fresh but soft green (not lime)
+  float flush = spring * smoothstep(0.25, 0.75, h4);
+  col = mix(col, C(132., 176., 84.) * mix(0.7, 1.0, clamp(lum, 0.0, 1.0)), flush * 0.3);
   // savanna dry season: golden when the local winter half is on (tropics: winter = dry)
   float savF = max(-iC.z, 0.0) * uSavanna * isLeaf;
   float dry = savF * smoothstep(-0.1, 0.6, cos(phs + 0.4));
-  col = mix(col, C(196., 164., 74.) * mix(0.75, 1.1, clamp(lum, 0.0, 1.0)), dry * 0.7);
+  // olive-gold, tree by tree (some stay green, some straw, some olive)
+  vec3 dryC = mix(C(104., 118., 44.), C(146., 134., 50.), h4);
+  dry *= mix(0.25, 1.0, h1);
+  col = mix(col, dryC * mix(0.72, 1.0, clamp(lum, 0.0, 1.0)), dry * 0.45);
+  // dry savanna crowns sit in the haze of the grass: a touch darker, so sunlit tops stay olive, not pale tan
+  col *= 1.0 - 0.3 * savF;
   // tundra autumn: russet
   float tundraAut = uTundra * isLeaf * smoothstep(145.0, 163.0, dh) * smoothstep(290.0, 270.0, dh) * smoothstep(9.0, 3.0, T) * smoothstep(-3.0, 1.0, T) * smoothstep(0.0, -0.2, dT);
   col = mix(col, C(188., 92., 52.) * mix(0.8, 1.1, h2), tundraAut * 0.7);
@@ -145,6 +162,8 @@ void main() {
   // snow: on everything when it freezes; conifers hold it longest
   float snowN = fract(rnd * 91.7) - 0.5;
   vSnow = smoothstep(0.5 + snowN, -3.0 + snowN, T) * mix(0.75, 1.0, uConifer);
+  // screen height of the tree in px: tiny trees take snow over the whole crown
+  vFar = 1.0 - smoothstep(7.0, 22.0, H / max(kmpp, 1e-6));
   vLeaf = isLeaf + (aPart > 2.5 ? 1.0 : 0.0);
   vAO = mix(0.45, 1.0, smoothstep(0.0, 0.55, position.y)) * (aPart < 0.5 ? 0.85 : 1.0);
   vec3 sd = sunDirAt(ll);
@@ -164,6 +183,7 @@ varying vec3 vSun;
 varying float vDay;
 varying float vLeaf;
 varying vec2 vCs;
+varying float vFar;
 
 vec3 C(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 float sat01(float v) { return clamp(v, 0.0, 1.0); }
@@ -176,7 +196,8 @@ void main() {
 
   // snow caps on upward faces
   float up = smoothstep(0.25, 0.7, N.y);
-  float snow = vSnow * up;
+  // up close only upward faces hold snow; at Campanha zoom the whole little crown reads snowy
+  float snow = vSnow * max(up, 0.82 * vFar);
   col = mix(col, mix(C(196., 214., 240.), C(250., 252., 255.), smoothstep(0.5, 0.95, N.y)), snow * 0.92);
 
   // studio key light from the NW (soft bands) × the real sun
@@ -192,7 +213,9 @@ void main() {
   vec3 dayLight = mix(shadowTint * 0.8, sunTint * 1.08, sat01(lit - 0.4)) * lit * 1.12;
   vec3 nightLight = C(70., 84., 150.) * mix(0.5, 1.3, k * k);
   // moonlit snow keeps a soft glow at night so snowy woods stay pale, not dark holes
-  vec3 light = mix(nightLight * (1.0 + 1.1 * snow), dayLight, vDay);
+  // moonlit snow: pale silver-blue, flatter (less banding) so it reads as frosted woods
+  vec3 moonSnow = C(150., 168., 220.) * mix(0.85, 1.15, k);
+  vec3 light = mix(mix(nightLight, moonSnow, snow), dayLight, vDay);
   float term = smoothstep(-0.07, 0.0, sunElev) * smoothstep(0.09, 0.0, sunElev);
   light += C(255., 128., 70.) * term * 0.2;
   float cs = texture(uCloudShadow, vCs).r * uCloudShadowStrength;

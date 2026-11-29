@@ -133,6 +133,13 @@ export class VegetationLayer implements RenderLayer {
   private draw: DrawTile[] = [];
   private missing: MissingTile[] = [];
   private startT = -1;
+  /**
+   * Spacing multiplier that keeps the drawn set under the instance budget by thinning the whole
+   * view evenly. Without it, fill() drops the farthest tiles and the forest ends at a hard
+   * tile-aligned line across the screen.
+   */
+  private densityMul = 1;
+  private densityTarget = 1;
   private shared = {
     uTreePx: { value: 24 },
     uCellPx: { value: 15 },
@@ -239,7 +246,9 @@ export class VegetationLayer implements RenderLayer {
     const capKm = capKmForWidth(w);
     const kmpp = Math.max(f.view.kmPerPixel, 1e-6);
     const treePx = Math.min(treePxForWidth(w), capKm / kmpp);
-    const cellPx = treePx * lerpLog(SPACING, w) * tier.cellMul;
+    // ease toward the budget target (a few frames) so trees thin gradually, not in one step
+    this.densityMul += (this.densityTarget - this.densityMul) * (1 - Math.exp(-f.dt * 6));
+    const cellPx = treePx * lerpLog(SPACING, w) * tier.cellMul * this.densityMul;
     this.shared.uTreePx.value = treePx;
     this.shared.uTreeCapKm.value = capKm;
     this.shared.uCellPx.value = cellPx;
@@ -256,6 +265,7 @@ export class VegetationLayer implements RenderLayer {
       return;
     }
     this.select(f, cellPx, tier.maxInstances);
+    this.adaptDensity(tier.maxInstances);
     // generate missing tiles under a time budget, nearest to the view centre first
     if (this.missing.length) {
       const t0 = performance.now();
@@ -340,6 +350,23 @@ export class VegetationLayer implements RenderLayer {
   }
 
   /** Copy the selected tiles' instances into the per-species buffers (only when the set changed). */
+  /**
+   * Instance count scales with 1/spacing², so when the selected tiles exceed the budget, widen the
+   * spacing by sqrt(over-budget ratio) for the whole view; relax back slowly once well under it.
+   * The hysteresis band (0.65–0.95 of the budget) keeps it from oscillating.
+   */
+  private adaptDensity(maxInstances: number): void {
+    let total = 0;
+    for (const d of this.draw) total += d.tile.total;
+    // judge against the eased value so a pending change is not applied twice
+    const cur = this.densityMul;
+    if (total > maxInstances * 0.95) {
+      this.densityTarget = Math.min(6, Math.max(this.densityTarget, cur * Math.sqrt(total / (maxInstances * 0.85))));
+    } else if (total < maxInstances * 0.65 && this.densityTarget > 1 && Math.abs(this.densityTarget - cur) < 0.02) {
+      this.densityTarget = Math.max(1, cur * 0.97);
+    }
+  }
+
   private fill(maxInstances: number): void {
     const draw = this.draw;
     // signature of the tile set

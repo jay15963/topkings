@@ -67,7 +67,8 @@ void main() {
     vec4 c = wCells(wp.xz, wCellCount(io.x), 521);
     float crack = smoothstep(0.66, 0.82, c.z);
     vec3 iceC = mix(WC(226., 240., 252.), WC(178., 212., 240.), 0.3 * c.w + crack * 0.6);
-    iceC *= mix(WC(84., 100., 176.) * 0.55, vec3(1.06), day);
+    // moonlit at night: ice stays a pale silver-blue sheet, well above the dark open water
+    iceC *= mix(WC(124., 140., 210.) * 0.78, vec3(1.06), day);
     float fz = smoothstep(0.3, 0.7, frozen + (c.w - 0.5) * 0.3);
     col = mix(col, iceC, fz);
     alpha = max(alpha, fz);

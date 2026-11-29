@@ -68,19 +68,24 @@ vec4 wCellsEdge(vec2 xz, float cells, int seed) {
   float edge = dot(m, n) / max(length(n), 1e-4);
   return vec4(sqrt(f1), edge, id, id2);
 }
+// Seed of an ABSOLUTE octave level: the octave pair (l, l+1) is crossfaded and the pixel's level floor
+// changes along constant-km/px arcs under a tilted camera, so everything an octave draws (seed, phase,
+// speed) must depend on its absolute level only — never on whether it sits in the coarse or fine slot —
+// or the pattern jumps along those arcs (seams).
+int wLevelSeed(int seed, float level, int stride) { return seed + stride * (int(level) + 64); }
 // Scale-adaptive value noise (features ~targetPx on screen), crossfaded between octaves.
 float wAdaptiveNoise(vec2 xz, float kmpp, float targetPx, int seed) {
   vec3 o = wOctave(kmpp, targetPx);
-  float a = wNoise(xz, wCellCount(o.x), seed);
-  float b = wNoise(xz, wCellCount(o.x + 1.0), seed + 5);
+  float a = wNoise(xz, wCellCount(o.x), wLevelSeed(seed, o.x, 5));
+  float b = wNoise(xz, wCellCount(o.x + 1.0), wLevelSeed(seed, o.x + 1.0, 5));
   return mix(a, b, o.y);
 }
-// Adaptive value noise drifting at 'vel' cells per second (same visual speed at every zoom).
+// Adaptive value noise drifting at 'vel' cells per second (same on-screen speed at every zoom).
 float wFlowNoise(vec2 xz, float kmpp, float targetPx, int seed, vec2 vel, float t) {
   vec3 o = wOctave(kmpp, targetPx);
   float c0 = wCellCount(o.x), c1 = wCellCount(o.x + 1.0);
-  float a = tkValueNoise(wCellSpace(xz, c0) + vel * t, int(c0), seed);
-  float b = tkValueNoise(wCellSpace(xz, c1) + vel * t * 2.0, int(c1), seed + 5);
+  float a = tkValueNoise(wCellSpace(xz, c0) + vel * t, int(c0), wLevelSeed(seed, o.x, 5));
+  float b = tkValueNoise(wCellSpace(xz, c1) + vel * t, int(c1), wLevelSeed(seed, o.x + 1.0, 5));
   return mix(a, b, o.y);
 }
 vec2 wRot(vec2 v, float a) { float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
@@ -88,7 +93,10 @@ vec2 wRot(vec2 v, float a) { float c = cos(a), s = sin(a); return vec2(c * v.x -
 // Painted swell: broad, low-contrast bands (no dashes), drifting downwind in open water and rolling
 // in parallel to the coast near shore. One octave of wavelength lambdaKm (pxPerLambda on screen).
 // coastD = km out to sea, coastK 0..1 = how much the bands follow the coast. Returns (light, shade) 0..1.
-vec2 wSwellOct(vec2 xz, float lambdaKm, int seed, vec2 dir, float coastD, float coastK, float t) {
+// The open-water phase runs along the GLOBAL wind (uWind): a locally bent direction times absolute km
+// (thousands) would shear the crests into rings; near the coast the bands follow coastD instead.
+vec2 wSwellOct(vec2 xz, float lambdaKm, int seed, float coastD, float coastK, float t) {
+  vec2 dir = normalize(uWind.xy + vec2(1e-4, 0.0));
   vec2 perp = vec2(-dir.y, dir.x);
   float u = dot(xz, dir) / lambdaKm, v = dot(xz, perp) / lambdaKm;
   // crest bending + breakup, stretched along the crests so they read as long painted strokes
@@ -108,8 +116,8 @@ vec2 wSwell(vec2 xz, float kmpp, vec2 dir, float coastD, float coastK, float t) 
   vec3 o = wOctave(kmpp, PX);
   float l0 = 22.0 * exp2(-o.x);
   vec2 acc = vec2(0.0);
-  if (o.y < 0.99) acc += (1.0 - o.y) * wSwellOct(xz, l0, 211, dir, coastD, coastK, t);
-  if (o.y > 0.01) acc += o.y * wSwellOct(xz, l0 * 0.5, 223, dir, coastD, coastK, t * 1.4 + 3.7);
+  if (o.y < 0.99) acc += (1.0 - o.y) * wSwellOct(xz, l0, wLevelSeed(211, o.x, 7), coastD, coastK, t);
+  if (o.y > 0.01) acc += o.y * wSwellOct(xz, l0 * 0.5, wLevelSeed(211, o.x + 1.0, 7), coastD, coastK, t);
   // only a close-up finish: gone above ~1500 km wide
   return acc * smoothstep(1700.0, 900.0, uWidthKm);
 }
@@ -134,8 +142,8 @@ float wGlints(vec2 xz, float kmpp, float t, int seed, vec2 axis, float density) 
   vec3 o = wOctave(kmpp, PX);
   float thresh = 1.0 - 0.42 * wSat(density);
   float s = 0.0;
-  if (o.y < 0.99) s += (1.0 - o.y) * wGlintOct(xz, wCellCount(o.x), seed, t, o.z, axis, thresh);
-  if (o.y > 0.01 && uWaterDetail > 0.25) s += o.y * wGlintOct(xz, wCellCount(o.x + 1.0), seed + 9, t + 1.3, o.z * 0.5, axis, thresh);
+  if (o.y < 0.99) s += (1.0 - o.y) * wGlintOct(xz, wCellCount(o.x), wLevelSeed(seed, o.x, 9), t, o.z, axis, thresh);
+  if (o.y > 0.01 && uWaterDetail > 0.25) s += o.y * wGlintOct(xz, wCellCount(o.x + 1.0), wLevelSeed(seed, o.x + 1.0, 9), t, o.z * 0.5, axis, thresh);
   return s;
 }
 // 0..1: how much the zoom is "Atlas-like" (glints and hotspot calmed down far away).
@@ -189,8 +197,13 @@ vec3 wFinish(vec3 col, vec3 wp, vec2 ll, float kmpp, vec2 dir, float waveAmt, fl
   float lockK = mix(1.0, 0.2, uDayLock);
   float specK = smoothstep(2000.0, 12000.0, uWidthKm);
   float spec = (pow(rs, 6.0) * 0.022 + mix(pow(rs, 48.0) * 0.26, pow(rs, 20.0) * 0.045, specK)) * mix(1.0, 0.1, farK);
-  col += mix(glintC, WC(205., 228., 255.), farK * 0.6) * spec * (0.8 + 0.4 * shimmer) * day * lockK;
-  float gate = wGlitterGate(rs, day) * mix(1.0, 0.22, farK);
+  // far away the lobe is tinted toward a brighter sea (cyan-azure), never a neutral white: white added
+  // to the deep lapis reads as a lilac haze
+  // (no red at all: a few % of linear red over the dark sea already greys it)
+  vec3 lobeC = mix(glintC, WC(0., 118., 236.) * 0.8, smoothstep(1500.0, 4500.0, uWidthKm));
+  col += lobeC * spec * (0.8 + 0.4 * shimmer) * day * lockK;
+  // glitter is a close-up finish only: none above ~4000 km (sparse fixed specks there read as stars)
+  float gate = wGlitterGate(rs, day) * mix(1.0, 0.22, farK) * smoothstep(4000.0, 3000.0, uWidthKm);
   float sp = 0.0;
   if (gate > 0.02) sp = wGlints(wp.xz, kmpp, t, 331, wGlintAxis(sunD), mix(1.0, 0.25, farK));
   col += glintC * sp * gate * 1.6;

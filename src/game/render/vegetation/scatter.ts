@@ -6,7 +6,9 @@
  * Cells are generated in 16×16 tiles, lazily, cached with LRU eviction.
  * No three.js / window at module top level.
  */
-import { HALF_W, W, Z_NORTH, Z_SOUTH, unproject, type LonLat, type WorldAssets, type ClimateSample } from "../core/contract";
+import { HALF_W, W, Z_NORTH, Z_SOUTH, project, unproject, type LonLat, type WorldAssets, type ClimateSample } from "../core/contract";
+import { lumeFootprintKm } from "../lume/glsl";
+import { TYPE_INDEX } from "../lume/monuments";
 import { hash2s, worldNoise } from "../core/noise";
 import { SPECIES_COUNT, Sp } from "./species";
 import { RiverIndex, riverRankLimitKm } from "./rivers";
@@ -62,6 +64,27 @@ export interface Biome {
   mix: Mix;
   /** >0 Ermo darkness, <0 savanna dryness */
   fx: number;
+}
+
+/** A Nascente monument's ground footprint (scene km): no tree may stand on it. */
+interface Keepout {
+  x: number;
+  z: number;
+  /** clearance radius, km */
+  r: number;
+}
+
+/** Monument footprints (fixed world km, same table as the lume renderer) plus a thin clearing ring. */
+function buildKeepouts(world: WorldAssets): Keepout[] {
+  const out: Keepout[] = [];
+  for (const n of world.nascentes ?? []) {
+    if (!Number.isFinite(n.lon) || !Number.isFinite(n.lat)) continue;
+    const ti = TYPE_INDEX[n.type];
+    if (ti === undefined) continue;
+    const p = project(n.lon, n.lat);
+    out.push({ x: p.x, z: p.z, r: 0.5 * lumeFootprintKm(ti) * 1.12 + 1.5 });
+  }
+  return out;
 }
 
 const tmpBiome: Biome = { density: 0, mix: [], fx: 0 };
@@ -165,6 +188,7 @@ export class TileCache {
   private scratch: number[][] = Array.from({ length: SPECIES_COUNT }, () => []);
   private biome: Biome = { density: 0, mix: [], fx: 0 };
   private rivers: RiverIndex | null = null;
+  private keepouts: Keepout[] | null = null;
   /** Species height multipliers (from SpeciesDef). */
   constructor(
     private world: WorldAssets,
@@ -200,6 +224,20 @@ export class TileCache {
     const tex = 360 / 4096;
     if (!this.rivers) this.rivers = new RiverIndex(w.rivers ?? []);
     const rivers = this.rivers;
+    if (!this.keepouts) this.keepouts = buildKeepouts(w);
+    // monuments touching this tile (x wraps around the world)
+    const tx0 = -HALF_W + tx * TILE * cellKm;
+    const tz0 = ty * TILE * cellKm;
+    const tSpan = TILE * cellKm;
+    const near: Keepout[] = [];
+    for (const k of this.keepouts) {
+      let kx = k.x;
+      const cx0 = tx0 + tSpan / 2;
+      if (kx - cx0 > HALF_W) kx -= W;
+      else if (cx0 - kx > HALF_W) kx += W;
+      if (kx + k.r < tx0 || kx - k.r > tx0 + tSpan || k.z + k.r < tz0 || k.z - k.r > tz0 + tSpan) continue;
+      near.push({ x: kx, z: k.z, r: k.r });
+    }
     // River corridors: rivers visible while this level is on screen (the level lives from roughly
     // 20·cell to 120·cell km of view width) keep a clearance ~ a crown's reach, so ribbons stay readable.
     let maxRank = -1;
@@ -218,6 +256,15 @@ export class TileCache {
         const x = -HALF_W + (cx + fxr) * cellKm;
         const z = (cy + fzr) * cellKm;
         if (z < Z_NORTH + 50 || z > Z_SOUTH - 50) continue;
+        let onMonument = false;
+        for (const k of near) {
+          const ddx = x - k.x, ddz = z - k.z;
+          if (ddx * ddx + ddz * ddz < k.r * k.r) {
+            onMonument = true;
+            break;
+          }
+        }
+        if (onMonument) continue;
         unproject(x, z, ll);
         // water / ice first (cheap rejections)
         const shore = w.shoreDistKm(ll.lon, ll.lat);

@@ -79,12 +79,14 @@ float cloudCover(vec2 ll) {
   vec2 uv = lonLatToUv(ll);
   float land = textureLod(tAux, uv, 3.0).r;
   float moist = textureLod(tClimate, uv, 2.0).g;
-  float trop = exp(-pow((lat - tkItczLat(land)) / 7.0, 2.0));
+  float tz = (lat - tkItczLat(land)) / 7.0;
+  float trop = exp(-tz * tz);
   float st = tkStorm(lat);
   float winter = lat >= 0.0 ? -sp : sp;
   float c = 0.14;
   c += 0.28 * trop;
-  c -= 0.28 * exp(-pow((a - 23.0) / 8.0, 2.0));
+  float sz = (a - 23.0) / 8.0;
+  c -= 0.28 * exp(-sz * sz);
   c += st * (0.25 + 0.08 * winter);
   c += 0.06 * smoothstep(-40.0, -52.0, lat);
   c += (1.0 - land) * 0.09;
@@ -222,24 +224,27 @@ uniform float uHiFade;         // uSkyFade · uCloudAmount (CPU)
 void main() {
   vec3 ro = uCameraPos;
   vec3 rd = tkRayDir();
-  if (rd.y > -1e-4 || ro.y <= uHiAlt + 1.0) discard;
-  float t = (uHiAlt - ro.y) / rd.y;
-  vec3 P = ro + rd * t;
+  // No discard (and no branch) before the derivative below: derivatives in a partly discarded
+  // 2x2 quad are undefined, which on phones broke the deck into quad-sized blocks and square specks.
+  // Invalid rays are carried as a flag and dropped by the single discard at the end.
+  bool valid = rd.y < -1e-4 && ro.y > uHiAlt + 1.0;
+  float t = (uHiAlt - ro.y) / min(rd.y, -1e-4);
+  vec3 P = ro + rd * max(t, 0.0);
   vec2 ll = xzToLonLat(P.xz);
   float cov = cloudCover(ll);
   // fading out (zoom / fast speeds): clouds shrink and dissolve rather than only going transparent
   float th = uHiTh + 0.22 * (1.0 - uHiFade);
-  if (cov < th - 1.0) discard;
-  gKmPx = kmPerPixelAt(P) / max(uPixelRatio, 1.0);
+  float kmpp = kmPerPixelAt(P);
+  gKmPx = kmpp / max(uPixelRatio, 1.0);
   float d = hiDensity(cov, hiField(P.xz, ll.y), th);
-  float fw = max(fwidth(d), 1e-4);
-  if (d < th - fw) discard;
+  // screen-space width of the density, bounded so a stray derivative can never blow the edge up
+  float fw = clamp(fwidth(d), 1e-4, 0.2);
   // light probe a few pixels toward the sun: fine enough to model the curls at every zoom
-  float off = clamp(kmPerPixelAt(P) * 6.0, 50.0, 190.0);
+  float off = clamp(kmpp * 6.0, 50.0, 190.0);
   float dl = hiDensity(cov, hiField(P.xz + uKeyXZ * off, ll.y), th);
-  vec4 c = shadeCloud(d, dl, th, fw, ll, 1.2 * pow(190.0 / off, 0.5));
+  vec4 c = shadeCloud(d, dl, th, fw, ll, 1.2 * sqrt(190.0 / off));
   c.a *= smoothstep(0.0, 0.5, uHiFade) * tkCropFade(ll.y);
-  if (c.a < 0.002) discard;
+  if (!valid || !(c.a >= 0.002)) discard;
   gl_FragColor = vec4(c.rgb * c.a, c.a);
 }
 `;
@@ -315,6 +320,39 @@ vec3 starOctave(vec2 sky, float n, float kmpp, int seed) {
   return col * (core * (0.35 + 1.6 * mag) + spark) * tw;
 }
 
+// Soft, sparse stars for the Iomar margin (world-fixed). Cells about 46 CSS px across with at
+// most one star each, two octaves crossfaded so the density on screen holds at every zoom.
+// Round gaussian points never smaller than ~1 px (no single-pixel glitter), slow breathing,
+// mostly pale blue-white with a rare warm gold one; only the brightest grow a faint glint.
+vec3 iomarStar(vec2 p, float n, float kmpp, int seed) {
+  float cell = TK_W / n;
+  vec2 i = floor(p / cell);
+  int ix = int(mod(i.x, n));
+  int iy = int(i.y);
+  float h0 = tkHash2s(ix, iy, seed);
+  if (h0 > 0.42) return vec3(0.0);
+  vec2 sp = (i + 0.2 + 0.6 * vec2(tkHash2s(ix, iy, seed + 1), tkHash2s(ix, iy, seed + 2))) * cell;
+  vec2 dd = (p - sp) / kmpp;
+  float mag = tkHash2s(ix, iy, seed + 3);
+  mag = mag * mag * mag;
+  float r = 1.1 + 1.3 * mag;
+  float core = exp(-dot(dd, dd) / (r * r));
+  float halo = exp(-length(dd) / (2.5 + 4.0 * mag)) * 0.12 * mag;
+  vec2 ad = abs(dd);
+  float glint = mag > 0.6 ? (exp(-ad.x * 1.1) * exp(-ad.y * 0.3) + exp(-ad.y * 1.1) * exp(-ad.x * 0.3)) * (mag - 0.6) * 0.9 : 0.0;
+  float tw = 0.72 + 0.28 * sin(uAnimTime * (0.5 + 0.9 * tkHash2s(ix, iy, seed + 4)) + h0 * 40.0);
+  float temp = tkHash2s(ix, iy, seed + 5);
+  vec3 col = temp < 0.12 ? lin(255., 214., 150.) : temp < 0.6 ? lin(226., 232., 255.) : lin(176., 196., 255.);
+  return col * (core * (0.3 + 1.1 * mag) + halo + glint) * tw;
+}
+vec3 iomarStars(vec2 p, float kmpp) {
+  float m = log2(TK_W / (46.0 * kmpp * 16.0));
+  float m0 = floor(m);
+  float fm = m - m0;
+  // the fading octave dims instead of popping
+  return iomarStar(p, 16.0 * exp2(m0), kmpp, 211) * (1.0 - fm) + iomarStar(p, 16.0 * exp2(m0 + 1.0), kmpp, 307) * fm;
+}
+
 void main() {
   vec3 ro = uCameraPos;
   vec3 rd = tkRayDir();
@@ -336,29 +374,46 @@ void main() {
     over(acc, mix(hcNight, hcDay, dayG), hz * mix(0.7, 1.0, dayG));
   }
 
-  // ---- the Iomar beyond the crop: slow marbled ink ----
+  // ---- the Iomar beyond the crop: slow marbled ink under a soft, sparse field of stars ----
+  // Evaluated without branches so the derivative below is always defined (a partly active 2x2
+  // quad gives garbage derivatives on phones), and every sample is band-limited to the pixel
+  // footprint: sub-pixel marbling fades into its average tint instead of aliasing into speckle.
   float lat = llg.y;
   float e = hit ? max(smoothstep(TK_LAT_NORTH - 3.5, TK_LAT_NORTH + 4.5, lat), smoothstep(TK_LAT_SOUTH + 3.0, TK_LAT_SOUTH - 6.5, lat)) : 1.0;
-  if (e > 0.0) {
+  {
+    float kmG = hit ? max(kmPerPixelAt(G), 1e-3) : uKmPerPixel;
+    float kmDev = kmG / max(uPixelRatio, 1.0);
     float tm = uAnimTime * 0.012;
-    vec2 q = G.xz / (TK_W / 13.0);
-    vec2 w1 = texture(tCloudNoise, q * 0.5 + vec2(tm, tm * 0.4)).ra - 0.5;
-    vec2 w2 = texture(tCloudNoise, q + w1 * 1.4 + vec2(-tm * 0.7, tm * 0.5)).rg - 0.5;
-    float m = texture(tCloudNoise, q * 0.75 + w2 * 1.2 + w1 * 0.6).r;
-    float s = m * 14.0 + tm * 6.0;
-    float fwS = max(fwidth(s), 1e-3);
-    float line = 1.0 - smoothstep(0.0, fwS * 1.5 + 0.06, abs(fract(s) - 0.5));
-    float fine = 1.0 - smoothstep(0.0, fwS * 1.2 + 0.03, abs(fract(s * 3.0 + 0.25) - 0.5));
-    vec3 ink = lin(21., 32., 61.);
-    vec3 col = mix(ink * 0.8, lin(40., 52., 104.), smoothstep(0.3, 0.75, m));
-    col = mix(col, lin(64., 58., 128.), smoothstep(0.62, 0.9, m) * 0.6);
-    col += line * lin(96., 112., 190.) * 0.55 + fine * lin(70., 80., 150.) * 0.18;
+    // W/12 keeps every sample period a whole divisor of W (seamless east-west wrap)
+    float per = TK_W / 12.0;
+    vec2 q = G.xz / per;
+    float lodA = max(0.0, log2(kmDev * 256.0 / (per * 2.0)) + 0.5);
+    float lodB = max(0.0, log2(kmDev * 256.0 / per) + 1.0);
+    vec2 w1 = textureLod(tCloudNoise, q * 0.5 + vec2(tm, tm * 0.4), lodA).ra - 0.5;
+    vec2 w2 = textureLod(tCloudNoise, q + w1 * 1.4 + vec2(-tm * 0.7, tm * 0.5), lodB).rg - 0.5;
+    float m = textureLod(tCloudNoise, q * 0.75 + w2 * 1.2 + w1 * 0.6, lodB).r;
+    float s = m * 9.0 + tm * 6.0;
+    float fwS = clamp(fwidth(s), 1e-3, 4.0);
+    // contour lines only where they span a few pixels; finer ones melt into a soft sheen
+    float lineVis = 1.0 - smoothstep(0.06, 0.2, fwS);
+    float fineVis = 1.0 - smoothstep(0.02, 0.06, fwS);
+    float line = (1.0 - smoothstep(0.0, fwS * 1.5 + 0.05, abs(fract(s) - 0.5))) * lineVis;
+    float fine = (1.0 - smoothstep(0.0, fwS * 3.0 + 0.03, abs(fract(s * 3.0 + 0.25) - 0.5))) * fineVis;
+    // deep ink-blue, never black: the void reads as velvet, not as a hole
+    vec3 col = mix(lin(26., 36., 82.), lin(46., 58., 122.), smoothstep(0.25, 0.8, m));
+    col = mix(col, lin(70., 60., 134.), smoothstep(0.62, 0.9, m) * 0.5);
+    col += lin(96., 112., 190.) * (line * 0.45 + 0.05 * (1.0 - lineVis)) + fine * lin(70., 80., 150.) * 0.14;
     // wet gold at the shore of the dried world (the Lume is the ink still wet)
     float shore = smoothstep(0.08, 0.4, e) * (1.0 - smoothstep(0.45, 0.9, e));
-    col += line * shore * lin(255., 196., 92.) * 0.9;
+    // (only lines several pixels long turn gold; finer ones would break into warm specks)
+    float goldVis = 1.0 - smoothstep(0.03, 0.1, fwS);
+    col += (line * goldVis + 0.1 * (1.0 - goldVis)) * shore * lin(255., 196., 92.) * 0.85;
+    // stars of the unwritten sky: Atlas only (uSkyFade), deep in the Iomar, away from the shore
+    float sv = smoothstep(0.45, 0.95, e) * uSkyFade * (1.0 - 0.5 * uDayLock);
+    if (sv > 0.001) col += iomarStars(G.xz, kmG) * sv;
     float a = clamp(e * 1.35 + (m - 0.5) * 1.1 * (1.0 - e) * step(0.02, e) - 0.05, 0.0, 1.0);
     a = smoothstep(0.0, 1.0, a);
-    over(acc, col, a);
+    if (e > 0.0) over(acc, col, a);
   }
 
   // ---- night veil with stars and gold Nume constellations ----
@@ -374,7 +429,8 @@ void main() {
     sky.x = mod(sky.x, TK_W);
     float nv = night;
     // translucent blue-violet veil + a faint river of sky dust
-    float band = exp(-pow((sky.y + 1800.0 - 2400.0 * sin(sky.x * 6.2831853 / TK_W * 2.0 + 0.7)) / 1700.0, 2.0));
+    float bz = (sky.y + 1800.0 - 2400.0 * sin(sky.x * 6.2831853 / TK_W * 2.0 + 0.7)) / 1700.0;
+    float band = exp(-bz * bz);
     float dust = texture(tCloudNoise, sky / (TK_W / 9.0)).r;
     over(acc, lin(26., 26., 78.), 0.14 * nv);
     acc.rgb += lin(110., 80., 190.) * band * smoothstep(0.35, 0.8, dust) * 0.10 * nv;

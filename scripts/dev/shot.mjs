@@ -4,7 +4,7 @@
  * driven over the DevTools protocol (Node's built-in WebSocket, no npm deps).
  *
  *   node scripts/dev/shot.mjs <out.png (first arg)> [--url /?skip=1] [--size 1280x720] [--dpr 1]
- *        [--mobile] [--wait 45000] [--settle 1500] [--eval "<js>"] [--base http://localhost:3000]
+ *        [--mobile] [--wait 45000] [--settle 2500] [--run] [--eval "<js>"] [--base http://localhost:3000]
  *
  * Flow: launch Chrome (per-process profile, --remote-debugging-port=0) -> set device metrics ->
  * navigate -> poll until the world is ready (window.__topkingsRender exists, layers finished
@@ -16,7 +16,8 @@
  *   loses the GPU process and the DevTools socket ("CDP socket closed"). The game caps its own
  *   pixel ratio (core/quality.ts DPR_CAP) anyway, so DPR 2 shows what a phone draws. `--dpr 3`
  *   still works; any crash is retried (--retries, default 2) at a lower DPR each time.
- * --run appends `run=1` (the game opens PAUSED, which desaturates the map; run=1 starts the clock).
+ * --run appends `run=1` (the game opens PAUSED, which desaturates the map; run=1 starts the clock
+ *   at speed 1, or at `&speed=N` if the url gives one).
  * URL params are passed through, e.g. `&cam=12.5,41.9,2500&day=120&hour=14`.
  * --eval runs in the page after ready, e.g. --eval "__topkingsRender.setSpeed(5)"; a returned
  * promise is awaited. Exits non-zero on failure (timeout still captures, but exits 3).
@@ -34,7 +35,7 @@ function opt(name, def) {
 }
 if (!out) {
   console.error(
-    "usage: node scripts/dev/shot.mjs <out.png> [--url /?skip=1] [--size WxH] [--dpr N] [--mobile] [--wait maxMs] [--settle ms] [--eval js] [--base url]",
+    "usage: node scripts/dev/shot.mjs <out.png> [--url /?skip=1] [--size WxH] [--dpr N] [--mobile] [--wait maxMs] [--settle ms] [--run] [--eval js] [--base url]",
   );
   process.exit(2);
 }
@@ -45,7 +46,7 @@ const [width, height] = opt("size", mobile ? "844x390" : "1280x720")
 let dpr = Number(opt("dpr", mobile ? "2" : "1")) || 1;
 const retries = Math.max(0, Number(opt("retries", "2")) || 0);
 const maxWait = Number(opt("wait", "45000")) || 45000;
-const settle = Number(opt("settle", "1500")) || 0;
+const settle = Number(opt("settle", "2500")) || 0;
 const evalJs = opt("eval", undefined);
 const base = opt("base", "http://localhost:3000");
 let url = opt("url", "/?skip=1");

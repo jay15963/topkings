@@ -203,7 +203,32 @@ float sampleHeightKm(vec2 ll) {
 // Plain bilinear height (cheaper; for fragment effects)
 float sampleHeightKmLinear(vec2 ll) { return textureLod(tElevation, lonLatToUv(ll), 0.0).r; }
 
-vec4 surfaceAt(vec2 ll) { return texture(tSurface, lonLatToUv(ll)); }
+// R/G (distance fields) always at LOD 0: a mip of an SDF chosen per 2×2 quad (implicit LOD) shows as
+// texel-sized blocks wherever the resolution drops (mobile, dynamic resolution). B/A keep their mips.
+vec4 surfaceAt(vec2 ll) {
+  vec2 uv = lonLatToUv(ll);
+  return vec4(textureLod(tSurface, uv, 0.0).rg, texture(tSurface, uv).ba);
+}
+// Bicubic B-spline (4 bilinear taps, LOD 0) of the surface channels: C2-smooth distance fields, so
+// narrow ramps on them (beaches, wet lines, foam) never show the 4096×2048 texel grid.
+vec4 surfaceAtSmooth(vec2 ll) {
+  vec2 size = vec2(4096.0, 2048.0);
+  vec2 p = lonLatToUv(ll) * size - 0.5;
+  vec2 i = floor(p); vec2 t = p - i;
+  vec2 t2 = t * t, t3 = t2 * t;
+  vec2 w0 = (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0;
+  vec2 w2 = (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0;
+  vec2 w3 = t3 / 6.0;
+  vec2 g0 = w0 + w1, g1 = w2 + w3;
+  vec2 h0 = (w1 / g0) - 0.5 + i, h1 = (w3 / g1) + 1.5 + i;
+  vec2 inv = 1.0 / size;
+  vec4 a = textureLod(tSurface, (vec2(h0.x, h0.y) + 0.5) * inv, 0.0);
+  vec4 b = textureLod(tSurface, (vec2(h1.x, h0.y) + 0.5) * inv, 0.0);
+  vec4 c = textureLod(tSurface, (vec2(h0.x, h1.y) + 0.5) * inv, 0.0);
+  vec4 d = textureLod(tSurface, (vec2(h1.x, h1.y) + 0.5) * inv, 0.0);
+  return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+}
 vec4 surfaceAtLod(vec2 ll, float lod) { return textureLod(tSurface, lonLatToUv(ll), lod); }
 float decodeSdfKm(float v) { return (v * 255.0 - 128.0) * (150.0 / 127.0); }
 // Signed distance to the OCEAN coastline, km (+ inland, − at sea; lakes count as land), clamped ±150
@@ -228,6 +253,27 @@ float roughnessKm(vec2 ll) {
 vec3 climateAt(vec2 ll) {
   vec3 c = texture(tClimate, lonLatToUv(ll)).rgb;
   return vec3(c.r * 85.0 - 50.0, c.g, c.b * 40.0);
+}
+// Same as climateAt but bicubic B-spline (4 bilinear taps): no texel diamonds where palettes threshold
+// moisture/temperature steeply (biome borders at campaign zoom).
+vec3 climateAtSmooth(vec2 ll) {
+  vec2 size = vec2(2048.0, 1024.0);
+  vec2 p = lonLatToUv(ll) * size - 0.5;
+  vec2 i = floor(p); vec2 t = p - i;
+  vec2 t2 = t * t, t3 = t2 * t;
+  vec2 w0 = (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0;
+  vec2 w2 = (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0;
+  vec2 w3 = t3 / 6.0;
+  vec2 g0 = w0 + w1, g1 = w2 + w3;
+  vec2 h0 = (w1 / g0) - 0.5 + i, h1 = (w3 / g1) + 1.5 + i;
+  vec2 inv = 1.0 / size;
+  vec3 a = textureLod(tClimate, (vec2(h0.x, h0.y) + 0.5) * inv, 0.0).rgb;
+  vec3 b = textureLod(tClimate, (vec2(h1.x, h0.y) + 0.5) * inv, 0.0).rgb;
+  vec3 c = textureLod(tClimate, (vec2(h0.x, h1.y) + 0.5) * inv, 0.0).rgb;
+  vec3 d = textureLod(tClimate, (vec2(h1.x, h1.y) + 0.5) * inv, 0.0).rgb;
+  vec3 r = g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+  return vec3(r.r * 85.0 - 50.0, r.g, r.b * 40.0);
 }
 // Air temperature (°C) on a game day for a climate sample at a latitude (continuous through the year)
 float monthTempC(vec3 clim, float lat, float day) {

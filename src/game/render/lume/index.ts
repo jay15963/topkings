@@ -2,10 +2,13 @@
  * Lume layer (M0-SPEC "Look requirements → Lume", GDD §8/§9): the living gold of the Era do Lume.
  *  - Veios: slim flowing gold threads (fixed km width) draped on the terrain with travelling motes (veios.ts)
  *  - Nascentes: six procedural monument types at FIXED world size, particles, Atlas medallions (monuments.ts, fx.ts)
+ *  - Véu aurora: open crossing curtains of additive sky light over each Véu (aurora.ts)
+ *  - lumeFootprints(): CPU list of monument footprints for other layers to keep clear (footprints.ts)
  * All motion runs on uAnimTime (freezes on pause, slows under reduced motion); emissive values exceed 1 for bloom.
  */
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, LayerFactory, RenderLayer } from "../core/contract";
+import { VeuAurora } from "./aurora";
 import { LumeFx } from "./fx";
 import { Monuments } from "./monuments";
 import { VeiosMesh } from "./veios";
@@ -21,6 +24,7 @@ class LumeLayer implements RenderLayer {
     const veios = new VeiosMesh(ctx.assets.veios, ctx.assets.nascentes, uniforms, ctx.quality);
     this.add(veios);
     this.add(new Monuments(ctx.assets, uniforms));
+    this.add(new VeuAurora(ctx.assets.nascentes, uniforms));
     this.add(new LumeFx(ctx.assets.nascentes, uniforms));
   }
 
@@ -40,3 +44,6 @@ class LumeLayer implements RenderLayer {
 }
 
 export const createLumeLayer: LayerFactory = (ctx) => new LumeLayer(ctx);
+
+export { lumeFootprints } from "./footprints";
+export type { LumeFootprint } from "./footprints";

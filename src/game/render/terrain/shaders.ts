@@ -61,6 +61,20 @@ float adaptiveNoise(vec2 xz, float targetPx, vec2 stretch, int seed) {
   return mix(a, b, smoothstep(0.0, 1.0, t));
 }
 
+// One canopy octave at world-noise scale s: domain-warped value noise → soft clump body (x) and a
+// key-light term (y, −1 shade … +1 lit) from the height difference toward the light.
+vec2 canopyClump(vec2 xz, float s, vec2 key2, int seed) {
+  float cellKm = 22.0 / s;
+  vec2 w = vec2(worldNoise(xz, s * 0.5, seed), worldNoise(xz, s * 0.5, seed + 1)) - 0.5;
+  vec2 q = xz + w * cellKm * 1.4;
+  vec2 qo = q + key2 * cellKm * 0.22;
+  float h = 0.64 * worldNoise(q, s, seed + 2) + 0.36 * worldNoise(q, s * 2.0, seed + 3);
+  float ho = 0.64 * worldNoise(qo, s, seed + 2) + 0.36 * worldNoise(qo, s * 2.0, seed + 3);
+  float body = smoothstep(0.3, 0.68, h);
+  float light = clamp((h - ho) * 5.0, -1.0, 1.0) * mix(0.35, 1.0, body);
+  return vec2(body, light);
+}
+
 void main() {
   vec2 ll = vLL;
   vec3 wp = vWorld;
@@ -68,12 +82,12 @@ void main() {
   float kmpp = kmPerPixelAt(wp);
 
   // ---- data ----
-  vec4 surf = surfaceAt(ll);
+  vec4 surf = surfaceAt(ll);               // R/G at LOD 0 (matches coastSdfKm in the water layers)
   float coastKm = decodeSdfKm(surf.r);
-  float shoreKm = decodeSdfKm(surf.g);
+  float shoreKm = decodeSdfKm(surfaceAtSmooth(ll).g);   // bicubic: beaches never show texel steps
   float ice = surf.b;
   float hill = surf.a / 0.70588;          // Imhof, 1 = flat
-  vec3 clim = climateAt(ll);
+  vec3 clim = climateAtSmooth(ll);
   float T = monthTempC(clim, ll.y, uSeasonDay);
   float moist = clim.y;
   float hKm = vHeightKm;
@@ -98,17 +112,26 @@ void main() {
   float realSlope = 1.0 - normalize(vec3(-(hE - hW) * 9.0 / dxKm, 1.0, (hN - hS) * 9.0 / dzKm)).y;
   float curv = (hE + hW + hN + hS - 4.0 * hC);  // >0 valley, <0 ridge (km)
 
-  // ---- climate classes: bilinear Köppen indicator weights, domain-warped for painterly borders ----
-  vec2 warp = (vec2(worldFbm(wp.xz, 1.0, 41), worldFbm(wp.xz, 1.0, 43)) - 0.5) * 3.0;
+  // ---- climate classes: B-spline (4×4) Köppen indicator weights, domain-warped for painterly borders ----
+  // (bilinear indicators + a steep ramp read as stair-stepped texel diamonds at campaign zoom)
+  vec2 warp = (vec2(worldFbm(wp.xz, 1.0, 41), worldFbm(wp.xz, 1.0, 43)) - 0.5) * 3.0
+            + (vec2(worldNoise(wp.xz, 2.0, 45), worldNoise(wp.xz, 2.0, 47)) - 0.5) * 1.0;
   vec2 kp = lonLatToUv(ll) * vec2(2048.0, 1024.0) - 0.5 + warp;
   vec2 ki = floor(kp); vec2 kt = kp - ki;
+  vec2 kt2 = kt * kt, kt3 = kt2 * kt;
+  vec2 kw0 = (1.0 - 3.0 * kt + 3.0 * kt2 - kt3) / 6.0;
+  vec2 kw1 = (4.0 - 6.0 * kt2 + 3.0 * kt3) / 6.0;
+  vec2 kw2 = (1.0 + 3.0 * kt + 3.0 * kt2 - 3.0 * kt3) / 6.0;
+  vec2 kw3 = kt3 / 6.0;
   float wRain = 0.0, wTaiga = 0.0, wTundra = 0.0, wMed = 0.0, wSav = 0.0, wDesert = 0.0, wIceK = 0.0;
-  for (int k = 0; k < 4; k++) {
-    ivec2 o = ivec2(k & 1, k >> 1);
-    ivec2 tc = ivec2(ki) + o;
+  for (int k = 0; k < 16; k++) {
+    ivec2 o = ivec2(k & 3, k >> 2);
+    ivec2 tc = ivec2(ki) + o - 1;
     tc.x = (tc.x % 2048 + 2048) % 2048; tc.y = clamp(tc.y, 0, 1023);
     int kc = int(texelFetch(tKoppen, tc, 0).r * 255.0 + 0.5);
-    float w = (o.x == 1 ? kt.x : 1.0 - kt.x) * (o.y == 1 ? kt.y : 1.0 - kt.y);
+    float wx = o.x == 0 ? kw0.x : o.x == 1 ? kw1.x : o.x == 2 ? kw2.x : kw3.x;
+    float wy = o.y == 0 ? kw0.y : o.y == 1 ? kw1.y : o.y == 2 ? kw2.y : kw3.y;
+    float w = wx * wy;
     wRain += (kc == 1 || kc == 2) ? w : 0.0;
     wSav += (kc == 3) ? w : 0.0;
     wDesert += (kc == 4 || kc == 5) ? w : 0.0;
@@ -178,33 +201,30 @@ void main() {
   // temperate patchwork: woods among meadows
   float patchN = adaptiveNoise(wp.xz, 22.0, vec2(1.0), 79);
   forestD *= mix(1.0, smoothstep(0.35, 0.6, patchN + lush * 0.3), (1.0 - wRain) * (1.0 - wTaiga * 0.6));
+  // Painted canopy: soft, domain-warped clumps (no stamped discs), lit from the studio key so the
+  // NW flank of each clump catches light and the SE hollow falls into a cool shade. Two scales
+  // crossfade with zoom so clumps stay ~14 CSS px without popping.
   float crownMask = 0.0;
   if (forestD > 0.01) {
-    float lvl = log2(22.0 / max(11.0 * kmpp, 1e-3));
+    float lvl = log2(22.0 / max(14.0 * kmpp, 1e-3));
     float l0 = floor(lvl);
     float tcf = smoothstep(0.0, 1.0, lvl - l0);
     vec2 key2 = normalize(uKeyLightDir.xz);
-    float crownA = 0.0, crownB = 0.0, hueA = 0.0, hueB = 0.0;
-    for (int c = 0; c < 2; c++) {
-      vec4 cell = worldCells(wp.xz, exp2(l0 + float(c)), 131 + c * 17);
-      float r = cell.z / (0.62 + 0.16 * cell.w);
-      float dome = sqrt(max(0.0, 1.0 - r * r));
-      // lit from the key light: the side of the crown facing the light is bright
-      float litSide = sat01(0.5 + 0.9 * dot(-cell.xy / max(cell.z, 1e-3), -key2) * (1.0 - dome) + 0.35 * dome);
-      float inside = smoothstep(1.02, 0.84, r);
-      float crown = mix(0.3, 0.62 + 0.6 * litSide, inside);
-      float hue = cell.w;
-      if (c == 0) { crownA = crown; hueA = hue; } else { crownB = crown; hueB = hue; }
-    }
-    float crown = mix(crownA, crownB, tcf);
-    float hue = mix(hueA, hueB, tcf);
-    crownMask = forestD * smoothstep(0.45, 0.8, crown);
-    crownMask *= mix(1.0, 0.4, smoothstep(2200.0, 500.0, uWidthKm));
-    vec3 canopyCol = col * mix(vec3(0.62, 0.84, 0.78), vec3(1.0, 1.08, 0.72), hue);
+    vec2 clA = canopyClump(wp.xz, exp2(l0), key2, 131);
+    vec2 clB = canopyClump(wp.xz, exp2(l0 + 1.0), key2, 151);
+    vec2 cl = mix(clA, clB, tcf);           // x = clump body 0..1, y = light −1..1
+    float body = cl.x;
+    float light = cl.y;
+    // slow hue drift between stands (yellow-green ↔ blue-green), fixed to the ground
+    float hue = smoothstep(0.25, 0.75, worldNoise(wp.xz, exp2(l0 - 2.0), 171));
+    crownMask = forestD * smoothstep(0.25, 0.75, body);
+    vec3 canopyCol = col * mix(vec3(0.7, 0.88, 0.8), vec3(1.0, 1.06, 0.76), hue);
     canopyCol = mix(canopyCol, canopyCol * vec3(0.7, 0.85, 0.75), ermo * 0.6);
-    // strong painted crowns far away; up close they relax into a soft canopy wash (no scale pattern)
-    float crownAmp = mix(1.0, 0.3, smoothstep(2200.0, 500.0, uWidthKm));
-    col = mix(col, canopyCol * mix(0.92, 0.55 + 0.75 * crown, crownAmp), forestD * 0.9);
+    // shade: hollows between clumps deep and cool, lit flanks warm; up close relax to a soft wash
+    float crownAmp = mix(1.0, 0.35, smoothstep(2200.0, 500.0, uWidthKm));
+    float shade = mix(0.58, 1.04, smoothstep(0.1, 0.75, body)) * (1.0 + 0.4 * light);
+    vec3 painted = canopyCol * mix(vec3(0.86, 0.94, 1.02), vec3(1.05, 1.03, 0.92), sat01(0.5 + light)) * shade;
+    col = mix(col, mix(canopyCol * 0.92, painted, crownAmp), forestD * 0.9);
   }
 
   // ---- rock with strata on steep slopes ----
@@ -218,21 +238,34 @@ void main() {
   col = mix(col, rockCol, rock * 0.85);
 
   // ---- snow by month (continuous temperature model + detail lapse) and ice sheets ----
+  // Painted snow: a crisp edge (narrow ramp, anti-aliased) that follows the detail relief — the
+  // lapse rate on the procedural ridges pulls the snow line up the spurs and down the gullies — with
+  // steep faces shedding to rock and cool blue shade on the side away from the key light.
   float detailLapse = (vWorld.y / max(uExaggeration, 1e-3) - max(hKm, 0.0)) * 6.5;
   float snowN = (worldNoise(wp.xz, 8.0, 107) - 0.5) * 1.6 + (adaptiveNoise(wp.xz, 4.0, vec2(1.0), 109) - 0.5) * 0.8;
   float aspect = -N.z * 1.5 + clamp(curv * 6.0, -0.8, 0.8);   // north-facing slopes and hollows keep snow longer
-  float snow = smoothstep(1.5, -3.5, T + aridity * 3.0 - 0.3 * detailLapse + snowN - aspect) * landNow;
-  snow *= 1.0 - smoothstep(0.45, 0.75, realSlope) * 0.75;
+  float snowArg = -(T + aridity * 3.0 - mix(0.3, 0.9, closeK) * detailLapse + snowN - aspect) - 1.0;   // °C below the line
+  float snowW = mix(2.5, 0.7, closeK);
+  float snowAA = fwidth(snowArg) * 0.75;
+  float snow = smoothstep(-snowW - snowAA, snowW + snowAA, snowArg) * landNow;
+  vec3 nSnow = normalize(mix(N, normalize(nGeo + N), 0.35 * closeK));
+  float snowSteep = mix(realSlope, max(realSlope, 1.0 - nSnow.y), 0.6 * closeK);
+  float shed = smoothstep(0.42, 0.62, snowSteep + (worldNoise(wp.xz, 8.0, 115) - 0.5) * 0.18);
+  snow *= 1.0 - shed * 0.8;
   snow *= mix(1.0, smoothstep(0.35, 0.75, adaptiveNoise(wp.xz, 14.0, vec2(1.0), 151) + smoothstep(-1.0, -9.0, T) * 0.6), aridity * 0.8);
-  snow *= 1.0 - crownMask * 0.55 * (1.0 - wTundra);
+  // winter forest: dark trees stand out of the snow as a soft continuous wash (no bubble pattern)
+  snow *= 1.0 - forestD * mix(0.3, 0.55, crownMask / max(forestD, 1e-3)) * (1.0 - wTundra);
   snow = max(snow, smoothstep(0.35, 0.65, ice + (snowN * 0.06)) * landNow);
-  vec3 snowCol = C(246., 250., 255.);
+  float kSnow = dot(nSnow, uKeyLightDir) / max(uKeyLightDir.y, 0.1);
+  float snowLit = smoothstep(0.42, 0.7, kSnow + (worldNoise(wp.xz, 16.0, 119) - 0.5) * 0.08);
+  vec3 snowCol = mix(C(168., 188., 236.), C(252., 252., 250.), snowLit);
+  snowCol = mix(snowCol, C(255., 246., 232.), smoothstep(0.95, 1.2, kSnow) * 0.6);   // warm sunlit crest
   vec3 iceCol = mix(C(226., 240., 252.), C(176., 214., 240.), smoothstep(0.2, -0.2, curv * 40.0));
   col = mix(col, mix(snowCol, iceCol, ice), snow);
 
   // ---- beaches / wet line ----
   float aaKm = max(kmpp * 1.2, 0.2);
-  float beachW = clamp(kmpp * 2.5, 1.2, 7.0);
+  float beachW = clamp(kmpp * 2.5, 3.0, 8.0);
   float beach = smoothstep(beachW, beachW * 0.3, shoreKm) * smoothstep(1.0, 0.0, kmpp / 9.0) * smoothstep(-aaKm, aaKm, shoreKm) * (1.0 - snow) * (1.0 - rock);
   col = mix(col, mix(C(232., 210., 150.), C(244., 222., 162.), warm), beach * 0.75);
 
@@ -313,6 +346,19 @@ void main() {
     vec3 deep = C(54., 74., 96.);
     seaCol = mix(sand, deep, smoothstep(-0.02, -1.2, hSea));
     seaCol *= lightC;
+    // Coarse coastal triangles (lower-resolution LOD on phones / dynamic resolution) can rise above the
+    // sea plane (y = 0) where the SDF already says sea: the sea layer cannot cover them and the seabed
+    // sand would show as stair-stepped blocks. Paint them as the sea layer's turquoise shallows + foam.
+    float raised = smoothstep(0.0, 0.004 * uExaggeration + 1e-4, wp.y);
+    if (raised > 0.0) {
+      vec3 oc = oceanAt(ll);
+      vec3 turq = mix(C(64., 156., 178.), C(38., 212., 204.), smoothstep(2.0, 16.0, oc.x));
+      vec3 seaL = mix(C(78., 92., 168.) * 0.5, mix(sunTint, vec3(1.0), 0.5), day);
+      vec3 shallow = mix(seaCol, turq * seaL * 0.86, 0.88);
+      float rwF = max(kmpp * 1.6, 1.0);
+      shallow = mix(shallow, C(246., 255., 252.) * seaL, smoothstep(-rwF, -rwF * 0.2, coastKm) * 0.35);
+      seaCol = mix(seaCol, shallow, raised);
+    }
   }
   // lakes
   float lake = smoothstep(aaKm, -aaKm, shoreKm) * landNow;

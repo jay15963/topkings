@@ -8,7 +8,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bus } from "@/game/core/bus";
 import { AudioEngine } from "@/game/audio/AudioEngine";
-import { TimeController } from "@/game/time/TimeController";
+import { startClockFromQuery, TimeController } from "@/game/time/TimeController";
+import type { Speed } from "@/game/core/types";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
 import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
@@ -31,22 +32,24 @@ interface Core {
 /**
  * Start-up URL params (harmless in production; used by screenshots and tests):
  * - `?skip=1` jumps straight into the map;
- * - `?run=1` starts the clock running (the game otherwise opens paused);
+ * - `?run=1` starts the clock running at speed 1 (the game otherwise opens paused);
+ * - `?speed=N` (1..5) sets the starting speed (with or without run);
  * - `?day=N` starts the calendar on game day N (the HUD date and the renderer's sun/seasons follow).
  */
 interface StartParams {
   skip: boolean;
   run: boolean;
+  speed: Speed | null;
   day: number | null;
 }
 
 function readStartParams(): StartParams {
-  if (typeof window === "undefined") return { skip: false, run: false, day: null };
+  if (typeof window === "undefined") return { skip: false, run: false, speed: null, day: null };
   const q = new URLSearchParams(window.location.search);
   const dayRaw = q.get("day");
   const day = dayRaw !== null && dayRaw !== "" && Number.isFinite(Number(dayRaw)) ? Math.max(0, Number(dayRaw)) : null;
-  const run = q.get("run");
-  return { skip: q.has("skip"), run: run !== null && run !== "0" && run !== "false", day };
+  const { run, speed } = startClockFromQuery(q);
+  return { skip: q.has("skip"), run, speed, day };
 }
 
 function useCore(): Core {
@@ -54,8 +57,9 @@ function useCore(): Core {
   const [core] = useState<Core>(() => {
     const bus = new Bus();
     const time = new TimeController(bus);
-    const { day } = readStartParams();
+    const { day, speed } = readStartParams();
     if (day !== null) time.setDay(day);
+    if (speed !== null) time.setSpeed(speed, false);
     return { bus, time, audio: new AudioEngine() };
   });
   return core;

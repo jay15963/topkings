@@ -1,6 +1,6 @@
 /**
  * Lume particles and sprites, fully stateless (position = f(uAnimTime, seed)), so they freeze on pause:
- * embers + smoke (Fornalha), rising motes (Encontro, Agulha, Véu, Cicatriz), the Agulha sky beam,
+ * embers + smoke (Fornalha), rising motes (Encontro, Agulha, Véu, Cicatriz), the Agulha sky beam, halo and glints,
  * Fenda runes, Cicatriz shards and rift sparks. One instanced quad draw call (premultiplied blending:
  * additive light with alpha 0, smoke with real alpha).
  * Everything is in FIXED km around the monument (lumeTypeKm), never zoom-scaled; sub-pixel sprites keep a
@@ -14,11 +14,7 @@ import { RENDER_ORDER, project } from "../core/contract";
 import { LUME_GLSL, LUME_TAIL } from "./glsl";
 import { TYPE_INDEX, siteSeed } from "./monuments";
 
-const K = { ember: 0, smoke: 1, mote: 2, beam: 3, rune: 4, shard: 5, aurora: 6 } as const;
-
-/** Véu aurora: curtains per site × segments per curtain (each instance is one vertical sheet segment). */
-const AURORA_CURTAINS = 3;
-const AURORA_SEGS = 12;
+const K = { ember: 0, smoke: 1, mote: 2, beam: 3, rune: 4, shard: 5, halo: 7, glint: 8 } as const;
 
 /** Particles per site per type: [kind, count]. */
 const RECIPE: Record<number, [number, number][]> = {
@@ -28,17 +24,16 @@ const RECIPE: Record<number, [number, number][]> = {
   ],
   1: [[K.mote, 16]],
   2: [
+    [K.halo, 1],
     [K.beam, 1],
     [K.mote, 14],
+    [K.glint, 9],
   ],
   3: [
     [K.rune, 6],
     [K.ember, 10],
   ],
-  4: [
-    [K.mote, 14],
-    [K.aurora, AURORA_CURTAINS * AURORA_SEGS],
-  ],
+  4: [[K.mote, 14]],
   5: [
     [K.shard, 6],
     [K.mote, 10],
@@ -46,8 +41,6 @@ const RECIPE: Record<number, [number, number][]> = {
 };
 
 const FX_VERT = LUME_GLSL + /* glsl */ `
-const float AURORA_SEGS = ${AURORA_SEGS.toFixed(1)};
-const float AURORA_CURTAINS = ${AURORA_CURTAINS.toFixed(1)};
 attribute vec4 iSite;   // x, z, power, siteSeed
 attribute vec4 iFx;     // kind, seed, type, index
 varying vec2 vQ;
@@ -55,7 +48,7 @@ varying vec4 vCol;      // premultiplied: rgb light, a coverage
 flat varying float vKind;
 flat varying float vSeed;
 varying float vPh;
-varying vec3 vAux;      // smoke: screen-space light dir (x, y), daylight; aurora: winter
+varying vec3 vAux;      // smoke: screen-space light dir (x, y), daylight
 
 void main() {
   vec3 base = lumeBase(iSite.xy);
@@ -66,6 +59,9 @@ void main() {
   vec2 K = lumeTypeKm(type);
   float S = K.x;
   float fxFade = lumeFxFadePx(lumeMonScreenPx(base, type));
+  // the Agulha is a slim spire: its light (halo, beam, glints, sparks) reads by a fixed ~48 km aura,
+  // so the landmark is present from regional zoom on without the spire itself ever growing
+  if (type == 2) fxFade = max(fxFade, smoothstep(14.0, 50.0, fixedSizeScreenPx(48.0, base)));
   if (fxFade <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float t = uAnimTime;
   float sd = iFx.y;
@@ -155,7 +151,7 @@ void main() {
   } else if (kind == 3) {
     // Agulha beam to the sky: a camera-facing column (handled below)
     lp = vec3(0.0, 2.1, 0.0);
-    sizeKm = 0.12 * S;
+    sizeKm = 2.2;   // fixed km half-width of the glow around a hair-thin core
     float flick = 0.85 + 0.15 * sin(t * 7.0 + sd * 30.0);
     col = vec4(LUME_GOLD_HOT * (0.9 + 0.6 * pulse) * flick * night, 0.0);
   } else if (kind == 4) {
@@ -167,34 +163,25 @@ void main() {
     sizeKm = 0.11 * S;
     float fade = smoothstep(0.0, 0.18, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
     col = vec4((LUME_GOLD * 1.5 + LUME_GOLD_HOT * 0.7) * fade * (0.7 + 0.5 * pulse) * night * dayDim, 0.0);
-  } else if (kind == 6) {
-    // Véu aurora: curtains of green-violet light hanging over the stone ring, rippling slowly.
-    // Night only (daylightAt honours uDayLock), strongest in the local winter; fixed km like the monument.
-    float winter = lumeWinter(ll.y);
+  } else if (kind == 7) {
+    // Agulha halo: a soft fixed-size (≈ 26 km) aura of gold-cyan light around the upper spire
+    lp = vec3(0.0, 1.55, 0.0);
+    sizeKm = 13.0;
+    // by day mostly a warm gold veil (alpha) so it reads over sunlit snow; by night mostly light
+    col = vec4((LUME_GOLD * 1.1 + LUME_GOLD_HOT * 0.25 + vec3(0.05, 0.12, 0.25) * (1.0 - day)) * (0.75 + 0.35 * pulse) * mix(1.0, 0.4, day) * night, 0.0);
+  } else if (kind == 8) {
+    // Agulha glints: gold star twinkles catching the light on the spire and its satellite crystals
     float k = iFx.w;
-    float cIdx = floor(k / AURORA_SEGS);
-    float sIdx = k - cIdx * AURORA_SEGS;
-    float cs = fract(iSite.w * 7.31 + cIdx * 0.377);
-    float u = (sIdx + (position.x * 0.5 + 0.5)) / AURORA_SEGS;       // 0..1 along the curtain
-    float th = rot + cIdx * 2.1 + cs * 1.2 + (u - 0.5) * (2.0 + 0.6 * cs);
-    float R = 1.05 + 0.35 * cIdx / AURORA_CURTAINS + 0.16 * sin(u * 9.0 + t * 0.22 + cs * 6.0) + 0.06 * sin(u * 23.0 - t * 0.41);
-    vec2 cxz = vec2(cos(th), sin(th)) * R;
-    float hgt = (0.95 + 0.4 * cs) * (0.85 + 0.15 * sin(u * 7.0 + t * 0.3 + cs * 4.0));
-    float y0 = 0.5 + 0.2 * cs + 0.08 * sin(u * 5.0 + t * 0.18);
-    float v = position.y * 0.5 + 0.5;
-    vec3 lp6 = vec3(cxz.x, y0 + v * hgt, cxz.y);
-    float edge = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.88, 1.0, u));
-    float I = (1.0 - day) * mix(0.25, 1.0, winter) * edge * (0.75 + 0.35 * pulse) * fxFade;
-    if (I <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-    vec3 w6 = base + vec3(lp6.x * K.x, lp6.y * K.y * uExaggeration, lp6.z * K.x);
-    vQ = vec2(u, v);
-    vCol = vec4(vec3(I), 0.0);
-    vKind = 6.0;
-    vSeed = cs;
-    vPh = cIdx;
-    vAux = vec3(winter, 0.0, 0.0);
-    gl_Position = projectionMatrix * viewMatrix * vec4(w6, 1.0);
-    return;
+    float ang = sd * 6.2831853;
+    float r = k < 3.0 ? 0.04 : 0.12 + 0.32 * fract(sd * 5.3);
+    float y = k < 3.0 ? 1.1 + 0.4 * k : 0.25 + 0.7 * fract(sd * 3.9);
+    lp = vec3(cos(ang) * r, y, sin(ang) * r);
+    lp.xz = lumeRot(rot) * lp.xz;
+    float rate = 0.6 + 0.9 * fract(sd * 7.1);
+    float tw = pow(max(sin(t * rate + sd * 40.0), 0.0), 5.0);
+    ph = tw;
+    sizeKm = 2.4 + 1.6 * fract(sd * 2.3);
+    col = vec4(mix(LUME_GOLD_HOT, LUME_GOLD, 0.45) * (0.1 + 1.5 * tw) * mix(1.6, 0.9, day), 0.0);
   } else {
     // Cicatriz shards orbiting
     float ang = sd * 6.2831853 + t * 0.4;
@@ -208,7 +195,7 @@ void main() {
   float drawKm = max(sizeKm, minKm);
   float spread = sizeKm / drawKm;
   if (kind == 1) col.a *= spread * spread;
-  else if (kind != 3) col *= spread * spread;
+  else if (kind != 3 && kind != 7) col *= spread * spread;
   if (kind == 1) col.a *= fxFade; else col *= fxFade;
   sizeKm = drawKm;
 
@@ -299,10 +286,17 @@ void main() {
   } else if (kind == 3) {
     float x = vQ.x;
     float y = vQ.y;
-    float core = exp(-x * x * 14.0) + 0.4 * exp(-x * x * 3.0);
+    // hair-thin hot core inside a saturated gold glow (reads as gold even over bright snow)
+    float core = exp(-x * x * 90.0) * 1.4;
+    float glow = 0.4 * exp(-x * x * 9.0) + 0.14 * exp(-x * x * 2.5);
     float along = smoothstep(0.0, 0.04, y) * pow(1.0 - y, 1.6);
     float waves = 0.75 + 0.25 * sin(y * 26.0 - uAnimTime * 4.0 + vSeed * 9.0);
-    c.rgb *= core * along * waves * 1.6;
+    float bI = c.g / 0.82;
+    float dayB = vAux.z;
+    c.rgb = (LUME_GOLD_HOT * core + LUME_GOLD * glow * mix(1.1, 0.3, dayB)) * bI * along * waves * 1.6;
+    float a = clamp(glow * along * mix(0.2, 0.9, dayB), 0.0, 0.45);
+    c.rgb += vec3(0.62, 0.3, 0.04) * a;
+    c.a = a;
     c.rgb += vec3(0.8, 0.9, 1.0) * exp(-x * x * 60.0) * along * 0.8 * c.rgb.r;
   } else if (kind == 4) {
     float d = rune(vQ * 1.15, vSeed);
@@ -311,21 +305,29 @@ void main() {
     float glow = exp(-d * d * 30.0) * 0.4 + exp(-r2 * 1.5) * 0.15;
     c.rgb *= m + glow;
     if (r2 > 1.0) discard;
-  } else if (kind == 6) {
-    // aurora curtain: bright green hem, rays climbing, violet crown
-    float u = vQ.x;
-    float v = vQ.y;
-    float r1 = 0.5 + 0.5 * sin(u * 95.0 + uAnimTime * 1.3 + vSeed * 20.0);
-    float r2 = 0.5 + 0.5 * sin(u * 230.0 - uAnimTime * 2.1);
-    float rays = 0.2 + 0.8 * r1 * r1 * (0.55 + 0.45 * r2);
-    float hem = exp(-v * 10.0) * 0.8;
-    float body = smoothstep(0.0, 0.05, v) * pow(1.0 - v, 2.2);
-    body *= 1.0 - smoothstep(0.25 + 0.6 * r1 * r2, 0.95, v);        // ragged, ray-tipped top edge
-    vec3 crown = mix(LUME_VIOLET, vec3(0.9, 0.25, 0.7), 0.35);
-    vec3 hue = mix(LUME_AURORA * vec3(0.7, 1.0, 0.6), crown, smoothstep(0.5, 1.0, v));
-    float shimmer = 0.8 + 0.2 * sin(uAnimTime * 0.9 + u * 14.0 + vPh * 2.0);
-    c.rgb = hue * (body * rays + hem * smoothstep(0.0, 0.03, v)) * vCol.r * shimmer * 0.13;
-    c.a = 0.0;
+  } else if (kind == 7) {
+    // halo: wide soft glow + brighter core + a faint four-point star (light, not a disc)
+    float r = sqrt(r2);
+    if (r > 1.0) discard;
+    float glow = exp(-r2 * 5.0) * 0.55 + exp(-r2 * 30.0) * 0.35;
+    vec2 q = abs(vQ);
+    float star = exp(-q.x * 45.0) * exp(-q.y * 3.6) + exp(-q.y * 45.0) * exp(-q.x * 3.6);
+    float m = (glow + star * 0.5) * (1.0 - smoothstep(0.7, 1.0, r));
+    // part light, part gold veil (premultiplied alpha): reads as warm gold even over sunlit snow
+    float dayV = vAux.z;
+    c.rgb *= m * mix(0.45, 0.12, dayV);
+    // gold veil (premultiplied alpha): warm amber over sunlit snow instead of a blown-out white bloom
+    float a = clamp(m * mix(0.12, 0.62, dayV), 0.0, 0.5);
+    c.rgb += vec3(0.78, 0.36, 0.03) * a;
+    c.a = a;
+  } else if (kind == 8) {
+    // glint: sharp four-point twinkle
+    vec2 q = abs(vQ);
+    float tw = vPh;
+    float arm = exp(-q.x * 26.0) * exp(-q.y * mix(7.0, 2.4, tw)) + exp(-q.y * 26.0) * exp(-q.x * mix(7.0, 2.4, tw));
+    float core = exp(-r2 * 40.0);
+    if (r2 > 1.0) discard;
+    c.rgb *= arm * 0.9 + core * 0.8;
   } else {
     // shard: faceted diamond
     vec2 q = vQ;

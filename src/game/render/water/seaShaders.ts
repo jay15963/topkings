@@ -74,7 +74,8 @@ void main() {
   col = mix(col, cTurq * 1.05, halo * 0.22 * (1.0 - smoothstep(0.1, 0.8, depth)));
 
   // opacity: the sandy seabed (terrain) shows through in the shallows
-  float alpha = mix(0.7, 0.97, smoothstep(0.0, 0.3, depth));
+  // (fully opaque over the deep basins: even 3% of the painted seabed greys the dark abyssal blue)
+  float alpha = mix(mix(0.7, 0.97, smoothstep(0.0, 0.3, depth)), 1.0, smoothstep(0.6, 2.0, depth));
 
   // ---- light ----
   float day, term; vec3 sunD;
@@ -156,8 +157,14 @@ void main() {
       iceC = mix(WC(238., 247., 252.), WC(192., 220., 242.), 0.4 * c.w + 0.25 * edgeK);
       iceC = mix(iceC, WC(170., 202., 234.), ridge * 0.22);
       iceC = mix(iceC, WC(250., 253., 255.), rimLit * 0.45);
-      iceC *= mix(WC(84., 100., 176.) * 0.55, vec3(1.06), day);
+      // moonlit at night: ice stays a pale silver-blue sheet, well above the dark open water
+      iceC *= mix(WC(124., 140., 210.) * 0.78, vec3(1.06), day);
       iceA = floe * mix(0.88, 1.0, pack) * smoothstep(0.02, 0.25, ice);
+      // leads inside the pack skin over with young grey ice (nilas): darker than the plates but no longer
+      // black water, so the pack reads as one sheet instead of a web of dark river-like lines
+      float nilas = smoothstep(0.22, 0.6, fld) * (1.0 - floe) * 0.6;
+      iceC = mix(iceC, iceC * vec3(0.62, 0.68, 0.8), nilas / max(iceA + nilas, 1e-3));
+      iceA = max(iceA, nilas * smoothstep(0.02, 0.25, ice));
     }
   }
 

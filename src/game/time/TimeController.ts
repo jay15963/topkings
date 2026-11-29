@@ -97,6 +97,20 @@ function storeLaws(laws: TimeLaws): void {
   }
 }
 
+/**
+ * Debug start-up clock from URL params (screenshots/tests): `speed=N` (1..5) picks the speed,
+ * `run=1` starts running — at speed 1 unless `speed` says otherwise (the day clock then matches
+ * real play at 1x). Returns null when neither param is present (keep the default speed).
+ */
+export function startClockFromQuery(q: URLSearchParams): { speed: Speed | null; run: boolean } {
+  const raw = q.get("speed");
+  const n = raw !== null && raw !== "" ? Math.round(Number(raw)) : NaN;
+  const runRaw = q.get("run");
+  const run = runRaw !== null && runRaw !== "0" && runRaw !== "false";
+  const speed = Number.isFinite(n) ? (Math.max(1, Math.min(5, n)) as Speed) : run ? 1 : null;
+  return { speed, run };
+}
+
 export class TimeController {
   private day = 0;
   private speed: Speed = 3;
