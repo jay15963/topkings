@@ -122,7 +122,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
         </span>
         <h2 className={styles.title}>Escolha um bando para acompanhar</h2>
         <p className={styles.hint}>
-          Toque num acampamento no mapa. A névoa de gesso se abre por onde a linhagem dele passar.
+          Toque num acampamento no mapa. O mar de nuvens se abre por onde a linhagem dele passar.
         </p>
 
         {pick ? (

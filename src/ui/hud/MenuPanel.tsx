@@ -348,7 +348,7 @@ function GameTab({ bus }: { bus: Bus }) {
       <Heading>Mundo</Heading>
       <Toggle
         label="Revelar o mundo"
-        hint={simHud.reveal ? "Modo espectador: a névoa de gesso foi levantada" : "Tira a névoa de gesso e mostra todos os povos"}
+        hint={simHud.reveal ? "Modo espectador: o mar de nuvens foi dissipado" : "Dissipa o mar de nuvens e mostra todos os povos"}
         checked={simHud.reveal}
         onChange={(v) => {
           bus.emit("sfx", { name: v ? "reveal" : "tick" });
