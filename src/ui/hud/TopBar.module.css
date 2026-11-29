@@ -363,3 +363,90 @@
     transform-origin: 50% 0;
   }
 }
+
+/* Crônica button (left of the menu button; mirrored with it). */
+.chronicleButton {
+  position: absolute;
+  top: calc(var(--safe-top) + 12px);
+  right: calc(var(--safe-right) + 72px);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  pointer-events: auto;
+  background: radial-gradient(circle at 38% 30%, #3f8f69 0%, #226448 52%, #0f3424 100%);
+  box-shadow:
+    0 0 0 2px #d4a94a,
+    0 0 0 3.5px #4d360f,
+    inset 0 2px 4px rgba(255, 255, 255, 0.2),
+    inset 0 -4px 7px rgba(0, 0, 0, 0.45),
+    0 6px 14px rgba(10, 6, 2, 0.55);
+  transition: transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1);
+  animation: dropIn 1.1s cubic-bezier(0.2, 0.85, 0.2, 1) 0.42s both;
+}
+
+.root[data-left] .chronicleButton {
+  right: auto;
+  left: calc(var(--safe-left) + 72px);
+}
+
+.chronicleButton:hover {
+  transform: scale(1.07);
+}
+
+.chronicleButton:active {
+  transform: scale(0.94);
+}
+
+.chronicleButton[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px #f6d98a,
+    0 0 0 3.5px #4d360f,
+    inset 0 2px 4px rgba(255, 255, 255, 0.25),
+    inset 0 -4px 7px rgba(0, 0, 0, 0.45),
+    0 0 20px rgba(246, 217, 138, 0.55);
+}
+
+.chronicleButton:focus-visible {
+  outline: 2px solid #fff1c0;
+  outline-offset: 4px;
+}
+
+.chronicleButton:hover .chronicleLines {
+  animation: shimmer 0.9s ease;
+}
+
+/* a drop of fresh gold ink when a new entry is written */
+.chronicleDot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff3c4, #e2b240 60%, #8a6421);
+  box-shadow: 0 0 0 1.5px #4d360f;
+  animation: inkDrop 1.6s ease-out both;
+}
+
+@keyframes inkDrop {
+  0% {
+    transform: scale(0);
+    box-shadow: 0 0 0 1.5px #4d360f, 0 0 0 0 rgba(246, 217, 138, 0.9);
+  }
+  30% {
+    transform: scale(1.4);
+  }
+  60% {
+    transform: scale(1);
+    box-shadow: 0 0 0 1.5px #4d360f, 0 0 0 10px rgba(246, 217, 138, 0);
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+}

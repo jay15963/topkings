@@ -11,6 +11,7 @@ import { degreeAtOrAbove, degreeToMidi, type Key } from "./theory";
 import { clamp } from "./types";
 import { ChoirSection, hornSwell, playBuffer } from "./voices";
 import { kBiquad } from "./nodes";
+import { Moments } from "./moments";
 
 /** Minimum seconds between two plays of the same sound (anti-spam, protects the mix). */
 const MIN_GAP: Record<SfxName, number> = {
@@ -25,6 +26,18 @@ const MIN_GAP: Record<SfxName, number> = {
   open: 0.08,
   close: 0.08,
   flyTo: 0.25,
+  // M1 Momentos (moments.ts).
+  stamp: 0.6,
+  crack: 0.6,
+  colony: 0.8,
+  cityGrow: 0.3,
+  reveal: 0.4,
+  lumeGain: 0.5,
+  lumeFade: 0.5,
+  numeBorn: 1.2,
+  follow: 1,
+  lacuna: 3,
+  silence: 5,
 };
 
 /** Per-sound loudness trims (tuned by measurement in /lab/audio). */
@@ -40,16 +53,28 @@ const LEVEL: Record<SfxName, number> = {
   open: 0.85,
   close: 0.6,
   flyTo: 0.85,
+  stamp: 0.85,
+  crack: 1.1,
+  colony: 1.3,
+  cityGrow: 1,
+  reveal: 1.2,
+  lumeGain: 0.6,
+  lumeFade: 1,
+  numeBorn: 1.1,
+  follow: 0.9,
+  lacuna: 0.9,
+  silence: 1,
 };
 
 export class Sfx {
   /** Close, slightly roomy, and cathedral-wet sub-mixes on the SFX bus. */
-  private readonly dry: GainNode;
-  private readonly room: GainNode;
-  private readonly hall: GainNode;
+  readonly dry: GainNode;
+  readonly room: GainNode;
+  readonly hall: GainNode;
   private readonly last = new Map<SfxName, number>();
   private lastSpeed = 0;
   private awakenAt = -Infinity;
+  private readonly moments: Moments;
 
   constructor(
     private readonly ctx: BaseAudioContext,
@@ -61,6 +86,7 @@ export class Sfx {
     this.dry = mixer.layer("sfx", 0.08, 1);
     this.room = mixer.layer("sfx", 0.3, 1);
     this.hall = mixer.layer("sfx", 0.75, 1);
+    this.moments = new Moments(ctx, this, bank, rng.fork());
   }
 
   /** Returns false when rate-limited or not ready. */
@@ -107,22 +133,56 @@ export class Sfx {
         this.awakenAt = t;
         this.awaken(t, key, g);
         break;
+      // ---- M1 Momentos (GDD §10) ----
+      case "stamp":
+        this.moments.stamp(t, key, g);
+        break;
+      case "follow":
+        this.moments.follow(t, key, g);
+        break;
+      case "crack":
+        this.moments.crack(t, key, g);
+        break;
+      case "colony":
+        this.moments.colony(t, key, g);
+        break;
+      case "cityGrow":
+        this.moments.cityGrow(t, key, g);
+        break;
+      case "reveal":
+        this.moments.reveal(t, key, g);
+        break;
+      case "lumeGain":
+        this.moments.lumeGain(t, key, g);
+        break;
+      case "lumeFade":
+        this.moments.lumeFade(t, key, g);
+        break;
+      case "numeBorn":
+        this.moments.numeBorn(t, key, g);
+        break;
+      case "lacuna":
+        this.moments.lacuna(t, key, g);
+        break;
+      case "silence":
+        this.moments.silence(t, key, g);
+        break;
     }
     return true;
   }
 
   // ------------------------------------------------------------ helpers
 
-  private rateFor(sampleMidi: number, midi: number): number {
+  rateFor(sampleMidi: number, midi: number): number {
     return Math.pow(2, (midi - sampleMidi) / 12);
   }
 
-  private paper(list: AudioBuffer[], t: number, gain: number, pan: number, rate: number, dest: AudioNode): void {
+  paper(list: AudioBuffer[], t: number, gain: number, pan: number, rate: number, dest: AudioNode): void {
     if (!list.length) return;
     playBuffer(this.ctx, this.rng.pick(list), dest, t, { gain, pan, rate });
   }
 
-  private harp(midi: number, t: number, gain: number, pan: number, dest: AudioNode): void {
+  harp(midi: number, t: number, gain: number, pan: number, dest: AudioNode): void {
     const h = this.bank.harpFor(midi);
     if (h) {
       playBuffer(this.ctx, h.buffer, dest, t, { rate: h.rate, gain, pan });
@@ -133,19 +193,19 @@ export class Sfx {
     if (c) playBuffer(this.ctx, c.buffer, dest, t, { rate: this.rateFor(c.midi, midi + 12), gain: gain * 0.5, pan });
   }
 
-  private chime(midi: number, t: number, gain: number, pan: number, dest: AudioNode): void {
+  chime(midi: number, t: number, gain: number, pan: number, dest: AudioNode): void {
     const c = this.bank.chime;
     if (c) playBuffer(this.ctx, c.buffer, dest, t, { rate: this.rateFor(c.midi, midi), gain, pan });
   }
 
-  private bell(midi: number, t: number, gain: number, pan: number, dest: AudioNode): AudioBufferSourceNode | null {
+  bell(midi: number, t: number, gain: number, pan: number, dest: AudioNode): AudioBufferSourceNode | null {
     const c = this.bank.carillon;
     if (!c) return null;
     return playBuffer(this.ctx, c.buffer, dest, t, { rate: this.rateFor(c.midi, midi), gain, pan }).src;
   }
 
   /** Gong tuned to the nearest tonic around its natural pitch. */
-  private gong(key: Key, t: number, gain: number, dest: AudioNode, octave = 0): void {
+  gong(key: Key, t: number, gain: number, dest: AudioNode, octave = 0): void {
     const g = this.bank.gong;
     if (!g) return;
     let target = key.root;
@@ -295,7 +355,7 @@ export class Sfx {
   }
 
   /** Rising band-passed air (riser) peaking at t + dur. */
-  private airSwell(t: number, dur: number, f0: number, f1: number, level: number, dest: AudioNode): void {
+  airSwell(t: number, dur: number, f0: number, f1: number, level: number, dest: AudioNode): void {
     const noise = this.bank.noise;
     if (!noise) return;
     const ctx = this.ctx;

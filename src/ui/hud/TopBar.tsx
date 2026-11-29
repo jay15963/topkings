@@ -6,7 +6,7 @@
  * opens the parchment panel (sound, Leis do Tempo, game options, credits).
  * The plate is written through refs on the bus 'time' event: no React state per tick.
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { AudioEngine } from "@/game/audio/AudioEngine";
 import type { PauseReason, TimeState } from "@/game/core/types";
@@ -15,6 +15,7 @@ import { datePlate, SEASONS, type Season } from "@/game/time/calendar";
 import { SeasonGlyph, svgId } from "./glyphs";
 import { hud, prefersReducedMotion, useLeftHanded, type MenuTab } from "./hudStore";
 import MenuPanel from "./MenuPanel";
+import { attachSimHud, useSimEvents, useSimState } from "./simHud";
 import styles from "./TopBar.module.css";
 
 export interface TopBarProps {
@@ -53,6 +54,10 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
   const capitalRef = useRef<HTMLSpanElement>(null);
   const plateRef = useRef<HTMLDivElement>(null);
 
+  const simHud = useMemo(() => attachSimHud(bus), [bus]);
+  const eventsVersion = useSimEvents(simHud);
+  useSimState(simHud);
+  const chronicleOpen = simHud.chronicleOpen;
   const [paused, setPaused] = useState(() => time.state.paused);
   const [reason, setReason] = useState<PauseReason | null>(() => time.pauseReason);
   const [menu, setMenuState] = useState<MenuState>({ open: false, closing: false, tab: "som" });
@@ -173,7 +178,8 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
   // Never leave the shared store thinking a menu is open after the HUD goes away.
   useEffect(() => () => hud.setMenuOpen(false), []);
 
-  const pauseText = paused && reason ? PAUSE_TEXT[reason] : undefined;
+  // After the Silêncio the world has ended, not paused: the ribbon rolls up for good.
+  const pauseText = paused && reason && !simHud.ended ? PAUSE_TEXT[reason] : undefined;
 
   return (
     <div className={styles.root} style={{ pointerEvents: "none" }} data-left={left || undefined}>
@@ -216,6 +222,22 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
           <span className={styles.ribbonText}>{pauseText ?? ""}</span>
         </div>
       </div>
+
+      <button
+        type="button"
+        className={styles.chronicleButton}
+        aria-label="Abrir a Crônica (C)"
+        aria-pressed={chronicleOpen}
+        onClick={() => bus.emit("chronicleToggle", {})}
+        onPointerEnter={(e) => e.pointerType === "mouse" && bus.emit("sfx", { name: "tick" })}
+      >
+        <svg viewBox="-12 -12 24 24" width="24" height="24" aria-hidden>
+          <path d="M0 -6.6 C-3 -8.6 -6.6 -8.8 -9.6 -7.6 L-9.6 7.4 C-6.6 6.2 -3 6.4 0 8.4 C3 6.4 6.6 6.2 9.6 7.4 L9.6 -7.6 C6.6 -8.8 3 -8.6 0 -6.6 Z" fill="#f6d98a" opacity={0.18} />
+          <path d="M0 -6.6 C-3 -8.6 -6.6 -8.8 -9.6 -7.6 L-9.6 7.4 C-6.6 6.2 -3 6.4 0 8.4 C3 6.4 6.6 6.2 9.6 7.4 L9.6 -7.6 C6.6 -8.8 3 -8.6 0 -6.6 Z M0 -6.6 L0 8.4" fill="none" stroke="#f6d98a" strokeWidth={1.5} strokeLinejoin="round" />
+          <path className={styles.chronicleLines} d="M-7.4 -3.6 L-2.4 -2.8 M-7.4 -0.6 L-2.4 0.2 M-7.4 2.4 L-3.6 3 M2.4 -2.8 L7.4 -3.6 M2.4 0.2 L7.4 -0.6" stroke="#f6d98a" strokeWidth={1} strokeLinecap="round" />
+        </svg>
+        {eventsVersion > 0 && <span key={eventsVersion} className={styles.chronicleDot} aria-hidden />}
+      </button>
 
       <button
         type="button"

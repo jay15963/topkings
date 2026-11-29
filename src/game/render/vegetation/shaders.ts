@@ -1,5 +1,6 @@
 /** Vegetation shaders: zoom-scaled faceted miniatures with wind, seasons, snow and drop shadows. */
 import { WORLD_GLSL } from "../core/contract";
+import { GESSO_GLSL } from "../fog/glsl";
 
 /** Per-instance presence: level crossfade (sprouting), global Atlas fade and birth growth. */
 const VEG_COMMON = /* glsl */ `
@@ -35,11 +36,13 @@ float vegPresence(out float kmppApprox) {
   float fout = 1.0 - smoothstep(uLevelOut + 0.5 * h1, uLevelOut + 0.18 + 0.5 * h1, lv);
   float g = smoothstep(h2 * 0.8, h2 * 0.8 + 0.2, uZoomFade);
   float born = clamp((uRealTime - iA.w) / mix(0.7, 1.4, uReducedMotion) - h3 * 0.6, 0.0, 1.0);
-  return fin * fout * g * born;
+  // M1: towns and their fields are cleared (trees shrink away as a settlement grows)
+  float clear = settlementClearAt(vec2(degrees(iA.x / TK_R), iC.x));
+  return fin * fout * g * born * (1.0 - clear);
 }
 `;
 
-export const TREE_VERT = WORLD_GLSL + VEG_COMMON + /* glsl */ `
+export const TREE_VERT = WORLD_GLSL + VEG_COMMON + GESSO_GLSL + /* glsl */ `
 attribute vec3 aColor;
 attribute float aPart;
 uniform float uDecid;
@@ -157,7 +160,7 @@ void main() {
     vec3 fl = mix(C(206., 132., 150.), C(214., 184., 96.), step(0.982, h1));
     col = mix(col, fl, bloom * 0.8);
   }
-  vCol = col;
+  vCol = gessoAlbedo(col, ll, xz, 1.0);
 
   // snow: on everything when it freezes; conifers hold it longest
   float snowN = fract(rnd * 91.7) - 0.5;

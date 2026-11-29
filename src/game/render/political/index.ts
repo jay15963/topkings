@@ -1,0 +1,297 @@
+/**
+ * render-political (docs/M1-SPEC.md §6, GDD §3 "Fronteiras de tinta viva"): the living-ink political map.
+ *  - uploads the snapshot's owner/ctrl field into tSimField (double-buffered: the previous field is kept
+ *    for the transfer animations) and the eased polity palette into tSimPalette (./palette.ts);
+ *  - runs the GPU passes (./passes.ts): land fraction + transfer capture → tPoliticalB, jump flood
+ *    distance to the border + wet-edge glow + transfer progress → tPoliticalA;
+ *  - the terrain shader paints with them (./glsl.ts: watercolour wash, ink line, hatch, wet edge, crack);
+ *  - stamp / crack effects above the ground (./fx.ts) and curved civ labels (./labels.ts).
+ * Reads ctx.sim (SimFeed). Dev: `?polfake=1` drives everything from a fake world (./fake.ts) so the look
+ * can be built before the simulation exists; `window.__topkingsPolitical` exposes debug triggers.
+ * All motion runs on uAnimTime (freezes on pause); fades/eases of view state use real time.
+ */
+import * as THREE from "three";
+import type { FrameInfo, LayerContext, RenderLayer, SharedUniforms } from "../core/contract";
+import { FIELD_FLAG, SIM_H, SIM_W, simCellOf, type MapMode, type PolityId } from "../../sim/types";
+import { unproject } from "../core/projection";
+import { FakePolitics } from "./fake";
+import { TransferFxLayer } from "./fx";
+import { inputFromSnapshot, type PoliticalInput } from "./input";
+import { Labels } from "./labels";
+import { Palette } from "./palette";
+import { CRACK_SECONDS, PoliticalPasses, SLOTS, SLOT_TAIL, STAMP_SECONDS, WET_SECONDS, type SlotState } from "./passes";
+
+const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2 };
+/** Minimum real time between two jump-flood rebuilds when only frontier ownership drifts (s). */
+const JFA_MIN_INTERVAL = 0.25;
+type Rect = [number, number, number, number];
+const FULL: Rect = [0, 0, SIM_W - 1, SIM_H - 1];
+const LL = { lon: 0, lat: 0 };
+
+function unionRect(a: Rect | null, b: Rect): Rect {
+  return a ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : [b[0], b[1], b[2], b[3]];
+}
+
+/** Upload only the rows/columns of `r` (texSubImage per row), or the whole texture when that is cheaper. */
+function uploadRect(tex: THREE.DataTexture, r: Rect): void {
+  tex.clearUpdateRanges();
+  const w = r[2] - r[0] + 1;
+  const h = r[3] - r[1] + 1;
+  if (w * h < SIM_W * SIM_H * 0.35 && h < 160) {
+    for (let y = r[1]; y <= r[3]; y++) tex.addUpdateRange((y * SIM_W + r[0]) * 4, w * 4);
+  }
+  tex.needsUpdate = true;
+}
+
+function fieldTexture(): THREE.DataTexture {
+  const t = new THREE.DataTexture(new Uint8Array(SIM_W * SIM_H * 4), SIM_W, SIM_H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.minFilter = THREE.NearestFilter;
+  t.magFilter = THREE.NearestFilter;
+  t.wrapS = THREE.RepeatWrapping;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
+}
+
+interface DebugApi {
+  stamp(lon?: number, lat?: number): void;
+  crack(lon?: number, lat?: number): void;
+  /** Pause the fake world's own events (debug captures). */
+  hold(on: boolean): void;
+  state(): Record<string, unknown>;
+}
+
+class PoliticalLayer implements RenderLayer {
+  readonly name = "political";
+  readonly object = new THREE.Group();
+  private ctx: LayerContext;
+  private u: SharedUniforms;
+  private fields = [fieldTexture(), fieldTexture()];
+  private cur = 0;
+  private passes: PoliticalPasses;
+  private palette = new Palette();
+  private labels: Labels;
+  private fx: TransferFxLayer;
+  private fake: FakePolitics | null = null;
+  private slots: SlotState[] = Array.from({ length: SLOTS + 1 }, () => ({ kind: -1, cellX: 0, cellY: 0, radiusKm: 0, start: 0 }) as SlotState);
+  private nextSlot = 0;
+  private lastVersion = -1;
+  private hasData = false;
+  private captured = false;
+  private markFlips = false;
+  private glowUntil = -1;
+  private vis = 0;
+  private selId: PolityId = 0;
+  private selStr = 0;
+  private mode = 0;
+  private originals: Pick<SharedUniforms, "tSimField" | "tSimPalette" | "tPoliticalA" | "tPoliticalB">;
+  private lastInfo: Record<string, unknown> = {};
+  /** Per field buffer: region changed since its GPU copy was last written (null = in sync). */
+  private stale: (Rect | null)[] = [FULL, FULL];
+  private jfaPending = false;
+  private sinceJfa = 1e9;
+
+  constructor(ctx: LayerContext) {
+    this.ctx = ctx;
+    this.u = ctx.uniforms;
+    this.object.name = "political";
+    this.originals = {
+      tSimField: { value: this.u.tSimField.value },
+      tSimPalette: { value: this.u.tSimPalette.value },
+      tPoliticalA: { value: this.u.tPoliticalA.value },
+      tPoliticalB: { value: this.u.tPoliticalB.value },
+    };
+    this.passes = new PoliticalPasses(this.u);
+    this.labels = new Labels(this.u);
+    this.fx = new TransferFxLayer(this.u, this.labels.atlasTexture);
+    this.object.add(this.labels.object, this.fx.object);
+    this.labels.setOwnerLookup((x, z) => {
+      unproject(x, z, LL);
+      const c = simCellOf(LL.lon, LL.lat);
+      const d = this.fields[this.cur].image.data as Uint8Array;
+      return d[c * 4] + 256 * d[c * 4 + 1];
+    });
+
+    let fakeOn = false;
+    try {
+      fakeOn = new URLSearchParams(window.location.search).get("polfake") === "1";
+    } catch {
+      fakeOn = false;
+    }
+    if (fakeOn) this.fake = new FakePolitics(ctx.assets);
+    const api: DebugApi = {
+      stamp: (lon, lat) => this.fake?.forceEvent("stamp", lon, lat),
+      crack: (lon, lat) => this.fake?.forceEvent("crack", lon, lat),
+      hold: (on) => this.fake?.hold(on),
+      state: () => ({ ...this.lastInfo, fake: !!this.fake, vis: this.vis, mode: this.mode }),
+    };
+    (window as unknown as { __topkingsPolitical?: DebugApi }).__topkingsPolitical = api;
+  }
+
+  update(f: FrameInfo): void {
+    const u = f.uniforms;
+    const r = f.renderer;
+    const t = u.uAnimTime.value;
+    const sim = this.ctx.sim;
+
+    let input: PoliticalInput | null = null;
+    if (this.fake) input = this.fake.step(this.hasData ? f.animDt : 0.4);
+    else if (sim.snapshot && sim.version !== this.lastVersion) {
+      this.lastVersion = sim.version;
+      input = inputFromSnapshot(sim.snapshot);
+    }
+    this.sinceJfa += f.dt;
+    if (input) this.consume(input, f);
+    if (this.jfaPending && this.sinceJfa >= JFA_MIN_INTERVAL) {
+      this.passes.runJfa(r, this.fields[this.cur]);
+      this.jfaPending = false;
+      this.sinceJfa = 0;
+      this.markFlips = true;
+    }
+
+    // expire transfer slots
+    let slotsActive = false;
+    let expired = false;
+    for (let i = 1; i <= SLOTS; i++) {
+      const s = this.slots[i];
+      if (s.kind < 0) continue;
+      const dur = (s.kind === 1 ? CRACK_SECONDS : STAMP_SECONDS) + SLOT_TAIL;
+      if (t - s.start > dur) {
+        s.kind = -1;
+        expired = true;
+      } else slotsActive = true;
+    }
+    const fieldNow = this.fields[this.cur];
+    if (expired && this.captured) this.passes.runCapture(r, fieldNow, this.fields[1 - this.cur], false, [], this.slots);
+    if (this.hasData && (this.markFlips || slotsActive || expired || t < this.glowUntil)) {
+      this.passes.runInfo(r, fieldNow, f.animDt / WET_SECONDS, this.markFlips, t, this.slots);
+      this.markFlips = false;
+    }
+    u.tSimField.value = fieldNow;
+    u.tPoliticalA.value = this.passes.infoTexture;
+    u.tPoliticalB.value = this.passes.bTexture;
+    u.tSimPalette.value = this.palette.texture;
+
+    // view state (real time: a paused map still answers the UI)
+    const mode = this.fake ? this.mode : MODE_INDEX[sim.mapMode] ?? 0;
+    this.mode = mode;
+    this.palette.update(f.dt, mode);
+    const kv = 1 - Math.exp(-f.dt * 2.2);
+    this.vis += ((this.hasData ? 1 : 0) - this.vis) * kv;
+    if (Math.abs(this.vis - (this.hasData ? 1 : 0)) < 0.002) this.vis = this.hasData ? 1 : 0;
+    u.uPolitical.value = this.vis;
+    u.uMapMode.value += (mode - u.uMapMode.value) * (1 - Math.exp(-f.dt * 3.5));
+    if (sim.selectedPolity) this.selId = sim.selectedPolity;
+    const selT = sim.selectedPolity ? 1 : 0;
+    this.selStr += (selT - this.selStr) * (1 - Math.exp(-f.dt * 5));
+    if (this.selStr < 0.002 && !selT) this.selId = 0;
+    u.uPoliticalParams.value.set(this.selId, this.selStr, this.palette.modeW[2], 1);
+
+    this.labels.update(f, this.vis, this.fake ? 0 : sim.followPolity, this.fake ? 0 : sim.selectedPolity);
+    this.fx.update(f, this.vis);
+  }
+
+  private consume(input: PoliticalInput, f: FrameInfo): void {
+    const r = f.renderer;
+    const t = f.uniforms.uAnimTime.value;
+    const fieldChanged = !!input.dirty || !this.captured;
+    let flips = false;
+    let ownersChanged = !this.captured || !input.dirty;
+    if (fieldChanged) {
+      const d: Rect = input.dirty ? [input.dirty[0], input.dirty[1], input.dirty[2], input.dirty[3]] : FULL;
+      const src = input.field;
+      const curData = this.fields[this.cur].image.data as Uint8Array;
+      const bits = FIELD_FLAG.flipped | FIELD_FLAG.transfer;
+      for (let y = d[1]; y <= d[3]; y++) {
+        for (let x = d[0]; x <= d[2]; x++) {
+          const i = (y * SIM_W + x) * 4;
+          if (src[i + 3] & bits) flips = true;
+          if (!ownersChanged && (src[i] !== curData[i] || src[i + 1] !== curData[i + 1])) ownersChanged = true;
+        }
+        if (flips && ownersChanged) break;
+      }
+      for (let b = 0; b < 2; b++) this.stale[b] = unionRect(this.stale[b], d);
+      // ownership moved (or a transfer starts): swap buffers so the previous field keeps the old owners;
+      // otherwise (ctrl / flag drift only) update the current buffer in place
+      const swap = ownersChanged || input.transfers.length > 0;
+      const target = swap ? 1 - this.cur : this.cur;
+      const tex = this.fields[target];
+      const data = tex.image.data as Uint8Array;
+      if (src.length === data.length) data.set(src);
+      uploadRect(tex, this.stale[target] ?? d);
+      this.stale[target] = null;
+      this.cur = target;
+    }
+    if (flips) {
+      this.markFlips = true;
+      this.glowUntil = t + WET_SECONDS + 0.25;
+    }
+
+    // transfers → slots + fx
+    const news: { cellX: number; cellY: number; stored: number }[] = [];
+    const byId = new Map(input.polities.map((p) => [p.id, p]));
+    for (const tr of input.transfers) {
+      const idx = (this.nextSlot++ % SLOTS) + 1;
+      const crack = tr.kind === "crack";
+      const s = this.slots[idx];
+      s.kind = crack ? 1 : 0;
+      s.cellX = ((tr.lon + 180) / 360) * SIM_W - 0.5;
+      s.cellY = ((90 - tr.lat) / 180) * SIM_H - 0.5;
+      s.radiusKm = Math.max(40, tr.radiusKm);
+      s.start = t;
+      news.push({ cellX: s.cellX, cellY: s.cellY, stored: idx + (crack ? SLOTS : 0) });
+      const p = byId.get(tr.polityId);
+      const initial = p ? Array.from(p.shortName || p.name)[0] ?? "" : "";
+      this.fx.spawn(
+        {
+          kind: tr.kind,
+          lon: tr.lon,
+          lat: tr.lat,
+          radiusKm: tr.radiusKm,
+          color: p ? [p.color[0], p.color[1], p.color[2]] : [200, 160, 90],
+          glyph: initial ? this.labels.glyphFor(initial) : null,
+        },
+        t,
+      );
+    }
+    if (!this.captured || (fieldChanged && news.length)) {
+      this.passes.runCapture(r, this.fields[this.cur], this.fields[1 - this.cur], this.captured && news.length > 0, news, this.slots);
+      this.captured = true;
+    }
+    if (fieldChanged && ownersChanged) {
+      // distance to the border only depends on ownership: rebuild it at most ~4×/s while frontiers drift,
+      // at once when a transfer animation needs it
+      if (news.length || this.sinceJfa >= JFA_MIN_INTERVAL) {
+        this.passes.runJfa(r, this.fields[this.cur]);
+        this.jfaPending = false;
+        this.sinceJfa = 0;
+        this.markFlips = true;
+      } else this.jfaPending = true;
+    }
+
+    this.palette.setPolities(input.polities, input.cultures);
+    this.labels.setPolities(input.polities, t);
+    this.hasData = input.polities.length > 0;
+    this.lastInfo = { key: input.key, polities: input.polities.length, transfers: input.transfers.length, flips, ownersChanged };
+  }
+
+  dispose(): void {
+    const u = this.u;
+    u.tSimField.value = this.originals.tSimField.value;
+    u.tSimPalette.value = this.originals.tSimPalette.value;
+    u.tPoliticalA.value = this.originals.tPoliticalA.value;
+    u.tPoliticalB.value = this.originals.tPoliticalB.value;
+    u.uPolitical.value = 0;
+    for (const t of this.fields) t.dispose();
+    this.passes.dispose();
+    this.palette.dispose();
+    this.labels.dispose();
+    this.fx.dispose();
+    const w = window as unknown as { __topkingsPolitical?: DebugApi };
+    delete w.__topkingsPolitical;
+  }
+}
+
+export function createPoliticalLayer(ctx: LayerContext): RenderLayer | null {
+  return new PoliticalLayer(ctx);
+}

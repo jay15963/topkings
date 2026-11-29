@@ -1,0 +1,3027 @@
+/**
+ * The society simulation (docs/M1-SPEC.md §1 items 1, 3–9, 12–14): bands and cradle cultures,
+ * settlements and logistic demography, polity stages, the M1 births (exodus, tribal union, secession,
+ * collapse, colony), loyalty, identity (languages, names, flags, OKLCH colours), Lume and Numes,
+ * Ermos + Rascunhos, Chronicle, the Lume timeline (Minguante → Silêncio) and Legado.
+ *
+ * Deterministic: seeded xoshiro128** streams only (core/names createRng/mixSeed), fixed iteration
+ * order (id order), dmath instead of transcendental Math, no Date / wall time.
+ */
+import { createRng, isAcceptableName, mixSeed, nascenteName, rascunhoName, regionLanguage, RASCUNHO_LABEL, type Rng } from "../../core/names";
+import type { NoticeCategory, NascenteType } from "../../core/types";
+import {
+  MAX_POLITY_ID,
+  MINGUANTE_YEAR_AS,
+  POLITY_STAGES,
+  POLITY_STAGE_INDEX,
+  POLITY_STAGE_LABEL,
+  SETTLEMENT_FLAG,
+  SETTLEMENT_STAGE_LABEL,
+  SETTLEMENT_STAGE_POP,
+  SILENCE_DAY,
+  SIM_CELLS,
+  SIM_H,
+  SIM_W,
+  STAGE_REACH_DAYS,
+  TERRAIN,
+  simCellOf,
+  simLatOf,
+  simLonOf,
+  type BirthKind,
+  type ChronicleCause,
+  type ChronicleEvent,
+  type ChronicleEventType,
+  type CultureInfo,
+  type ErmoInfo,
+  type LanguageInfo,
+  type LegacyScore,
+  type LineageDetail,
+  type NascenteLive,
+  type NumeInfo,
+  type Oklch,
+  type PolityDetail,
+  type PolityInfo,
+  type PolityStage,
+  type RascunhoInfo,
+  type RascunhoKind,
+  type SettlementBlock,
+  type SettlementName,
+  type SettlementStage,
+  type SimStatic,
+  type SimStats,
+  type SimWorldApi,
+  type TransferFx,
+  type WorldClock,
+} from "../types";
+import { pickColor, oklchToRgb, fitGamut } from "./color";
+import { clamp, compassPt, fnv, kmBetween, offsetKm, wrapDLon, dcosDeg, dlog, dsinDeg, KM_PER_DEG } from "./dmath";
+import { colonyFlag, flagHash, kinFlag, newFlag, rebelFlag, unionFlag, withTotemic, type FlagEnv } from "./flags";
+import { applyChanges, createRootLanguage, personName, rootSeedFor, soundChangeLabel, splitLanguage, word, type LangRec } from "./lang";
+import type { Culture, LineageStats, NascenteRec, Nume, Polity, Settlement } from "./model";
+import { composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName, vb, withArticle, yearPhrase, type ComposedName, type NameStyle } from "./naming";
+import * as T from "./tuning";
+
+const DAYS_PER_YEAR = 365;
+
+type Place = { lon: number; lat: number; name: string };
+
+function yearOf(day: number): number {
+  return 4000 - Math.floor(day / DAYS_PER_YEAR);
+}
+
+/** Cheap deterministic per-(cell, year) uniform in [0,1). */
+function hash01(a: number, b: number): number {
+  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12;
+  return (h >>> 0) / 4294967296;
+}
+
+const NASCENTE_EPITHETS: Record<NascenteType, { m: string[]; f: string[] }> = {
+  fornalha: { m: ["Senhor da Forja", "Pai das Brasas", "Coração da Montanha"], f: ["Senhora da Forja", "Mãe das Brasas", "Coração da Montanha"] },
+  encontro: { m: ["Senhor das Cheias", "Pai dos Rios", "Guardião das Margens"], f: ["Senhora das Cheias", "Mãe dos Rios", "Guardiã das Margens"] },
+  agulha: { m: ["Senhor do Céu Alto", "Olho dos Picos", "Vigia das Nuvens"], f: ["Senhora do Céu Alto", "Olho dos Picos", "Vigia das Nuvens"] },
+  fenda: { m: ["Voz da Fenda", "Aquele que Vê Adiante", "Senhor dos Presságios"], f: ["Voz da Fenda", "Aquela que Vê Adiante", "Senhora dos Presságios"] },
+  veu: { m: ["Tecelão da Aurora", "Senhor do Inverno Claro"], f: ["Tecelã da Aurora", "Senhora do Inverno Claro"] },
+  cicatriz: { m: ["Aquele que Veio de Fora", "Senhor da Estrela Caída"], f: ["Aquela que Veio de Fora", "Senhora da Estrela Caída"] },
+};
+
+const STYLE = { adobe: 0, timber: 1, stilts: 2, stone: 3, hide: 4, reed: 5 } as const;
+
+export class SocietyEngine {
+  readonly world: SimWorldApi;
+  readonly base: number;
+  readonly loreSeed: number;
+  ended = false;
+
+  // ---- state ----
+  private nextPolity = 1;
+  private nextSettlement = 1;
+  private nextCulture = 1;
+  private nextLanguage = 1;
+  private nextNume = 1;
+  private nextEvent = 1;
+  readonly pol = new Map<number, Polity>();
+  alive: Polity[] = [];
+  readonly setl: Settlement[] = [];
+  private readonly setlById = new Map<number, Settlement>();
+  readonly cultures: Culture[] = [];
+  private readonly cultureById = new Map<number, Culture>();
+  readonly langs: LangRec[] = [];
+  readonly numes: Nume[] = [];
+  readonly nasc: NascenteRec[] = [];
+  readonly ermos: ErmoInfo[] = [];
+  readonly rascunhos: RascunhoInfo[] = [];
+  private followCandidates: SimStatic["followCandidates"] = [];
+  private seededBands = 0;
+  private seededCultures = 0;
+  culturesRev = 1;
+  private pendingEvents: ChronicleEvent[] = [];
+  private pendingTransfers: TransferFx[] = [];
+  private nameLog: SettlementName[] = [];
+  readonly births: Partial<Record<BirthKind, number>> = {};
+  private readonly lineage = new Map<number, LineageStats>();
+  private readonly rootUses = new Map<string, number>();
+  private aliveDirty = false;
+
+  // ---- grids ----
+  readonly cultureField = new Uint16Array(SIM_CELLS);
+  private readonly occ = new Int32Array(SIM_CELLS);
+  private readonly blocked = new Uint8Array(SIM_CELLS);
+  private readonly food3 = new Float32Array(SIM_CELLS);
+  private readonly nearNascente = new Int16Array(SIM_CELLS);
+  private playable: Int32Array = new Int32Array(0);
+  private readonly polCulture = new Uint16Array(MAX_POLITY_ID + 1);
+  private readonly fertAcc = new Float64Array(MAX_POLITY_ID + 1);
+  private readonly foreignAcc = new Uint32Array(MAX_POLITY_ID + 1);
+  private readonly tdCells = new Int32Array(1 << 17);
+  private readonly tdDays = new Float32Array(1 << 17);
+  private readonly dayGrid = new Float32Array(SIM_CELLS);
+  private readonly dayStamp = new Int32Array(SIM_CELLS);
+  private stamp = 0;
+  private readonly nb = new Int32Array(8);
+  private unrestCells: number[] = [];
+  private unrestDirty = false;
+  private marcoZero: Place | null = null;
+
+  constructor(world: SimWorldApi) {
+    this.world = world;
+    this.base = mixSeed(world.seedText, world.seed, "society");
+    this.loreSeed = world.seed || mixSeed(world.seedText);
+  }
+
+  // =============================================================================================
+  // RNG streams
+  // =============================================================================================
+
+  private rngFor(...parts: Array<string | number>): Rng {
+    return createRng(mixSeed(this.base, ...parts));
+  }
+
+  // =============================================================================================
+  // Init (4000 a.S.)
+  // =============================================================================================
+
+  init(): void {
+    const g = this.world.grid;
+    this.precomputeGrids();
+    this.initNascentes();
+    this.initErmos();
+    for (const r of this.rascunhos) this.blockAround(r.lon, r.lat, T.RASCUNHO_BLOCK_KM);
+    if (!this.playable.length) return; // empty grid (stub world): nothing to seed
+    const rng = this.rngFor("seed");
+
+    // Weighted Poisson-disk ~250 km over fertility → seed bands.
+    const cand: number[] = [];
+    const cum: number[] = [];
+    let total = 0;
+    for (let i = 0; i < this.playable.length; i++) {
+      const c = this.playable[i];
+      const f = g.fertility[c];
+      if (f < T.SEED_MIN_FERTILITY || this.blocked[c]) continue;
+      total += f * f * f;
+      cand.push(c);
+      cum.push(total);
+    }
+    const sites: number[] = [];
+    // Cradles first: the great river valleys (flood plains in dry lands too) always get their people.
+    const cradles: { c: number; k: number }[] = [];
+    for (let i = 0; i < this.playable.length; i++) {
+      const c = this.playable[i];
+      if (g.river[c] < T.CRADLE_RIVER || g.fertility[c] < T.CRADLE_FERT || this.blocked[c] || g.land[c] < 140) continue;
+      // Oasis valleys first: a great river through dry land (Nile-like) is a cradle above all.
+      const x = c % SIM_W;
+      const row = c - x;
+      const side = (g.fertility[row + ((x + 4) % SIM_W)] + g.fertility[row + ((x + SIM_W - 4) % SIM_W)] + (c >= 4 * SIM_W ? g.fertility[c - 4 * SIM_W] : 0) + (c + 4 * SIM_W < SIM_CELLS ? g.fertility[c + 4 * SIM_W] : 0)) / 4;
+      cradles.push({ c, k: g.fertility[c] * (0.6 + g.river[c] / 30) + 0.9 * Math.max(0, g.fertility[c] - side) + rng.next() * 0.35 });
+    }
+    cradles.sort((a, b) => b.k - a.k || a.c - b.c);
+    for (const o of cradles) {
+      if (sites.length >= T.CRADLE_BANDS) break;
+      let ok = true;
+      for (const q of sites) {
+        if (kmBetween(simLonOf(o.c), simLatOf(o.c), simLonOf(q), simLatOf(q)) < T.CRADLE_SPACING_KM) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) sites.push(o.c);
+    }
+    if (cand.length) {
+      for (let dart = 0; dart < 30000 && sites.length < T.SEED_BANDS; dart++) {
+        const r = rng.next() * total;
+        let lo = 0;
+        let hi = cum.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (cum[mid] < r) lo = mid + 1;
+          else hi = mid;
+        }
+        const c = cand[lo];
+        const lon = simLonOf(c);
+        const lat = simLatOf(c);
+        let ok = true;
+        for (const s of sites) {
+          if (kmBetween(lon, lat, simLonOf(s), simLatOf(s)) < T.SEED_SPACING_KM) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) sites.push(c);
+      }
+    }
+
+    // ~40 cradle cultures: Poisson among the bands (most fertile first, jittered), nearest hearth wins.
+    const order = sites
+      .map((c, i) => ({ c, i, k: g.fertility[c] + rng.next() * 0.25 }))
+      .sort((a, b) => b.k - a.k || a.i - b.i);
+    const hearths: number[] = [];
+    let spacing = T.CULTURE_SPACING_KM;
+    for (let pass = 0; pass < 6 && hearths.length < T.SEED_CULTURES; pass++) {
+      for (const o of order) {
+        if (hearths.length >= T.SEED_CULTURES) break;
+        if (hearths.includes(o.c)) continue;
+        let ok = true;
+        for (const h of hearths) {
+          if (kmBetween(simLonOf(o.c), simLatOf(o.c), simLonOf(h), simLatOf(h)) < spacing) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) hearths.push(o.c);
+      }
+      spacing *= 0.85;
+    }
+    const hearthCulture = hearths.map((h, i) => {
+      const lon = simLonOf(h);
+      const lat = simLatOf(h);
+      // Golden-angle hue spread so cradles start well apart; lineages inherit from here.
+      const hue = (i * 137.508 + rng.range(-12, 12) + 360) % 360;
+      return this.newCulture(0, null, lon, lat, 0, { l: rng.range(0.62, 0.74), c: rng.range(0.1, 0.14), h: hue }, rng);
+    });
+    this.seededCultures = hearthCulture.length;
+
+    for (const c of sites) {
+      const lon = simLonOf(c);
+      const lat = simLatOf(c);
+      let best = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < hearths.length; i++) {
+        const d = kmBetween(lon, lat, simLonOf(hearths[i]), simLatOf(hearths[i]));
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+      const culture = hearthCulture[best];
+      const jl = lon + rng.range(-0.12, 0.12);
+      const jt = lat + rng.range(-0.12, 0.12);
+      const p = this.createPolity({
+        rng,
+        day: 0,
+        parent: null,
+        culture: culture.id,
+        stage: "band",
+        birth: "seed",
+        style: "plain",
+        root: word(culture.lang, `p:${this.nextPolity}`),
+        colorBase: culture.color,
+        hue: [6, 26],
+        flag: newFlag(rng, this.envAt(c), true),
+      });
+      const s = this.addSettlement(p, jl, jt, Math.round(rng.range(T.SEED_POP[0], T.SEED_POP[1])), 0, true, true);
+      this.world.field.assign([s.cell], 1, p.id, 25);
+      this.lin(p.lineage).milestones.push({
+        day: 0,
+        importance: 9,
+        text: `${yearPhrase(4000)}, ${withArticle(this.nm(p))} ${vb(this.nm(p), "acendeu", "acenderam")} as suas primeiras fogueiras ${g.river[c] >= T.CRADLE_RIVER ? "à beira de um grande rio" : g.coastKm[c] < 40 ? "junto ao mar" : "numa terra que dava de comer"}.`,
+      });
+      this.followCandidates.push({ polityId: p.id, lon: s.lon, lat: s.lat, name: p.name, fertility: g.fertility[c] });
+    }
+    this.seededBands = sites.length;
+    this.followCandidates.sort((a, b) => b.fertility - a.fertility || a.polityId - b.polityId);
+    this.refreshAlive();
+  }
+
+  private precomputeGrids(): void {
+    const g = this.world.grid;
+    const list: number[] = [];
+    for (let c = 0; c < SIM_CELLS; c++) {
+      if (g.playable[c]) list.push(c);
+      if (g.ermo[c]) this.blocked[c] = 1;
+    }
+    this.playable = Int32Array.from(list);
+    // 3×3 food: fertility × dry-land fraction.
+    for (let y = 1; y < SIM_H - 1; y++) {
+      for (let x = 0; x < SIM_W; x++) {
+        const c = y * SIM_W + x;
+        if (!g.playable[c]) continue;
+        let f = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const row = (y + dy) * SIM_W;
+          for (let dx = -1; dx <= 1; dx++) {
+            const cc = row + ((x + dx + SIM_W) % SIM_W);
+            if (g.playable[cc]) f += g.fertility[cc] * (g.land[cc] / 255);
+          }
+        }
+        this.food3[c] = f;
+      }
+    }
+  }
+
+  private blockAround(lon: number, lat: number, km: number): void {
+    const rCells = Math.ceil(km / 39) + 1;
+    const c0 = simCellOf(lon, lat);
+    const x0 = c0 % SIM_W;
+    const y0 = (c0 - x0) / SIM_W;
+    for (let dy = -rCells; dy <= rCells; dy++) {
+      const y = y0 + dy;
+      if (y < 0 || y >= SIM_H) continue;
+      for (let dx = -rCells * 3; dx <= rCells * 3; dx++) {
+        const c = y * SIM_W + ((x0 + dx + SIM_W * 4) % SIM_W);
+        if (kmBetween(lon, lat, simLonOf(c), simLatOf(c)) <= km) this.blocked[c] = 1;
+      }
+    }
+  }
+
+  private initNascentes(): void {
+    const g = this.world.grid;
+    const rng = this.rngFor("minguante");
+    const ids = g.nascentes.map((n, i) => i);
+    // Fisher–Yates: the order in which the Nascentes go dark after 500 a.S. ("uma a uma").
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = rng.int(0, i);
+      const t = ids[i];
+      ids[i] = ids[j];
+      ids[j] = t;
+    }
+    const fadeYear = new Array<number>(ids.length).fill(0);
+    const fading = ids.filter((i) => g.nascentes[i].type !== "cicatriz");
+    fading.forEach((idx, k) => {
+      fadeYear[idx] = MINGUANTE_YEAR_AS - Math.round((k * 480) / Math.max(1, fading.length));
+    });
+    g.nascentes.forEach((n, i) => {
+      const cell = g.nascenteCell[i] ?? simCellOf(n.lon, n.lat);
+      this.nasc.push({
+        id: n.id,
+        idx: i,
+        cell,
+        type: n.type,
+        lon: n.lon,
+        lat: n.lat,
+        power: n.power,
+        live: 1,
+        holder: 0,
+        state: "plena",
+        relightDay: 0,
+        fadeYear: n.type === "cicatriz" ? -1 : fadeYear[i],
+        fading: false,
+        recent: 0,
+        announced: 0,
+        announcedDay: 0,
+        name: nascenteName({ id: n.id, type: n.type as NascenteType, lon: n.lon, lat: n.lat }, this.loreSeed).full,
+      });
+      // Settlements within ~1 cell of a Nascente get the lume flag when their polity holds it.
+      if (cell >= 0) {
+        const x0 = cell % SIM_W;
+        const y0 = (cell - x0) / SIM_W;
+        for (let dy = -1; dy <= 1; dy++) {
+          const y = y0 + dy;
+          if (y < 0 || y >= SIM_H) continue;
+          for (let dx = -1; dx <= 1; dx++) this.nearNascente[y * SIM_W + ((x0 + dx + SIM_W) % SIM_W)] = i + 1;
+        }
+      }
+    });
+  }
+
+  private initErmos(): void {
+    const g = this.world.grid;
+    const acc = new Map<number, { n: number; x0: number; sx: number; sy: number; cells: number[] }>();
+    for (let c = 0; c < SIM_CELLS; c++) {
+      const id = g.ermo[c];
+      if (!id) continue;
+      const x = c % SIM_W;
+      const y = (c - x) / SIM_W;
+      let a = acc.get(id);
+      if (!a) {
+        a = { n: 0, x0: x, sx: 0, sy: 0, cells: [] };
+        acc.set(id, a);
+      }
+      let dx = x - a.x0;
+      if (dx > SIM_W / 2) dx -= SIM_W;
+      if (dx < -SIM_W / 2) dx += SIM_W;
+      a.n++;
+      a.sx += dx;
+      a.sy += y;
+      if ((a.n & 3) === 0) a.cells.push(c);
+    }
+    const ids = [...acc.keys()].sort((a, b) => a - b);
+    let rid = 1;
+    const usedKinds = new Map<RascunhoKind, number>();
+    for (const id of ids) {
+      const a = acc.get(id)!;
+      const cx = (a.x0 + a.sx / a.n + SIM_W * 2) % SIM_W;
+      const cy = a.sy / a.n;
+      const lon = -180 + ((cx + 0.5) * 360) / SIM_W;
+      const lat = 90 - ((cy + 0.5) * 180) / SIM_H;
+      const name = `Ermo de ${regionLanguage(lon, lat, this.loreSeed).name(`ermo:${id}`)}`;
+      this.ermos.push({ id, name, lon, lat, cells: a.n });
+      // Rascunhos fixed in the Ermo (1–3, spread ≥ 500 km apart), kind by the local land.
+      const rng = this.rngFor("rascunho", id);
+      const want = clamp(Math.round(a.n / 450), 1, 3);
+      const placed: number[] = [];
+      const placedKinds: RascunhoKind[] = [];
+      for (let t = 0; t < 60 && placed.length < want && a.cells.length; t++) {
+        const c = a.cells[rng.int(0, a.cells.length - 1)];
+        if (placed.some((p) => kmBetween(simLonOf(p), simLatOf(p), simLonOf(c), simLatOf(c)) < 500)) continue;
+        placed.push(c);
+        const kind = this.rascunhoKindAt(c, rng, usedKinds, placedKinds);
+        placedKinds.push(kind);
+        usedKinds.set(kind, (usedKinds.get(kind) ?? 0) + 1);
+        const rlon = simLonOf(c) + rng.range(-0.15, 0.15);
+        const rlat = simLatOf(c) + rng.range(-0.15, 0.15);
+        const nm = rascunhoName(kind, `${id}:${rid}`, rlon, rlat, this.loreSeed);
+        const label = RASCUNHO_LABEL[kind];
+        this.rascunhos.push({
+          id: rid++,
+          kind,
+          name: `${label.article} ${label.name} de ${nm.personal}`,
+          lon: rlon,
+          lat: rlat,
+          ermoId: id,
+          headingDeg: Math.floor(rng.next() * 360),
+          sizeKm: kind === "ilhamar" ? 70 : kind === "serpe" ? 55 : kind === "colosso" ? 42 : kind === "vurme" ? 38 : 34,
+        });
+      }
+    }
+  }
+
+  /** Kind by the land (volcano → Vurme, heights → Colosso, coast/great river → Serpe/Ilhamar, cold → Lobos), varied. */
+  private rascunhoKindAt(c: number, rng: Rng, used: Map<RascunhoKind, number>, here: readonly RascunhoKind[]): RascunhoKind {
+    const g = this.world.grid;
+    const lon = simLonOf(c);
+    const lat = simLatOf(c);
+    const score: Record<RascunhoKind, number> = { serpe: 0.4, colosso: 0.4, vurme: 0.2, lobos: 0.4, ilhamar: 0.1 };
+    for (const n of g.nascentes) if (n.type === "fornalha" && kmBetween(lon, lat, n.lon, n.lat) < 600) score.vurme += 2;
+    if (g.terrain[c] === TERRAIN.mountain || g.terrain[c] === TERRAIN.hills || g.slope[c] > 30) score.colosso += 1.6;
+    if (g.coastKm[c] < 90) {
+      score.serpe += 1.2;
+      score.ilhamar += 1.1;
+    }
+    if (g.river[c] >= 5) score.serpe += 1;
+    if (g.tempC[c] < 3 || g.terrain[c] === TERRAIN.tundra) score.lobos += 1;
+    if (g.terrain[c] === TERRAIN.forest) score.colosso += 0.5;
+    const kinds = ["serpe", "colosso", "vurme", "lobos", "ilhamar"] as const;
+    const w = kinds.map((k) => Math.max(0.02, score[k] / (1 + 1.2 * (used.get(k) ?? 0)) * (here.includes(k) ? 0.15 : 1)));
+    return rng.weighted(kinds, w);
+  }
+
+  // =============================================================================================
+  // Entities
+  // =============================================================================================
+
+  private newCulture(parentId: number, lang: LangRec | null, lon: number, lat: number, day: number, color: Oklch, rng: Rng): Culture {
+    const id = this.nextCulture++;
+    const L = lang ?? createRootLanguage(this.nextLanguage++, rootSeedFor(this.base, id), day);
+    if (!lang) this.langs.push(L);
+    const col = fitGamut(color);
+    const info: CultureInfo = {
+      id,
+      parentId,
+      languageId: L.id,
+      name: L.people,
+      adjective: L.adjective,
+      color: oklchToRgb(col),
+      hearthLon: lon,
+      hearthLat: lat,
+      bornDay: day,
+    };
+    void rng;
+    const c: Culture = { id, parentId, lang: L, color: col, rgb: info.color, hearthLon: lon, hearthLat: lat, born: day, info };
+    this.cultures.push(c);
+    this.cultureById.set(id, c);
+    this.culturesRev++;
+    return c;
+  }
+
+  culture(id: number): Culture | undefined {
+    return this.cultureById.get(id);
+  }
+
+  private createPolity(o: {
+    rng: Rng;
+    day: number;
+    parent: Polity | null;
+    culture: number;
+    stage: PolityStage;
+    birth: BirthKind;
+    style: NameStyle;
+    root: string;
+    ordinal?: number;
+    colorBase: Oklch | null;
+    hue: [number, number];
+    flag: ReturnType<typeof newFlag>;
+    near?: { lon: number; lat: number };
+    /** Nume to worship (default: the parent's). */
+    nume?: number;
+  }): Polity {
+    const id = this.nextPolity++;
+    const nearPt = o.near ?? (o.parent?.capital ? { lon: o.parent.capital.lon, lat: o.parent.capital.lat } : null);
+    const neighbours: Oklch[] = [];
+    if (nearPt) {
+      for (const q of this.alive) {
+        if (!q.capital || q.died) continue;
+        if (kmBetween(nearPt.lon, nearPt.lat, q.capital.lon, q.capital.lat) < 1400) neighbours.push(q.color);
+      }
+    }
+    const color = pickColor(o.rng, o.colorBase, o.hue[0], o.hue[1], neighbours);
+    const variant = o.rng.int(0, 3);
+    const ordinal = o.ordinal ?? 0;
+    const n = composeName(o.root, o.stage, o.style, variant, ordinal);
+    const cult = this.cultureById.get(o.culture);
+    const p: Polity = {
+      id,
+      parentId: o.parent?.id ?? 0,
+      lineage: o.parent ? o.parent.lineage : id,
+      culture: o.culture,
+      nume: o.nume ?? o.parent?.nume ?? 0,
+      stage: o.stage,
+      birth: o.birth,
+      born: o.day,
+      died: 0,
+      root: o.root,
+      style: o.style,
+      variant,
+      ordinal,
+      name: n.name,
+      article: n.article,
+      color,
+      rgb: oklchToRgb(color),
+      flag: o.flag,
+      capital: null,
+      settlements: [],
+      pop: 0,
+      urban: 0,
+      rural: 0,
+      area: 0,
+      fert: 0,
+      lume: 0,
+      lumeIncome: 0,
+      lumeYear: 0,
+      legitimacy: o.birth === "seed" ? 55 : o.birth === "secession" ? 68 : o.birth === "tribalUnion" ? 66 : 60,
+      cohesion: o.birth === "collapse" ? 55 : 70,
+      unrest: 0,
+      capacity: T.CAPACITY_SETTLEMENTS[POLITY_STAGE_INDEX[o.stage]],
+      overext: 0,
+      cultures: 1,
+      literate: o.parent?.literate ?? false,
+      lastExodus: o.day,
+      lastColony: o.day,
+      lastConquest: o.day,
+      lastSplit: o.day,
+      travelKey: -1,
+      dynastyDay: o.day,
+      foreignCells: 0,
+      hold: new Map(),
+      unrestAnnounced: false,
+      unrestDay: -99999,
+      stageDay: o.day,
+      secessionsWeathered: 0,
+      vigor: 1,
+      refArea: 0,
+      refSettlements: 0,
+      shapeDay: o.day,
+      events: [],
+      daughters: [],
+      info: null as unknown as PolityInfo,
+    };
+    void cult;
+    p.info = {
+      id,
+      parentId: p.parentId,
+      lineageId: p.lineage,
+      cultureId: p.culture,
+      languageId: cult?.lang.id ?? 0,
+      numeId: p.nume,
+      stage: p.stage,
+      birth: p.birth,
+      bornDay: p.born,
+      root: p.root,
+      name: p.name,
+      shortName: p.root,
+      color: p.rgb,
+      colorOklch: p.color,
+      flag: p.flag,
+      capitalId: 0,
+      capitalLon: 0,
+      capitalLat: 0,
+      pop: 0,
+      area: 0,
+      settlements: 0,
+      lume: 0,
+      lumeIncome: 0,
+      legitimacy: p.legitimacy,
+      cohesion: p.cohesion,
+      unrest: 0,
+      label: null,
+    };
+    if (id > MAX_POLITY_ID) throw new Error("sim-society: polity ids exhausted");
+    this.pol.set(id, p);
+    this.alive.push(p);
+    this.polCulture[id] = p.culture;
+    if (o.parent) {
+      o.parent.daughters.push(id);
+      const ls = this.lin(p.lineage);
+      ls.daughters++;
+    } else this.lin(id);
+    this.rootUses.set(o.root, (this.rootUses.get(o.root) ?? 0) + 1);
+    if (o.birth !== "seed") this.births[o.birth] = (this.births[o.birth] ?? 0) + 1;
+    if (p.nume) {
+      const nu = this.numes.find((x) => x.id === p.nume);
+      if (nu && !nu.polityIds.includes(id)) {
+        nu.polityIds.push(id);
+        this.culturesRev++;
+      }
+    }
+    return p;
+  }
+
+  private lin(id: number): LineageStats {
+    let l = this.lineage.get(id);
+    if (!l) {
+      l = {
+        sangue: 0,
+        terra: 0,
+        daughters: 0,
+        cities: 0,
+        numes: 0,
+        events: 0,
+        secessionsWeathered: 0,
+        cohesionYears: 0,
+        bestId: id,
+        bestScore: 0,
+        milestones: [],
+        milestoneTypes: new Map(),
+      };
+      this.lineage.set(id, l);
+    }
+    return l;
+  }
+
+  private rename(p: Polity): ComposedName {
+    const n = composeName(p.root, p.stage, p.style, p.variant, p.ordinal);
+    p.name = n.name;
+    p.article = n.article;
+    return n;
+  }
+
+  private nm(p: Polity): ComposedName {
+    return composeName(p.root, p.stage, p.style, p.variant, p.ordinal);
+  }
+
+  private styleAt(cell: number, mobile: boolean): number {
+    if (mobile) return STYLE.hide;
+    const g = this.world.grid;
+    const k = g.koppen[cell];
+    const t = g.terrain[cell];
+    if (k >= 4 && k <= 7) return STYLE.adobe;
+    if (t === TERRAIN.marsh || ((k === 1 || k === 2) && g.river[cell] >= 3)) return STYLE.stilts;
+    if (t === TERRAIN.mountain || t === TERRAIN.hills || g.elevM[cell] > 1600) return STYLE.stone;
+    if (g.tempC[cell] < 1 || t === TERRAIN.tundra || k >= 29) return STYLE.hide;
+    if (k === 3 || (g.river[cell] >= 7 && g.coastKm[cell] < 80)) return STYLE.reed;
+    return STYLE.timber;
+  }
+
+  private envAt(cell: number): FlagEnv {
+    const g = this.world.grid;
+    if (this.nearNascente[cell]) return "lume";
+    if (g.coastKm[cell] < 40) return "coast";
+    if (g.river[cell] >= 5) return "river";
+    const t = g.terrain[cell];
+    if (t === TERRAIN.mountain || t === TERRAIN.hills) return "mountain";
+    if (t === TERRAIN.desert) return "desert";
+    if (g.tempC[cell] < 3 || t === TERRAIN.tundra) return "cold";
+    if (t === TERRAIN.forest) return "forest";
+    const k = g.koppen[cell];
+    if (k === 6 || k === 7) return "steppe";
+    return "plain";
+  }
+
+  private addSettlement(p: Polity, lon: number, lat: number, pop: number, day: number, mobile: boolean, capital = false): Settlement {
+    const cell = simCellOf(lon, lat);
+    const id = this.nextSettlement++;
+    const cult = this.cultureById.get(p.culture)!;
+    const s: Settlement = {
+      id,
+      cell,
+      lon,
+      lat,
+      stage: 0,
+      pop,
+      cap: pop,
+      polity: p.id,
+      culture: this.cultureField[cell] || p.culture,
+      style: this.styleAt(cell, mobile),
+      flags: 0,
+      founded: day,
+      name: word(cult.lang, `s:${id}`),
+      loyalty: 70,
+      lowMonths: 0,
+      days: 0,
+      mobile,
+      homeLon: lon,
+      homeLat: lat,
+      tLon: lon,
+      tLat: lat,
+      trek: 0,
+      nextRoam: day + 30 + (id % 60),
+      grewYear: 99999,
+      alive: true,
+      foundLineage: p.lineage,
+    };
+    s.stage = this.stageForPop(pop, 0);
+    if (mobile) s.stage = 0;
+    this.setl.push(s);
+    this.setlById.set(id, s);
+    if (!this.occ[cell]) this.occ[cell] = id;
+    p.settlements.push(s);
+    if (capital || !p.capital) p.capital = s;
+    this.nameLog.push({ id, name: s.name });
+    this.lin(p.lineage).cities++;
+    return s;
+  }
+
+  private stageForPop(pop: number, cur: number): SettlementStage {
+    let s = cur;
+    while (s < 4 && pop >= SETTLEMENT_STAGE_POP[s + 1]) s++;
+    while (s > 0 && pop < SETTLEMENT_STAGE_POP[s] * T.STAGE_DOWN_FACTOR) s--;
+    return s as SettlementStage;
+  }
+
+  private moveSettlement(s: Settlement, to: Polity): void {
+    const from = this.pol.get(s.polity);
+    if (from) {
+      const i = from.settlements.indexOf(s);
+      if (i >= 0) from.settlements.splice(i, 1);
+      if (from.capital === s) from.capital = this.largest(from.settlements);
+    }
+    s.polity = to.id;
+    s.loyalty = Math.max(s.loyalty, 60);
+    s.lowMonths = 0;
+    // Keep id order inside the polity list.
+    let k = to.settlements.length;
+    while (k > 0 && to.settlements[k - 1].id > s.id) k--;
+    to.settlements.splice(k, 0, s);
+    if (!to.capital) to.capital = s;
+  }
+
+  private largest(list: readonly Settlement[]): Settlement | null {
+    let best: Settlement | null = null;
+    for (const s of list) if (!best || s.pop > best.pop) best = s;
+    return best;
+  }
+
+  private killSettlement(s: Settlement): void {
+    s.alive = false;
+    if (this.occ[s.cell] === s.id) this.occ[s.cell] = 0;
+    const p = this.pol.get(s.polity);
+    if (p) {
+      const i = p.settlements.indexOf(s);
+      if (i >= 0) p.settlements.splice(i, 1);
+      if (p.capital === s) p.capital = this.largest(p.settlements);
+    }
+  }
+
+  private killPolity(p: Polity, day: number): void {
+    if (p.died) return;
+    p.died = day || 1;
+    this.world.field.release(p.id);
+    this.aliveDirty = true;
+    for (const nu of this.numes) {
+      const i = nu.polityIds.indexOf(p.id);
+      if (i >= 0) {
+        nu.polityIds.splice(i, 1);
+        this.culturesRev++;
+      }
+    }
+  }
+
+  private refreshAlive(): void {
+    if (this.aliveDirty) {
+      this.alive = this.alive.filter((p) => !p.died);
+      this.aliveDirty = false;
+    }
+    // compact settlements
+    let w = 0;
+    for (let i = 0; i < this.setl.length; i++) {
+      const s = this.setl[i];
+      if (s.alive) this.setl[w++] = s;
+      else this.setlById.delete(s.id);
+    }
+    this.setl.length = w;
+  }
+
+  // =============================================================================================
+  // Chronicle
+  // =============================================================================================
+
+  private emit(
+    day: number,
+    type: ChronicleEventType,
+    importance: 0 | 1 | 2 | 3,
+    category: NoticeCategory,
+    actors: Polity[],
+    place: Place,
+    causes: ChronicleCause[],
+    title: string,
+    text: string,
+  ): ChronicleEvent {
+    const lineages: number[] = [];
+    for (const a of actors) if (!lineages.includes(a.lineage)) lineages.push(a.lineage);
+    const e: ChronicleEvent = {
+      id: this.nextEvent++,
+      day,
+      yearAS: yearOf(day),
+      type,
+      actors: actors.map((a) => a.id),
+      actorNames: actors.map((a) => a.name),
+      lineages,
+      place,
+      causes: causes.slice().sort((a, b) => b.weight - a.weight),
+      title: fitTitle(title),
+      text,
+      importance,
+      category,
+    };
+    this.pendingEvents.push(e);
+    for (const a of actors) {
+      a.events.unshift(e.id);
+      if (a.events.length > 20) a.events.length = 20;
+    }
+    for (const l of lineages) {
+      const ls = this.lin(l);
+      ls.events++;
+      this.milestone(ls, e);
+    }
+    return e;
+  }
+
+  /** Keep the lineage's life story for the Year-0 folio: firsts and great turns, never trivia. */
+  private milestone(l: LineageStats, e: ChronicleEvent): void {
+    const cap = MILESTONE_TYPE_CAP[e.type];
+    if (cap === undefined) return;
+    const used = l.milestoneTypes.get(e.type) ?? 0;
+    // Importance-3 events (kingdom/empire births and falls) always make the story; the rest by quota.
+    if (used >= cap && e.importance < 3) return;
+    l.milestoneTypes.set(e.type, used + 1);
+    l.milestones.push({ day: e.day, importance: e.importance + (used === 0 ? 1 : 0), text: e.text });
+    if (l.milestones.length > MILESTONE_KEEP) {
+      // Drop the least important (latest on ties) but never the first entry (the founding).
+      let worst = 1;
+      for (let i = 2; i < l.milestones.length; i++) if (l.milestones[i].importance <= l.milestones[worst].importance) worst = i;
+      l.milestones.splice(worst, 1);
+    }
+  }
+
+  private placeOf(p: Polity): Place {
+    const c = p.capital;
+    return c ? { lon: c.lon, lat: c.lat, name: c.name } : { lon: 0, lat: 0, name: "" };
+  }
+
+  private causeText(c: ChronicleCause[], n = 2): string {
+    const top = c
+      .slice()
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, n)
+      .map((x) => x.text);
+    return joinPt(top);
+  }
+
+  // =============================================================================================
+  // Daily: band roaming, exodus treks, the Silêncio
+  // =============================================================================================
+
+  daily(day: number): void {
+    if (this.ended) return;
+    if (day >= SILENCE_DAY) {
+      this.silence(day);
+      return;
+    }
+    const g = this.world.grid;
+    for (let i = 0; i < this.setl.length; i++) {
+      const s = this.setl[i];
+      if (!s.mobile || !s.alive) continue;
+      if (!s.trek && day >= s.nextRoam) {
+        const rng = this.rngFor("roam", s.id, day);
+        s.nextRoam = day + rng.int(55, 125);
+        let bestF = -1;
+        let bl = s.homeLon;
+        let bt = s.homeLat;
+        for (let t = 0; t < 6; t++) {
+          const r = rng.next() * T.BAND_ROAM_KM;
+          const a = rng.next() * 360;
+          const [lon, lat] = offsetKm(s.homeLon, s.homeLat, r * dcosDeg(a), r * dsinDeg(a));
+          const c = simCellOf(lon, lat);
+          if (!g.playable[c] || this.blocked[c] || g.land[c] < 140) continue;
+          const f = g.fertility[c] + rng.next() * 0.08;
+          if (f > bestF) {
+            bestF = f;
+            bl = lon;
+            bt = lat;
+          }
+        }
+        s.tLon = bl;
+        s.tLat = bt;
+        const homeF = g.fertility[simCellOf(s.homeLon, s.homeLat)];
+        if (bestF > homeF + 0.04 && rng.chance(0.3)) {
+          s.homeLon = bl;
+          s.homeLat = bt;
+        }
+      }
+      const speed = s.trek || T.BAND_SPEED_KM_DAY;
+      const cosL = Math.max(0.05, dcosDeg(s.lat));
+      const dx = wrapDLon(s.tLon - s.lon) * KM_PER_DEG * cosL;
+      const dy = (s.tLat - s.lat) * KM_PER_DEG;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < 0.5) {
+        if (s.trek) {
+          s.trek = 0;
+          s.homeLon = s.tLon;
+          s.homeLat = s.tLat;
+        }
+        continue;
+      }
+      const step = Math.min(speed, d);
+      s.lon = wrapDLon(s.lon + (dx / d) * step / (KM_PER_DEG * cosL));
+      s.lat = s.lat + ((dy / d) * step) / KM_PER_DEG;
+      const nc = simCellOf(s.lon, s.lat);
+      if (nc !== s.cell && !this.occ[nc]) {
+        if (this.occ[s.cell] === s.id) this.occ[s.cell] = 0;
+        this.occ[nc] = s.id;
+        s.cell = nc;
+      }
+    }
+  }
+
+  // =============================================================================================
+  // Influence
+  // =============================================================================================
+
+  fillEmitters(sink: { push(cell: number, polity: number, power: number): void }): void {
+    for (const p of this.alive) {
+      if (p.died) continue;
+      const reach = STAGE_REACH_DAYS[p.stage];
+      for (const s of p.settlements) {
+        let power = s.mobile ? 25 : s.stage === 0 ? 25 : s.stage === 1 ? 45 : s.stage === 2 ? 80 : s.stage === 3 ? 130 : 150;
+        if (s === p.capital && !s.mobile) power += 30;
+        // Authority: settlements far beyond reach project less (GDD §3 "Autoridade").
+        if (s.days > reach) power *= clamp(1.4 - (0.4 * s.days) / reach, 0.55, 1);
+        // Vigor: strong, young, Lume-fed crowns press their borders outward; tired ones give ground.
+        if (!s.mobile) power *= p.vigor;
+        sink.push(s.cell, p.id, power);
+      }
+    }
+  }
+
+  afterInfluence(day: number): void {
+    void day;
+    const field = this.world.field;
+    const absorbed: [Polity, Polity][] = [];
+    field.drainFlips((cell, from, to) => {
+      void from;
+      if (to && !this.cultureField[cell]) this.cultureField[cell] = this.polCulture[to];
+      const sid = this.occ[cell];
+      if (!sid || !to) return;
+      const s = this.setlById.get(sid);
+      if (!s || !s.alive || s.mobile || s.polity === to) return;
+      const owner = this.pol.get(s.polity);
+      const winner = this.pol.get(to);
+      if (!winner || winner.died || !owner || owner.died || winner.stage === "band") return; // bands take no towns
+      if (owner.capital === s) {
+        // A small polity whose capital falls under a stronger crown is absorbed whole.
+        if (owner.settlements.length <= T.ABSORB_MAX_SETTLEMENTS && POLITY_STAGE_INDEX[winner.stage] > POLITY_STAGE_INDEX[owner.stage]) {
+          absorbed.push([owner, winner]);
+        }
+        return;
+      }
+      this.moveSettlement(s, winner);
+    });
+    for (const [owner, winner] of absorbed) {
+      if (owner.died || winner.died) continue;
+      const at = this.placeOf(owner);
+      for (const s of owner.settlements.slice()) this.moveSettlement(s, winner);
+      this.polityEnds(owner, day, winner, at);
+    }
+    if (this.unrestDirty) {
+      const flags = field.flags;
+      for (const c of this.unrestCells) flags[c] &= ~64;
+      this.unrestCells = [];
+      for (const s of this.setl) {
+        if (!s.alive || s.lowMonths < 1) continue;
+        const x0 = s.cell % SIM_W;
+        const y0 = (s.cell - x0) / SIM_W;
+        for (let dy = -2; dy <= 2; dy++) {
+          const y = y0 + dy;
+          if (y < 0 || y >= SIM_H) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const c = y * SIM_W + ((x0 + dx + SIM_W) % SIM_W);
+            if (field.owner[c] === s.polity) {
+              flags[c] |= 64;
+              this.unrestCells.push(c);
+            }
+          }
+        }
+      }
+      this.unrestDirty = false;
+    }
+  }
+
+  // =============================================================================================
+  // Monthly: loyalty, Lume extraction and capture
+  // =============================================================================================
+
+  monthly(day: number): void {
+    if (this.ended || day >= SILENCE_DAY) return;
+    const g = this.world.grid;
+    let anyLow = false;
+    for (const p of this.alive) {
+      if (p.died || !p.capital) continue;
+      const reach = STAGE_REACH_DAYS[p.stage];
+      const capLinked = g.river[p.capital.cell] >= 3 || g.veio[p.capital.cell] > 40;
+      let unrest = 0;
+      for (const s of p.settlements) {
+        if (s === p.capital || p.settlements.length < 2) {
+          s.loyalty = Math.min(100, s.loyalty + 2);
+          s.lowMonths = 0;
+          continue;
+        }
+        const linked = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40) ? 1 : 0;
+        const d =
+          0.04 * p.legitimacy -
+          1.5 * Math.max(0, s.days / reach - 1) -
+          0.8 * T.CULTURE_LOYALTY_WEIGHT * this.cultDist(s.culture, p.culture) -
+          0.5 * p.overext +
+          linked;
+        const eq = T.LOYALTY_EQ_BASE + T.LOYALTY_EQ_GAIN * (d - 1.5);
+        s.loyalty = clamp(s.loyalty + (eq - s.loyalty) * T.LOYALTY_RATE, 0, 100);
+        if (s.loyalty < T.LOYALTY_LOW) {
+          s.lowMonths++;
+          anyLow = true;
+        } else s.lowMonths = Math.max(0, s.lowMonths - 2);
+        unrest += Math.max(0, (45 - s.loyalty) / 45);
+      }
+      p.unrest = p.settlements.length ? unrest / p.settlements.length : 0;
+    }
+    if (anyLow || this.unrestCells.length) this.unrestDirty = true;
+    this.lumeMonth(day);
+  }
+
+  private cultDist(a: number, b: number): number {
+    if (a === b || !a || !b) return 0;
+    const ca = this.cultureById.get(a);
+    const cb = this.cultureById.get(b);
+    if (!ca || !cb) return 1;
+    if (ca.parentId === b || cb.parentId === a || (ca.parentId && ca.parentId === cb.parentId)) return 0.4;
+    if (ca.lang.rootSeed === cb.lang.rootSeed) return 0.7;
+    return 1;
+  }
+
+  private lumeMonth(day: number): void {
+    const field = this.world.field;
+    const year = yearOf(day);
+    const rng = this.rngFor("lume", day);
+    for (const n of this.nasc) {
+      if (n.cell < 0) continue;
+      if (n.state === "apagada") {
+        if (n.relightDay && day >= n.relightDay && year > n.fadeYear) {
+          n.state = "plena";
+          n.live = T.LUME_RELIGHT_LIVE;
+          n.relightDay = 0;
+          const h = this.pol.get(field.owner[n.cell]);
+          this.emit(
+            day,
+            "nascenteRelit",
+            1,
+            "idea",
+            h && !h.died ? [h] : [],
+            { lon: n.lon, lat: n.lat, name: n.name },
+            [{ kind: "lume", text: "depois de décadas de escuro", weight: 1 }],
+            fitTitle(`Reacende ${this.nascArticle(n)}`, "Uma Nascente reacende"),
+            `${yearPhrase(year)}, depois de décadas de escuro, ${this.nascArticle(n)} voltou a brilhar.`,
+          );
+        }
+        continue;
+      }
+      // Minguante: once its turn comes the Nascente fades for good.
+      if (year <= n.fadeYear && n.fadeYear >= 0) n.fading = true;
+      const owner = field.owner[n.cell];
+      const holder = owner ? this.pol.get(owner) : undefined;
+      const h = holder && !holder.died ? holder : undefined;
+      if ((h?.id ?? 0) !== n.holder) {
+        n.holder = h?.id ?? 0;
+        if (h && n.live > 0.2 && h.stage !== "band" && (h.id !== n.announced || day - n.announcedDay > 60 * DAYS_PER_YEAR)) {
+          n.announced = h.id;
+          n.announcedDay = day;
+          const imp = POLITY_STAGE_INDEX[h.stage] >= 3 ? 2 : 1;
+          this.emit(
+            day,
+            "nascenteCaptured",
+            imp,
+            "idea",
+            [h],
+            { lon: n.lon, lat: n.lat, name: n.name },
+            [{ kind: "lume", text: "atraídos pelo ouro vivo", weight: 1 }],
+            `${short(h)} toma ${this.nascArticle(n)}`,
+            `${yearPhrase(year)}, ${withArticle(this.nm(h))} ${vb(this.nm(h), "estendeu", "estenderam")} suas terras sobre ${this.nascArticle(n)} e ${vb(this.nm(h), "passou", "passaram")} a beber do seu Lume.`,
+          );
+        }
+      }
+      if (n.fading) {
+        n.live -= T.MINGUANTE_FADE_PER_MONTH * (0.6 + rng.next() * 0.8);
+        if (n.live <= T.LUME_DARK_AT) {
+          n.live = 0;
+          n.state = "apagada";
+          n.relightDay = 0;
+          this.nascDark(n, day, h ?? null, true);
+          continue;
+        }
+      } else if (h) {
+        const core = (field.flags[n.cell] & 2) !== 0;
+        // Extraction slows as the Nascente dims, so only long, greedy holdings bleed it dry.
+        const take = Math.min(n.live, T.LUME_EXTRACT * (core ? 2 : 1) * T.LUME_STAGE_MULT[POLITY_STAGE_INDEX[h.stage]] * (0.35 + 0.65 * n.live));
+        n.live -= take;
+        const gain = take * n.power * T.LUME_UNITS * 12;
+        h.lume += gain;
+        h.lumeYear += gain;
+        if (year <= 100) n.recent += gain;
+        if (n.live <= T.LUME_DARK_AT) {
+          n.live = 0;
+          n.state = "apagada";
+          const yrs = rng.int(T.LUME_RELIGHT_YEARS[0], T.LUME_RELIGHT_YEARS[1]);
+          n.relightDay = day + yrs * DAYS_PER_YEAR;
+          this.nascDark(n, day, h, false);
+          continue;
+        }
+      } else n.live = Math.min(1, n.live + T.LUME_REGEN);
+      n.state = n.holder && n.live >= 0.5 ? "capturada" : n.live < 0.5 ? "esgotando" : "plena";
+    }
+  }
+
+  private nascFem(n: NascenteRec): boolean {
+    return n.type === "fornalha" || n.type === "agulha" || n.type === "fenda" || n.type === "cicatriz";
+  }
+
+  private nascArticle(n: NascenteRec): string {
+    return `${this.nascFem(n) ? "a" : "o"} ${n.name}`;
+  }
+
+  private nascDark(n: NascenteRec, day: number, h: Polity | null, minguante: boolean): void {
+    const year = yearOf(day);
+    const big = !!h && POLITY_STAGE_INDEX[h.stage] >= 3;
+    const art = this.nascArticle(n);
+    if (minguante) {
+      this.emit(
+        day,
+        "nascenteDepleted",
+        big ? 2 : 1,
+        "omen",
+        h ? [h] : [],
+        { lon: n.lon, lat: n.lat, name: n.name },
+        [{ kind: "fate", text: "no Minguante", weight: 1 }],
+        fitTitle(`Apaga-se ${art}`, "Uma Nascente se apaga"),
+        `${yearPhrase(year)}, no Minguante, ${art} apagou-se para sempre; ${h ? `${withArticle(this.nm(h))} viu o ouro escorrer das suas terras` : "ninguém estava lá para ver"}.`,
+      );
+    } else {
+      this.depletedCount++;
+      this.emit(
+        day,
+        "nascenteDepleted",
+        big ? 2 : 1,
+        "distant",
+        h ? [h] : [],
+        { lon: n.lon, lat: n.lat, name: n.name },
+        [{ kind: "lume", text: this.nascFem(n) ? "sangrada além da conta" : "sangrado além da conta", weight: 1 }],
+        fitTitle(`Esgota-se ${art}`, "Uma Nascente se esgota"),
+        `${yearPhrase(year)}, ${this.nascFem(n) ? "sangrada" : "sangrado"} além da conta ${h ? porName(this.nm(h)) : "por seus senhores"}, ${art} se apagou; ${this.nascFem(n) ? "ficará escura" : "ficará escuro"} por décadas.`,
+      );
+    }
+    for (const nu of this.numes) {
+      if (nu.nascenteId === n.id && minguante && nu.state === "vivo") {
+        nu.state = "apagado";
+        nu.vigor = 0;
+        this.culturesRev++;
+        const actors = nu.polityIds.map((id) => this.pol.get(id)).filter((x): x is Polity => !!x && !x.died);
+        this.emit(
+          day,
+          "numeFaded",
+          2,
+          "omen",
+          actors,
+          { lon: n.lon, lat: n.lat, name: n.name },
+          [{ kind: "fate", text: "com a sua Nascente apagada", weight: 1 }],
+          `${nu.name} se cala`,
+          `${yearPhrase(year)}, com ${art} ${this.nascFem(n) ? "apagada" : "apagado"}, ${nu.fullName}, deixou de responder às preces.`,
+        );
+      }
+    }
+  }
+
+  // =============================================================================================
+  // Yearly
+  // =============================================================================================
+
+  yearly(day: number): void {
+    if (this.ended || day >= SILENCE_DAY) return;
+    const year = yearOf(day);
+    const rng = this.rngFor("year", year);
+    const era = T.eraFactor(year);
+    this.scanTerritory(year);
+    this.demography(day, year, era, rng);
+    this.travel(year);
+    this.foundSettlements(day, year, rng);
+    this.governance(day, year, rng);
+    this.absorption(day, year, rng);
+    this.conquest(day, rng);
+    this.refreshAlive();
+    this.birthsExodus(day, year, rng);
+    this.birthsUnion(day, year, rng);
+    this.birthsSecession(day, year, rng);
+    this.birthsCollapse(day, year, rng);
+    this.birthsColony(day, year, rng);
+    this.identity(day, year, rng);
+    this.numesYear(day, year, rng);
+    this.timeline(day, year);
+    this.legacyYear();
+    for (const p of this.alive) if (!p.died && !p.settlements.length) this.polityEnds(p, day, null);
+    this.refreshAlive();
+  }
+
+  private scanTerritory(year: number): void {
+    const g = this.world.grid;
+    const owner = this.world.field.owner;
+    const fa = this.fertAcc;
+    const fo = this.foreignAcc;
+    for (const p of this.alive) {
+      fa[p.id] = 0;
+      fo[p.id] = 0;
+    }
+    const cf = this.cultureField;
+    for (let i = 0; i < this.playable.length; i++) {
+      const c = this.playable[i];
+      const o = owner[c];
+      if (!o) continue;
+      fa[o] += g.fertility[c];
+      const pc = this.polCulture[o];
+      if (!pc) continue;
+      const cur = cf[c];
+      if (!cur) {
+        cf[c] = pc;
+        continue;
+      }
+      if (cur === pc) continue;
+      if (hash01(c, year) >= (this.occ[c] ? T.CULTURE_TOWN_CHANCE : T.CULTURE_FRONT_CHANCE)) {
+        fo[o]++;
+        continue;
+      }
+      // The culture front creeps ~1 cell / 5 years from cells that already carry the crown's culture.
+      const x = c % SIM_W;
+      const l = c - x + ((x + SIM_W - 1) % SIM_W);
+      const r = c - x + ((x + 1) % SIM_W);
+      if (cf[l] === pc || cf[r] === pc || (c >= SIM_W && cf[c - SIM_W] === pc) || (c + SIM_W < SIM_CELLS && cf[c + SIM_W] === pc)) cf[c] = pc;
+      else fo[o]++;
+    }
+    for (const p of this.alive) {
+      p.foreignCells = fo[p.id];
+      p.fert = fa[p.id];
+      p.area = this.world.field.area[p.id] ?? 0;
+    }
+  }
+
+  private demography(day: number, year: number, era: number, rng: Rng): void {
+    const g = this.world.grid;
+    for (const p of this.alive) {
+      if (p.died) continue;
+      let urban = 0;
+      const cultPop = new Map<number, number>();
+      for (const s of p.settlements) {
+        if (!s.alive) continue;
+        s.culture = this.cultureField[s.cell] || s.culture;
+        const f3 = this.food3[s.cell];
+        const lumeHeld = this.nearNascente[s.cell] ? this.nasc[this.nearNascente[s.cell] - 1].holder === p.id : false;
+        let capPop: number;
+        let r: number;
+        if (s.mobile) {
+          capPop = T.BAND_CAP_BASE + f3 * T.BAND_CAP_FOOD;
+          r = T.BAND_GROWTH_R;
+        } else {
+          // Capitals live on tribute too: the more towns, the bigger the court.
+          const capMult = s === p.capital ? T.CAPITAL_CAP_MULT * (1 + Math.min(T.TRIBUTE_MAX, p.settlements.length / T.TRIBUTE_PER)) : T.TOWN_CAP_MULT;
+          capPop = Math.max(260, f3 * T.FOOD_PEOPLE * era * T.STAGE_SQRT[s.stage] * capMult * (lumeHeld ? 1.12 : 1));
+          r = T.GROWTH_R;
+        }
+        s.cap = capPop;
+        let pop = s.pop + r * s.pop * (1 - s.pop / capPop);
+        if (pop > capPop) pop -= (pop - capPop) * T.FAMINE_SHRINK * 4;
+        pop *= 1 + rng.range(-0.012, 0.012);
+        s.pop = Math.max(30, pop);
+        const prev = s.stage;
+        const ns = s.mobile ? 0 : this.stageForPop(s.pop, s.stage);
+        s.flags &= ~SETTLEMENT_FLAG.grew;
+        if (ns > prev) {
+          s.grewYear = year;
+          if (ns >= 3) {
+            this.emit(
+              day,
+              "cityGrew",
+              1,
+              "distant",
+              [p],
+              { lon: s.lon, lat: s.lat, name: s.name },
+              [{ kind: "growth", text: "com celeiros cheios", weight: 1 }],
+              `${s.name} torna-se ${SETTLEMENT_STAGE_LABEL[ns]}`,
+              `${yearPhrase(year)}, ${s.name}, ${ns === 4 ? "coração" : "joia"} ${deName(this.nm(p))}, passou de ${popPt(SETTLEMENT_STAGE_POP[ns])} almas e tornou-se ${ns === 4 ? "uma Grande Cidade" : "uma Cidade"}.`,
+            );
+          }
+        }
+        s.stage = ns;
+        // Settle the band where the land is good (or when it is simply too many to keep moving).
+        if (s.mobile && !s.trek && day - s.founded >= T.BAND_SETTLE_MIN_YEARS * DAYS_PER_YEAR && ((s.pop >= T.BAND_SETTLE_POP && g.fertility[s.cell] >= T.BAND_SETTLE_FERT) || s.pop >= T.BAND_SETTLE_POP * 1.7)) {
+          s.mobile = false;
+          s.style = this.styleAt(s.cell, false);
+          s.stage = this.stageForPop(s.pop, 0);
+          this.emit(
+            day,
+            "cityFounded",
+            1,
+            "idea",
+            [p],
+            { lon: s.lon, lat: s.lat, name: s.name },
+            [{ kind: "fertileLand", text: "numa terra que dava de comer", weight: 1 }],
+            `${short(p)} se assenta em ${s.name}`,
+            `${yearPhrase(year)}, ${withArticle(this.nm(p))} parou de vagar e ergueu as primeiras casas de ${s.name}, numa terra que dava de comer.`,
+          );
+        }
+        urban += s.pop;
+        cultPop.set(s.culture, (cultPop.get(s.culture) ?? 0) + s.pop);
+      }
+      p.urban = urban;
+      p.rural = p.stage === "band" ? 0 : p.fert * T.RURAL_PEOPLE * era;
+      p.pop = p.urban + p.rural;
+      let nc = 0;
+      for (const v of cultPop.values()) if (v >= urban * 0.05) nc++;
+      // Peoples under the crown: distinct settlement cultures, plus the not-yet-assimilated land.
+      p.cultures = Math.max(1, nc) + (p.area > 0 && p.foreignCells / p.area >= T.FOREIGN_LAND_SHARE ? 1 : 0);
+      if (p.capital && !p.capital.alive) p.capital = this.largest(p.settlements);
+      p.lumeIncome = p.lumeYear;
+      p.lumeYear = 0;
+    }
+  }
+
+  private travel(year: number): void {
+    const field = this.world.field;
+    for (const p of this.alive) {
+      if (p.died || !p.capital) continue;
+      // Staggered: every TRAVEL_EVERY years, or at once when the realm or its capital changed.
+      const key = p.capital.id * 4096 + p.settlements.length;
+      if (key === p.travelKey && (p.id + year) % T.TRAVEL_EVERY !== 0) continue;
+      p.travelKey = key;
+      const reach = STAGE_REACH_DAYS[p.stage];
+      const cap0 = p.capital;
+      let n = 0;
+      if (p.settlements.length > 1) n = field.travelDays(p.id, cap0.cell, reach * 4, this.tdCells, this.tdDays);
+      this.stamp++;
+      for (let i = 0; i < n; i++) {
+        this.dayGrid[this.tdCells[i]] = this.tdDays[i];
+        this.dayStamp[this.tdCells[i]] = this.stamp;
+      }
+      for (const s of p.settlements) {
+        if (s === cap0) {
+          s.days = 0;
+          continue;
+        }
+        s.days = this.dayStamp[s.cell] === this.stamp ? this.dayGrid[s.cell] : (kmBetween(s.lon, s.lat, cap0.lon, cap0.lat) / 15) * 1.15;
+      }
+    }
+  }
+
+  private freeAround(cell: number, r: number): boolean {
+    const x0 = cell % SIM_W;
+    const y0 = (cell - x0) / SIM_W;
+    for (let dy = -r; dy <= r; dy++) {
+      const y = y0 + dy;
+      if (y < 0 || y >= SIM_H) continue;
+      for (let dx = -r; dx <= r; dx++) if (this.occ[y * SIM_W + ((x0 + dx + SIM_W) % SIM_W)]) return false;
+    }
+    return true;
+  }
+
+  private foundSettlements(day: number, year: number, rng: Rng): void {
+    const g = this.world.grid;
+    const owner = this.world.field.owner;
+    let total = this.setl.length;
+    if (total >= T.MAX_SETTLEMENTS * T.SETTLEMENT_TURNOVER_AT) {
+      // Slot turnover near the cap: the smallest hamlets of crowded realms fade into the countryside.
+      for (const s of this.setl) {
+        if (!s.alive || s.mobile || s.stage > 0 || s.pop > SETTLEMENT_STAGE_POP[1] * 0.9) continue;
+        const p = this.pol.get(s.polity);
+        if (!p || p.capital === s || p.settlements.length < 4 || !rng.chance(T.HAMLET_FADE_CHANCE)) continue;
+        this.killSettlement(s);
+        total--;
+      }
+    }
+    for (const p of this.alive) {
+      if (p.died || p.stage === "band") continue;
+      // A crown that cannot govern more villages stops budding them (growth then needs a higher stage).
+      if (p.settlements.length >= T.CAPACITY_SETTLEMENTS[POLITY_STAGE_INDEX[p.stage]] * T.FOUND_CAPACITY_SLACK) continue;
+      const list = p.settlements.slice();
+      for (const s of list) {
+        if (total >= T.MAX_SETTLEMENTS) return;
+        if (s.mobile || s.stage < 1 || s.pop < T.FOUND_MIN_SOURCE_POP) continue;
+        // Daughter villages bud off big or crowded settlements (fission of the hamlet).
+        const crowd = s.pop / Math.max(1, s.cap);
+        const chance = T.FOUND_CHANCE * Math.min(1.6, s.pop / T.FOUND_POP_REF) * (0.4 + Math.min(1, crowd / T.FOUND_PRESSURE));
+        if (!rng.chance(chance)) continue;
+        for (let t = 0; t < 8; t++) {
+          const r = rng.range(T.FOUND_KM[0], T.FOUND_KM[1]);
+          const a = rng.next() * 360;
+          const [lon, lat] = offsetKm(s.lon, s.lat, r * dcosDeg(a), r * dsinDeg(a));
+          const c = simCellOf(lon, lat);
+          if (!g.playable[c] || this.blocked[c] || g.fertility[c] < T.FOUND_MIN_FERT || g.land[c] < 150) continue;
+          if (owner[c] !== 0 && owner[c] !== p.id) continue;
+          if (!this.freeAround(c, 1)) continue;
+          const pop = Math.max(T.FOUND_POP, s.pop * T.FOUND_SHARE);
+          s.pop -= pop;
+          this.addSettlement(p, lon, lat, pop, day, false);
+          total++;
+          break;
+        }
+      }
+    }
+    void year;
+  }
+
+  private governance(day: number, year: number, rng: Rng): void {
+    for (const p of this.alive) {
+      if (p.died || !p.capital) continue;
+      const si = POLITY_STAGE_INDEX[p.stage];
+      const age = (day - p.born) / DAYS_PER_YEAR;
+      p.capacity = T.CAPACITY_SETTLEMENTS[si] * (0.6 + p.legitimacy / 125);
+      p.overext = Math.max(0, p.settlements.length / Math.max(1, p.capacity) - 1);
+      let famine = 0;
+      let foreign = 0;
+      for (const s of p.settlements) {
+        if (s.pop > s.cap * 1.02) famine += s.pop;
+        if (this.cultDist(s.culture, p.culture) >= 0.7) foreign += s.pop;
+      }
+      const famineFrac = p.urban ? famine / p.urban : 0;
+      const foreignFrac = p.urban ? foreign / p.urban : 0;
+      // A new house on the throne restarts the clock of dynastic fatigue (silent in M1: no dynasty play).
+      if (p.legitimacy < T.RENEWAL_LEGIT && rng.chance(T.RENEWAL_CHANCE)) {
+        p.dynastyDay = day;
+        p.legitimacy = T.RENEWAL_TO;
+      }
+      // Succession crises, bad harvests, a weak heir: legitimacy can fall suddenly (silent in M1).
+      if (p.stage !== "band" && rng.chance(T.CRISIS_CHANCE)) p.legitimacy = Math.max(0, p.legitimacy - T.CRISIS_HIT);
+      const reign = (day - p.dynastyDay) / DAYS_PER_YEAR;
+      const fatigue = clamp((reign - T.LEGIT_FATIGUE_START) / T.LEGIT_FATIGUE_PER_YEARS, 0, T.LEGIT_FATIGUE_MAX);
+      const target =
+        52 +
+        (p.nume ? 10 : 0) +
+        Math.min(10, p.lumeIncome / 40) +
+        (p.capital.stage >= 3 ? 5 : 0) -
+        22 * Math.min(1, p.overext) -
+        12 * famineFrac -
+        fatigue;
+      p.legitimacy = clamp(p.legitimacy + 0.15 * (target - p.legitimacy) + rng.range(-2.5, 2.5), 0, 100);
+      const ctarget = T.COHESION_BASE - 50 * foreignFrac - 15 * Math.min(1, p.overext) + Math.min(8, age / 40) - 30 * p.unrest;
+      p.cohesion = clamp(p.cohesion + 0.1 * (ctarget - p.cohesion) + rng.range(-1.5, 1.5), 0, 100);
+      if (p.cohesion >= 60) this.lin(p.lineage).cohesionYears++;
+      this.vigorYear(p, day, reign, rng);
+      if (!p.literate) {
+        for (const s of p.settlements) {
+          if (s.pop >= T.KINGDOM_TOWN_POP && (day - s.founded) / DAYS_PER_YEAR >= T.KINGDOM_WRITING_YEARS) {
+            p.literate = true;
+            break;
+          }
+        }
+        if (age >= T.KINGDOM_WRITING_YEARS && this.largest(p.settlements)!.pop >= T.KINGDOM_TOWN_POP) p.literate = true;
+      }
+      // Stage changes (GDD §4 thresholds, simplified).
+      const n = p.settlements.length;
+      const big = this.largest(p.settlements)!.pop;
+      const anyMobile = p.settlements.some((s) => s.mobile);
+      let next = p.stage;
+      if (p.stage === "band" && !anyMobile && p.pop >= T.TRIBE_POP && big >= SETTLEMENT_STAGE_POP[1]) next = "tribe";
+      else if (p.stage === "tribe" && n >= T.CHIEFDOM_SETTLEMENTS && p.pop >= T.CHIEFDOM_POP && p.legitimacy >= T.CHIEFDOM_LEGITIMACY) next = "chiefdom";
+      else if (
+        p.stage === "chiefdom" &&
+        big >= T.KINGDOM_TOWN_POP &&
+        n >= T.KINGDOM_SETTLEMENTS &&
+        p.literate &&
+        p.legitimacy >= T.KINGDOM_LEGITIMACY &&
+        (age >= T.KINGDOM_MIN_AGE_YEARS || (p.parentId !== 0 && POLITY_STAGE_INDEX[this.pol.get(p.parentId)?.stage ?? "band"] >= 3))
+      )
+        next = "kingdom";
+      else if (p.stage === "kingdom" && p.pop >= T.EMPIRE_POP && (p.cultures >= T.EMPIRE_CULTURES || n >= T.EMPIRE_SUBJECT_SETTLEMENTS)) next = "empire";
+      else if (p.stage === "empire" && p.pop < T.EMPIRE_POP * 0.55) next = "kingdom";
+      else if (p.stage === "kingdom" && (n < 4 || p.pop < 35_000)) next = "chiefdom";
+      else if (p.stage === "chiefdom" && (n < 2 || p.pop < 9_000)) next = "tribe";
+      if (next !== p.stage && (day - p.stageDay) / DAYS_PER_YEAR >= T.STAGE_MIN_YEARS) this.changeStage(p, next, day, year);
+    }
+  }
+
+  /**
+   * Expansion drive (x emitter power): legitimacy, people, Lume income and a slow seeded ambition cycle
+   * per crown, minus overextension and unrest. Also the stagnation breaker: a realm whose shape has not
+   * changed for centuries grows brittle (rising odds of a great crisis that opens it to collapse,
+   * secession or conquest).
+   */
+  private vigorYear(p: Polity, day: number, reign: number, rng: Rng): void {
+    if (p.stage === "band") {
+      p.vigor = 1;
+      return;
+    }
+    const period = T.AMBITION_PERIOD[0] + hash01(p.id, 7) * (T.AMBITION_PERIOD[1] - T.AMBITION_PERIOD[0]);
+    const age = (day - p.born) / DAYS_PER_YEAR;
+    const ambition = 1 + T.AMBITION_AMP * dsinDeg((360 * age) / period + hash01(p.id, 13) * 360);
+    const legit = 0.7 + p.legitimacy / 165;
+    const people = clamp(1 + 0.1 * (dlog(Math.max(1, p.pop) / 200_000) / 2.302585093), 0.8, 1.25);
+    const lume = 1 + Math.min(0.2, p.lumeIncome / 300);
+    const young = reign < T.YOUNG_REIGN_YEARS ? 1 + T.YOUNG_REIGN_BONUS : 1;
+    const strain = (1 - 0.3 * Math.min(1, p.overext)) * (1 - 0.3 * Math.min(1, p.unrest));
+    const raw = clamp(ambition * legit * people * lume * young * strain, T.VIGOR_MIN, T.VIGOR_MAX);
+    // Quantized with hysteresis: every emitter change wakes the influence field around it, so the
+    // drive moves in rare steps (once every decade or two per crown), not every year.
+    if (Math.abs(raw - p.vigor) >= T.VIGOR_STEP) p.vigor = Math.round(raw / T.VIGOR_STEP) * T.VIGOR_STEP;
+
+    // Stagnation breaker.
+    const area = p.area;
+    const n = p.settlements.length;
+    const moved =
+      Math.abs(area - p.refArea) > T.STAGNANT_CHANGE * Math.max(8, p.refArea) ||
+      Math.abs(n - p.refSettlements) > T.STAGNANT_CHANGE * Math.max(3, p.refSettlements);
+    if (moved) {
+      p.refArea = area;
+      p.refSettlements = n;
+      p.shapeDay = day;
+      return;
+    }
+    const still = (day - p.shapeDay) / DAYS_PER_YEAR - T.STAGNANT_YEARS;
+    if (still <= 0 || POLITY_STAGE_INDEX[p.stage] < 2) return;
+    if (!rng.chance(Math.min(0.05, (T.STAGNANT_CHANCE_PER_CENTURY * still) / 100))) return;
+    // A great crisis: a contested succession, a failed harvest, a court that no longer answers.
+    p.legitimacy = Math.max(0, p.legitimacy - T.STAGNANT_LEGIT_HIT);
+    p.cohesion = Math.max(0, p.cohesion - T.STAGNANT_COHESION_HIT);
+    for (const s of p.settlements) if (s !== p.capital) s.loyalty = Math.max(0, s.loyalty - 15);
+    p.shapeDay = day;
+  }
+
+  /** A vigorous kingdom+ swallows a much weaker neighbouring realm whole (stamp). */
+  private conquest(day: number, rng: Rng): void {
+    const list = this.alive.slice();
+    for (const q of list) {
+      if (q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < 3 || q.vigor < T.CONQUEST_MIN_VIGOR) continue;
+      if (q.legitimacy < 38 || q.overext > 0.35) continue;
+      if ((day - q.lastConquest) / DAYS_PER_YEAR < T.CONQUEST_COOLDOWN_YEARS) continue;
+      if (!rng.chance(T.CONQUEST_CHANCE * (q.vigor - 1) * 4)) continue;
+      const qc = q.capital;
+      let best: Polity | null = null;
+      let bestScore = 0;
+      for (const p of this.alive) {
+        if (p === q || p.died || !p.capital || p.settlements.length > T.CONQUEST_MAX_SETTLEMENTS) continue;
+        if (POLITY_STAGE_INDEX[p.stage] > POLITY_STAGE_INDEX[q.stage] || p.settlements.some((s) => s.mobile)) continue;
+        if (q.pop < p.pop * T.CONQUEST_RATIO || p.vigor > q.vigor * 0.85) continue;
+        if ((day - p.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
+        const km = kmBetween(qc.lon, qc.lat, p.capital.lon, p.capital.lat);
+        if (km > T.CONQUEST_KM) continue;
+        const score = (q.pop / p.pop) * (1 - km / (T.CONQUEST_KM * 1.2)) * (q.vigor - p.vigor + 0.2);
+        if (score > bestScore) {
+          bestScore = score;
+          best = p;
+        }
+      }
+      if (!best) continue;
+      const cells: number[] = [];
+      this.collectCells(best, cells);
+      if (!cells.length || !this.touches(cells, q.id)) continue;
+      q.lastConquest = day;
+      const at = this.placeOf(best);
+      for (const s of best.settlements.slice()) this.moveSettlement(s, q);
+      this.world.field.assign(cells, cells.length, q.id, 35);
+      const ev = this.polityEnds(best, day, q, at);
+      this.pendingTransfers.push({
+        kind: "stamp",
+        day,
+        polityId: q.id,
+        fromIds: [best.id],
+        lon: at.lon,
+        lat: at.lat,
+        radiusKm: Math.round(Math.sqrt(cells.length / 3.14159) * 39 + 20),
+        eventId: ev.id,
+      });
+      this.aggregate(q);
+    }
+  }
+
+  /** True if any of `cells` has a 4-neighbour owned by `polity` (shared border). */
+  private touches(cells: readonly number[], polity: number): boolean {
+    const owner = this.world.field.owner;
+    for (const c of cells) {
+      const x = c % SIM_W;
+      if (owner[c - x + ((x + 1) % SIM_W)] === polity || owner[c - x + ((x + SIM_W - 1) % SIM_W)] === polity) return true;
+      if (c >= SIM_W && owner[c - SIM_W] === polity) return true;
+      if (c + SIM_W < SIM_CELLS && owner[c + SIM_W] === polity) return true;
+    }
+    return false;
+  }
+
+  /** Small polities fall under the sway of a much stronger neighbour (vassalage; stamp). */
+  private absorption(day: number, year: number, rng: Rng): void {
+    for (const p of this.alive) {
+      if (p.died || !p.capital || p.settlements.length > T.ABSORB_SMALL || POLITY_STAGE_INDEX[p.stage] > 3) continue;
+      if ((day - p.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS || p.settlements.some((s) => s.mobile)) continue;
+      const pc = p.capital;
+      let best: Polity | null = null;
+      let bestScore = 0;
+      for (const q of this.alive) {
+        if (q === p || q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < Math.max(2, POLITY_STAGE_INDEX[p.stage])) continue;
+        if (q.pop < p.pop * T.ABSORB_RATIO || q.overext > 0.6) continue;
+        const km = kmBetween(pc.lon, pc.lat, q.capital.lon, q.capital.lat);
+        if (km > T.ABSORB_KM) continue;
+        const score = (q.pop / p.pop) * (1 - km / (T.ABSORB_KM * 1.2)) * (this.cultDist(p.culture, q.culture) <= 0.4 ? 1 : 0.35);
+        if (score > bestScore) {
+          bestScore = score;
+          best = q;
+        }
+      }
+      if (!best) continue;
+      const kin = this.cultDist(p.culture, best.culture) <= 0.4;
+      if (!rng.chance(T.ABSORB_CHANCE * (kin ? 1 : 0.35) * clamp(best.legitimacy / 55, 0.3, 1.3))) continue;
+      const at = this.placeOf(p);
+      const cells: number[] = [];
+      this.collectCells(p, cells);
+      for (const s of p.settlements.slice()) this.moveSettlement(s, best);
+      this.world.field.assign(cells, cells.length, best.id, 35);
+      const ev = this.polityEnds(p, day, best, at);
+      this.pendingTransfers.push({
+        kind: "stamp",
+        day,
+        polityId: best.id,
+        fromIds: [p.id],
+        lon: at.lon,
+        lat: at.lat,
+        radiusKm: Math.round(Math.sqrt(cells.length / 3.14159) * 39 + 20),
+        eventId: ev.id,
+      });
+    }
+    void year;
+  }
+
+  private changeStage(p: Polity, next: PolityStage, day: number, year: number): void {
+    const before = this.nm(p);
+    const up = POLITY_STAGE_INDEX[next] > POLITY_STAGE_INDEX[p.stage];
+    p.stage = next;
+    p.stageDay = day;
+    this.reached.add(next);
+    const after = this.rename(p);
+    const si = POLITY_STAGE_INDEX[next];
+    const imp: 0 | 1 | 2 | 3 = up ? (si >= 4 ? 3 : si === 3 ? 2 : 1) : si >= 3 ? 2 : si === 2 ? 1 : 0;
+    const cap0 = p.capital!;
+    const causes: ChronicleCause[] = [];
+    let why = "";
+    if (up) {
+      if (next === "tribe") {
+        causes.push({ kind: "growth", text: `com ${popPt(p.pop)} almas`, weight: 1 });
+        why = `já com ${popPt(p.pop)} almas e casas de pedra e barro`;
+      } else if (next === "chiefdom") {
+        causes.push({ kind: "dominantLeader", text: "sob um chefe de grande prestígio", weight: 1 });
+        why = `com ${countPt(p.settlements.length, false)} povoados sob um chefe de grande prestígio`;
+      } else if (next === "kingdom") {
+        causes.push({ kind: "growth", text: `com ${cap0.name} passando de 5 mil almas`, weight: 0.6 });
+        causes.push({ kind: "growth", text: "e a escrita em uso", weight: 0.5 });
+        why = `com ${cap0.name} passando de cinco mil almas e a escrita em uso`;
+      } else {
+        causes.push({ kind: "growth", text: `governando ${popPt(p.pop)} de almas de vários povos`, weight: 1 });
+        why = `governando ${popPt(p.pop)} de almas${p.cultures > 1 ? ` de ${countPt(p.cultures, false)} povos` : ` e ${countPt(p.settlements.length, false)} cidades`}`;
+      }
+    } else {
+      causes.push({ kind: "legitimacy", text: "minguando em gente e terras", weight: 1 });
+      why = "minguando em gente e terras";
+    }
+    const sameName = before.name === after.name;
+    const STAGE_NOUN: Record<PolityStage, string> = { band: "um bando", tribe: "uma tribo", chiefdom: "uma chefia", kingdom: "um reino", empire: "um império" };
+    const verb = up ? vb(before, "tornou-se", "tornaram-se") : vb(before, "voltou a ser", "voltaram a ser");
+    this.emit(
+      day,
+      up ? "stageUp" : "stageDown",
+      imp,
+      up ? (si >= 3 ? "civBirth" : "idea") : "distant",
+      [p],
+      this.placeOf(p),
+      causes,
+      up
+        ? sameName
+          ? fitTitle(`${short(p)} torna-se ${POLITY_STAGE_LABEL[next]}`, `Ascensão de ${short(p)}`)
+          : fitTitle(`${plural(after) ? "Nascem" : "Nasce"} ${withArticle(after)}`, `${short(p)} torna-se ${POLITY_STAGE_LABEL[next]}`)
+        : fitTitle(`${short(p)} volta a ser ${POLITY_STAGE_LABEL[next]}`, `Declínio de ${short(p)}`),
+      `${yearPhrase(year)}, ${withArticle(before)}, ${why}, ${verb} ${sameName ? STAGE_NOUN[next] : withArticle(after)}.`,
+    );
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Births
+  // ---------------------------------------------------------------------------------------------
+
+  private landPath(lonA: number, latA: number, lonB: number, latB: number, maxSeaKm: number): boolean {
+    const g = this.world.grid;
+    const d = kmBetween(lonA, latA, lonB, latB);
+    const steps = Math.max(2, Math.ceil(d / 30));
+    const dl = wrapDLon(lonB - lonA);
+    let sea = 0;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const c = simCellOf(lonA + dl * t, latA + (latB - latA) * t);
+      if (g.land[c] < 100) {
+        sea += d / steps;
+        if (sea > maxSeaKm) return false;
+      } else sea = 0;
+    }
+    return true;
+  }
+
+  private findSite(
+    rng: Rng,
+    lon: number,
+    lat: number,
+    km: readonly [number, number],
+    minFert: number,
+    maxSeaKm: number,
+    tries: number,
+  ): { lon: number; lat: number; cell: number } | null {
+    const g = this.world.grid;
+    const owner = this.world.field.owner;
+    let best: { lon: number; lat: number; cell: number } | null = null;
+    let bestScore = -1;
+    let valid = 0;
+    for (let t = 0; t < tries && valid < 8; t++) {
+      const r = rng.range(km[0], km[1]);
+      const a = rng.next() * 360;
+      const [tl, tt] = offsetKm(lon, lat, r * dcosDeg(a), r * dsinDeg(a));
+      const c = simCellOf(tl, tt);
+      if (!g.playable[c] || this.blocked[c] || g.fertility[c] < minFert || g.land[c] < 160 || owner[c] !== 0) continue;
+      if (!this.freeAround(c, 3)) continue;
+      if (!this.landPath(lon, lat, tl, tt, maxSeaKm)) continue;
+      valid++;
+      const score = g.fertility[c] + rng.next() * 0.15;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { lon: tl, lat: tt, cell: c };
+      }
+    }
+    return best;
+  }
+
+  private birthsExodus(day: number, year: number, rng: Rng): void {
+    if (this.alive.length >= T.SOFT_ALIVE) return;
+    const g = this.world.grid;
+    const list = this.alive.slice();
+    for (const p of list) {
+      if (p.died || (p.stage !== "band" && p.stage !== "tribe") || !p.capital) continue;
+      if (this.alive.length >= T.SOFT_ALIVE) return;
+      if ((day - p.lastExodus) / DAYS_PER_YEAR < T.EXODUS_COOLDOWN_YEARS) continue;
+      const src = this.largest(p.settlements)!;
+      if (src.trek || src.pop < (p.stage === "band" ? 380 : 1200)) continue;
+      const crowd = src.pop / Math.max(1, src.cap);
+      if (!rng.chance(T.EXODUS_CHANCE * clamp((crowd - T.EXODUS_CROWD) / (1 - T.EXODUS_CROWD), 0.08, 1))) continue;
+      const site = this.findSite(rng, src.lon, src.lat, T.EXODUS_KM, 0.2, T.LAND_SEA_KM, 40);
+      if (!site) {
+        p.lastExodus = day - (T.EXODUS_COOLDOWN_YEARS - 5) * DAYS_PER_YEAR;
+        continue;
+      }
+      p.lastExodus = day;
+      const cult = this.cultureById.get(p.culture)!;
+      const child = this.createPolity({
+        rng,
+        day,
+        parent: p,
+        culture: p.culture,
+        stage: "band",
+        birth: "exodus",
+        style: "plain",
+        root: word(cult.lang, `p:${this.nextPolity}`),
+        colorBase: p.color,
+        hue: [20, 40],
+        flag: kinFlag(rng, p.flag, this.envAt(site.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
+        near: { lon: site.lon, lat: site.lat },
+      });
+      const pop = Math.max(150, src.pop * T.EXODUS_SHARE);
+      src.pop -= pop;
+      const s = this.addSettlement(child, src.lon, src.lat, pop, day, true, true);
+      s.tLon = site.lon;
+      s.tLat = site.lat;
+      s.trek = T.TREK_SPEED_KM_DAY;
+      const km = Math.round(kmBetween(src.lon, src.lat, site.lon, site.lat) / 10) * 10;
+      const dir = compassPt(src.lon, src.lat, site.lon, site.lat);
+      const causes: ChronicleCause[] = [
+        { kind: "overpopulation", text: "apertadas numa terra que já não as sustentava", weight: 0.8 },
+        { kind: "fertileLand", text: `em busca de terras ${g.fertility[site.cell] > 0.5 ? "férteis" : "livres"}`, weight: 0.5 },
+      ];
+      const cn = this.nm(child);
+      this.emit(
+        day,
+        "exodus",
+        2,
+        "civBirth",
+        [child, p],
+        { lon: site.lon, lat: site.lat, name: landNameish(this, site.lon, site.lat) },
+        causes,
+        fitTitle(`Êxodo: nasce ${withArticle(cn)}`, `Êxodo: nasce o povo de ${child.root}`),
+        `${yearPhrase(year)}, famílias ${deName(this.nm(p))}, ${this.causeText(causes)}, partiram rumo ao ${dir} e, a ${km} km dali, tornaram-se ${withArticle(cn)}.`,
+      );
+    }
+  }
+
+  private birthsUnion(day: number, year: number, rng: Rng): void {
+    const used = new Set<number>();
+    const tribes = this.alive.filter((p) => !p.died && p.stage === "tribe" && p.capital && (day - p.born) / DAYS_PER_YEAR >= 30);
+    tribes.sort((a, b) => b.pop - a.pop || a.id - b.id);
+    for (const D of tribes) {
+      if (used.has(D.id) || D.died) continue;
+      const dc = D.capital!;
+      const members = tribes.filter(
+        (t) => t !== D && !used.has(t.id) && !t.died && this.cultDist(t.culture, D.culture) <= 0.4 && kmBetween(dc.lon, dc.lat, t.capital!.lon, t.capital!.lat) <= T.UNION_KM,
+      );
+      if (members.length + 1 < T.UNION_MIN_TRIBES) continue;
+      members.sort((a, b) => b.pop - a.pop || a.id - b.id);
+      const group = [D, ...members.slice(0, 4)];
+      const mean = members.reduce((s, m) => s + m.pop, 0) / members.length;
+      const dominant = D.pop >= mean * 1.25;
+      let threat: Polity | null = null;
+      for (const q of this.alive) {
+        if (q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < 2 || this.cultDist(q.culture, D.culture) <= 0.4) continue;
+        if (q.pop >= D.pop && kmBetween(dc.lon, dc.lat, q.capital.lon, q.capital.lat) <= T.UNION_THREAT_KM) {
+          threat = q;
+          break;
+        }
+      }
+      if (!dominant && !threat) continue;
+      if (!rng.chance(T.UNION_CHANCE)) continue;
+      for (const m of group) used.add(m.id);
+      const second = group[1];
+      const joined = `${D.root}-${second.root}`;
+      const root = joined.length <= 13 && isAcceptableName(joined) ? joined : D.root;
+      const cult = this.cultureById.get(D.culture)!;
+      const u = this.createPolity({
+        rng,
+        day,
+        parent: D,
+        culture: D.culture,
+        stage: "tribe",
+        birth: "tribalUnion",
+        style: "union",
+        root,
+        colorBase: D.color,
+        hue: [20, 40],
+        flag: unionFlag(rng, group.map((m) => m.flag), year > T.TOTEMIC_UNTIL_YEAR_AS),
+        near: { lon: dc.lon, lat: dc.lat },
+        nume: group.find((m) => m.nume)?.nume ?? 0,
+      });
+      u.literate = group.some((m) => m.literate);
+      const oldNames = group.map((m) => m.root);
+      const leader = personName(cult.lang, `leader:${u.id}`);
+      const cells: number[] = [];
+      for (const m of group) {
+        this.collectCells(m, cells);
+        for (const s of m.settlements.slice()) this.moveSettlement(s, u);
+      }
+      u.capital = dc;
+      this.world.field.assign(cells, cells.length, u.id, 40);
+      for (const m of group) this.killPolity(m, day);
+      this.aggregate(u);
+      if (u.pop >= T.CHIEFDOM_POP && u.settlements.length >= T.CHIEFDOM_SETTLEMENTS) {
+        u.stage = "chiefdom";
+        this.rename(u);
+      }
+      const causes: ChronicleCause[] = [];
+      if (dominant) causes.push({ kind: "dominantLeader", text: `sob a mão firme de ${leader}`, weight: 0.8 });
+      if (threat) causes.push({ kind: "externalThreat", text: `temendo o avanço ${deName(this.nm(threat))}`, weight: 0.9 });
+      const un = this.nm(u);
+      const ev = this.emit(
+        day,
+        "tribalUnion",
+        2,
+        "civBirth",
+        [u, ...group],
+        { lon: dc.lon, lat: dc.lat, name: dc.name },
+        causes,
+        `${plural(un) ? "Nascem" : "Nasce"} ${withArticle(un)}`,
+        `${yearPhrase(year)}, ${this.causeText(causes)}, as tribos de ${joinPt(oldNames)} juraram-se um só povo: ${plural(un) ? "nasceram" : "nasceu"} ${withArticle(un)}.`,
+      );
+      this.pendingTransfers.push({
+        kind: "stamp",
+        day,
+        polityId: u.id,
+        fromIds: group.map((m) => m.id),
+        lon: dc.lon,
+        lat: dc.lat,
+        radiusKm: Math.round(Math.sqrt(cells.length / 3.14159) * 39 + 30),
+        eventId: ev.id,
+      });
+    }
+    if (used.size) this.refreshAlive();
+  }
+
+  /** Cells owned by `p` around its settlements (bbox scan). */
+  private collectCells(p: Polity, out: number[]): void {
+    const owner = this.world.field.owner;
+    if (!p.capital) return;
+    const cx = p.capital.cell % SIM_W;
+    const cy = (p.capital.cell - cx) / SIM_W;
+    let rx = 6;
+    let ry = 6;
+    for (const s of p.settlements) {
+      const x = s.cell % SIM_W;
+      const y = (s.cell - x) / SIM_W;
+      let dx = Math.abs(x - cx);
+      if (dx > SIM_W / 2) dx = SIM_W - dx;
+      rx = Math.max(rx, dx + 16);
+      ry = Math.max(ry, Math.abs(y - cy) + 16);
+    }
+    rx = Math.min(rx, SIM_W / 2);
+    for (let y = Math.max(0, cy - ry); y <= Math.min(SIM_H - 1, cy + ry); y++) {
+      for (let dx = -rx; dx < rx; dx++) {
+        const c = y * SIM_W + ((cx + dx + SIM_W * 2) % SIM_W);
+        if (owner[c] === p.id) out.push(c);
+      }
+    }
+  }
+
+  /** Split the mother's cells by nearest site (Voronoi in km). Returns cells per group index. */
+  private voronoi(mother: Polity, sites: { s: Settlement; group: number }[], groups: number, maxKm: number): number[][] {
+    const cells: number[] = [];
+    this.collectCells(mother, cells);
+    const out: number[][] = [];
+    for (let i = 0; i < groups; i++) out.push([]);
+    const g = this.world.grid;
+    for (const c of cells) {
+      const x = c % SIM_W;
+      const y = (c - x) / SIM_W;
+      const kx = g.cellKmX[y];
+      let best = -1;
+      let bestD = Infinity;
+      for (const st of sites) {
+        const sx = st.s.cell % SIM_W;
+        const sy = (st.s.cell - sx) / SIM_W;
+        let dx = Math.abs(x - sx);
+        if (dx > SIM_W / 2) dx = SIM_W - dx;
+        const ex = dx * kx;
+        const ey = (y - sy) * g.cellKmY;
+        const d = ex * ex + ey * ey;
+        if (d < bestD) {
+          bestD = d;
+          best = st.group;
+        }
+      }
+      if (best >= 0 && bestD <= maxKm * maxKm) out[best].push(c);
+    }
+    return out;
+  }
+
+  private aggregate(p: Polity): void {
+    let urban = 0;
+    for (const s of p.settlements) urban += s.pop;
+    p.urban = urban;
+    p.area = this.world.field.area[p.id] ?? p.area;
+    p.pop = urban + p.rural;
+  }
+
+  private birthsSecession(day: number, year: number, rng: Rng): void {
+    const list = this.alive.slice();
+    for (const m of list) {
+      if (m.died || !m.capital || m.settlements.length < 2) continue;
+      const low = m.settlements.filter((s) => s !== m.capital && s.lowMonths >= T.UNREST_NOTICE_MONTHS);
+      if (!low.length) {
+        m.unrestAnnounced = false;
+        continue;
+      }
+      if (!m.unrestAnnounced && day - m.unrestDay > T.UNREST_REANNOUNCE_YEARS * DAYS_PER_YEAR) {
+        m.unrestAnnounced = true;
+        m.unrestDay = day;
+        const s0 = this.largest(low)!;
+        this.emit(
+          day,
+          "unrest",
+          1,
+          "revolt",
+          [m],
+          { lon: s0.lon, lat: s0.lat, name: s0.name },
+          [{ kind: "distance", text: "longe demais da capital", weight: 0.5 }],
+          fitTitle(`Fermenta a revolta em ${s0.name}`, "Fermenta uma revolta"),
+          `${yearPhrase(year)}, em ${s0.name} e arredores murmura-se contra ${withArticle(this.nm(m))}; o povo já não paga o tributo de bom grado.`,
+        );
+      }
+      if (this.alive.length >= T.MAX_ALIVE) continue;
+      if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
+      const ready = low.filter((s) => s.lowMonths >= T.LOYALTY_LOW_MONTHS);
+      if (!ready.length) continue;
+      // Flood-fill: restless settlements within reach of each other form one group.
+      const groups: Settlement[][] = [];
+      const seen = new Set<number>();
+      for (const s of ready) {
+        if (seen.has(s.id)) continue;
+        const grp = [s];
+        seen.add(s.id);
+        for (let k = 0; k < grp.length; k++) {
+          for (const o of ready) {
+            if (seen.has(o.id)) continue;
+            if (kmBetween(grp[k].lon, grp[k].lat, o.lon, o.lat) <= T.SECESSION_GROUP_KM) {
+              seen.add(o.id);
+              grp.push(o);
+            }
+          }
+        }
+        groups.push(grp);
+      }
+      groups.sort((a, b) => b.reduce((s, x) => s + x.pop, 0) - a.reduce((s, x) => s + x.pop, 0));
+      const grp = groups[0];
+      // Restless neighbours (loyalty < 40, close to the group) join the rising.
+      for (const s of m.settlements) {
+        if (s === m.capital || grp.includes(s) || s.loyalty >= 40) continue;
+        if (grp.some((x) => kmBetween(x.lon, x.lat, s.lon, s.lat) <= 160)) grp.push(s);
+      }
+      const gpop = grp.reduce((s, x) => s + x.pop, 0);
+      const room = clamp(1 - this.alive.length / T.MAX_ALIVE, 0, 1);
+      const pr = Math.min(0.6, (gpop / Math.max(1, m.urban)) * (1 - m.cohesion / 100) * T.SECESSION_SCALE * (0.3 + room));
+      if (!rng.chance(pr)) continue;
+      this.secede(m, grp, day, year, rng);
+    }
+  }
+
+  private secede(m: Polity, grp: Settlement[], day: number, year: number, rng: Rng): void {
+    const capS = this.largest(grp)!;
+    const culture = capS.culture || m.culture;
+    const cult = this.cultureById.get(culture) ?? this.cultureById.get(m.culture)!;
+    const mn = this.nm(m);
+    const rebel = this.createPolity({
+      rng,
+      day,
+      parent: m,
+      culture: cult.id,
+      stage: grp.length >= T.CHIEFDOM_SETTLEMENTS ? "chiefdom" : "tribe",
+      birth: "secession",
+      style: "free",
+      root: capS.name,
+      colorBase: m.color,
+      hue: [24, 44],
+      flag: rebelFlag(rng, m.flag, this.envAt(capS.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
+      near: { lon: capS.lon, lat: capS.lat },
+      nume: cult.id !== m.culture ? 0 : m.nume,
+    });
+    const sites: { s: Settlement; group: number }[] = [];
+    for (const s of m.settlements) sites.push({ s, group: grp.includes(s) ? 1 : 0 });
+    const parts = this.voronoi(m, sites, 2, 420);
+    for (const s of grp) this.moveSettlement(s, rebel);
+    rebel.capital = capS;
+    this.world.field.assign(parts[1], parts[1].length, rebel.id, 30);
+    m.legitimacy = Math.max(0, m.legitimacy - 6);
+    m.cohesion = Math.max(0, m.cohesion - 8);
+    m.unrestAnnounced = false;
+    for (const s of m.settlements) s.loyalty = Math.min(100, s.loyalty + 8);
+    this.aggregate(rebel);
+    this.aggregate(m);
+    if (m.nume && cult.id !== m.culture && cult.parentId === m.culture) this.numeFollows(rebel, m.nume, cult, day, year);
+    const leader = personName(cult.lang, `rebel:${rebel.id}`);
+    const causes: ChronicleCause[] = [];
+    const meanDays = grp.reduce((s, x) => s + x.days, 0) / grp.length;
+    const reach = STAGE_REACH_DAYS[m.stage];
+    if (meanDays > reach) causes.push({ kind: "distance", text: `a ${Math.round(meanDays)} dias de viagem da capital`, weight: 0.4 + Math.min(0.6, meanDays / reach / 4) });
+    if (this.cultDist(culture, m.culture) >= 0.4) causes.push({ kind: "culture", text: "de outra fala e outros costumes", weight: 0.75 });
+    if (m.overext > 0.1) causes.push({ kind: "overextension", text: `cansadas do tributo de ${m.root}`, weight: 0.5 + Math.min(0.4, m.overext) });
+    if (m.legitimacy < 40) causes.push({ kind: "legitimacy", text: `descrentes da coroa de ${m.root}`, weight: 0.6 });
+    if (!causes.length) causes.push({ kind: "tribute", text: `cansadas do tributo de ${m.root}`, weight: 0.5 });
+    const rn = this.nm(rebel);
+    const imp: 2 | 3 = POLITY_STAGE_INDEX[rebel.stage] >= 3 ? 3 : 2;
+    const names = grp.slice(0, 3).map((s) => s.name);
+    const ev = this.emit(
+      day,
+      "secession",
+      imp,
+      "revolt",
+      [rebel, m],
+      { lon: capS.lon, lat: capS.lat, name: capS.name },
+      causes,
+      `${plural(rn) ? "Nascem" : "Nasce"} ${withArticle(rn)}`,
+      `${yearPhrase(year)}, ${grp.length > 1 ? `as cidades de ${joinPt(names)}` : `as gentes de ${capS.name}`}, ${this.causeText(causes)}, ergueram-se sob ${leader} e proclamaram ${withArticle(rn)}, rompendo com ${withArticle(mn)}.`,
+    );
+    this.pendingTransfers.push({
+      kind: "crack",
+      day,
+      polityId: rebel.id,
+      fromIds: [m.id],
+      lon: capS.lon,
+      lat: capS.lat,
+      radiusKm: Math.round(Math.sqrt(parts[1].length / 3.14159) * 39 + 25),
+      eventId: ev.id,
+    });
+    m.secessionsWeathered++;
+    this.lin(m.lineage).secessionsWeathered++;
+  }
+
+  private birthsCollapse(day: number, year: number, rng: Rng): void {
+    const list = this.alive.slice();
+    for (const m of list) {
+      if (m.died || !m.capital || POLITY_STAGE_INDEX[m.stage] < 2 || m.settlements.length < T.COLLAPSE_MIN_SETTLEMENTS) continue;
+      if (m.legitimacy >= T.COLLAPSE_LEGIT) continue;
+      // Without legitimacy a crown can only hold what a lesser one could (GDD: size > 1.5× capacity).
+      const lesser = T.CAPACITY_SETTLEMENTS[POLITY_STAGE_INDEX[m.stage] - 1];
+      if (m.settlements.length < lesser * T.COLLAPSE_SIZE && m.overext < 0.5) continue;
+      if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
+      if (this.alive.length + 3 > T.MAX_ALIVE || !rng.chance(T.COLLAPSE_CHANCE)) continue;
+      this.collapse(m, day, year, rng);
+    }
+  }
+
+  private collapse(m: Polity, day: number, year: number, rng: Rng): void {
+    const k = clamp(Math.round(m.settlements.length / T.COLLAPSE_SETTLEMENTS_PER_SUCCESSOR), 2, 5);
+    // Seams first: every distinct people with a real share of the towns becomes its own successor,
+    // led from its biggest town; then farthest-point seeds starting from the capital.
+    const seeds: Settlement[] = [m.capital!];
+    const seedCulture: number[] = [0];
+    const byCulture = new Map<number, Settlement[]>();
+    for (const s of m.settlements) {
+      const c = s.culture || m.culture;
+      let l = byCulture.get(c);
+      if (!l) byCulture.set(c, (l = []));
+      l.push(s);
+    }
+    const capCulture = m.capital!.culture || m.culture;
+    const seams = [...byCulture.entries()]
+      .filter(([c, l]) => c !== capCulture && l.length >= Math.max(2, m.settlements.length * T.COLLAPSE_CULTURE_SHARE) && this.cultDist(c, capCulture) >= 0.4)
+      .sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+    for (const [c, l] of seams) {
+      if (seeds.length >= 6) break;
+      const lead = this.largest(l)!;
+      if (seeds.includes(lead)) continue;
+      seeds.push(lead);
+      seedCulture.push(c);
+    }
+    while (seeds.length < k) {
+      let best: Settlement | null = null;
+      let bestD = -1;
+      for (const s of m.settlements) {
+        if (seeds.includes(s)) continue;
+        let d = Infinity;
+        for (const q of seeds) d = Math.min(d, kmBetween(s.lon, s.lat, q.lon, q.lat));
+        d *= 0.6 + Math.min(1, s.pop / 20000) * 0.4;
+        if (d > bestD) {
+          bestD = d;
+          best = s;
+        }
+      }
+      if (!best) break;
+      seeds.push(best);
+      seedCulture.push(0);
+    }
+    const groupOf = new Map<number, number>();
+    const groups: Settlement[][] = seeds.map(() => []);
+    for (const s of m.settlements) {
+      let gi = 0;
+      let bd = Infinity;
+      const sc = s.culture || m.culture;
+      seeds.forEach((q, i) => {
+        // Towns of a seam people follow their own leader (within reach); the rest go to the nearest seed.
+        let d = kmBetween(s.lon, s.lat, q.lon, q.lat);
+        if (seedCulture[i] && seedCulture[i] === sc && d < 900) d *= 0.35;
+        if (d < bd) {
+          bd = d;
+          gi = i;
+        }
+      });
+      groupOf.set(s.id, gi);
+      groups[gi].push(s);
+    }
+    const sites = m.settlements.map((s) => ({ s, group: groupOf.get(s.id)! }));
+    const parts = this.voronoi(m, sites, seeds.length, 500);
+    const mn = this.nm(m);
+    const succ: Polity[] = [];
+    const prevUses = this.rootUses.get(m.root) ?? 1;
+    // Most often a new house takes the old heartland and gives it a new name: the map must read the fall.
+    const keepName = rng.chance(T.COLLAPSE_KEEP_NAME);
+    groups.forEach((grp, i) => {
+      if (!grp.length) return;
+      const capS = seeds[i];
+      const culture = capS.culture || m.culture;
+      const heir = i === 0 && keepName;
+      const stage: PolityStage = grp.length >= 8 && i === 0 ? "kingdom" : grp.length >= 3 ? "chiefdom" : "tribe";
+      const p = this.createPolity({
+        rng,
+        day,
+        parent: m,
+        culture,
+        stage,
+        birth: "collapse",
+        style: i === 0 ? "plain" : "successor",
+        root: heir ? m.root : capS.name,
+        ordinal: heir ? prevUses + 1 : 0,
+        colorBase: m.color,
+        hue: [20, 40],
+        flag: heir ? kinFlag(rng, m.flag, this.envAt(capS.cell), year > T.TOTEMIC_UNTIL_YEAR_AS) : rebelFlag(rng, m.flag, this.envAt(capS.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
+        near: { lon: capS.lon, lat: capS.lat },
+        nume: culture !== m.culture ? 0 : m.nume,
+      });
+      p.literate = m.literate;
+      for (const s of grp) this.moveSettlement(s, p);
+      p.capital = capS;
+      succ.push(p);
+      this.world.field.assign(parts[i], parts[i].length, p.id, 30);
+      this.aggregate(p);
+    });
+    this.killPolity(m, day);
+    const causes: ChronicleCause[] = [
+      { kind: "legitimacy", text: "sem legitimidade", weight: 0.8 },
+      { kind: "overextension", text: "grande demais para se manter", weight: 0.7 },
+    ];
+    const imp = POLITY_STAGE_INDEX[m.stage] >= 3 ? 3 : 2;
+    const ev = this.emit(
+      day,
+      "collapse",
+      imp,
+      "revolt",
+      [...succ, m],
+      this.placeOf(succ[0] ?? m),
+      causes,
+      fitTitle(`Cai ${withArticle(mn)}`, `Cai ${mn.article ? mn.article + " " : ""}${POLITY_STAGE_LABEL[m.stage]} de ${short(m)}`, `Colapso em ${short(m)}`),
+      `${yearPhrase(year)}, ${withArticle(mn)}, ${this.causeText(causes)}, partiu-se em ${countPt(succ.length, false)} sucessores: ${joinPt(succ.map((s) => s.name))}.`,
+    );
+    for (const p of succ) {
+      this.pendingTransfers.push({
+        kind: "crack",
+        day,
+        polityId: p.id,
+        fromIds: [m.id],
+        lon: p.capital!.lon,
+        lat: p.capital!.lat,
+        radiusKm: Math.round(Math.sqrt(Math.max(1, p.area) / 3.14159) * 39 + 25),
+        eventId: ev.id,
+      });
+    }
+    this.refreshAlive();
+  }
+
+  private birthsColony(day: number, year: number, rng: Rng): void {
+    if (this.alive.length >= T.MAX_ALIVE - T.COLONY_ROOM) return;
+    const g = this.world.grid;
+    const list = this.alive.slice();
+    for (const m of list) {
+      if (m.died || !m.capital || POLITY_STAGE_INDEX[m.stage] < 2) continue;
+      if (this.alive.length >= T.MAX_ALIVE - T.COLONY_ROOM) return;
+      if ((day - m.lastColony) / DAYS_PER_YEAR < T.COLONY_COOLDOWN_YEARS) continue;
+      let pressured = 0;
+      for (const s of m.settlements) if (s.pop >= s.cap * 0.85) pressured++;
+      const pressure = pressured / Math.max(1, m.settlements.length);
+      if (!rng.chance(T.COLONY_CHANCE * (0.3 + pressure) * (m.lume > 0 ? 1.3 : 1))) continue;
+      const src = m.settlements[rng.int(0, m.settlements.length - 1)];
+      const coastal = g.coastKm[src.cell] < 50;
+      const site = this.findSite(rng, src.lon, src.lat, T.COLONY_KM, T.COLONY_MIN_FERT, coastal ? T.COLONY_SEA_KM_COASTAL : T.LAND_SEA_KM, 50);
+      if (!site) {
+        m.lastColony = day - (T.COLONY_COOLDOWN_YEARS - 10) * DAYS_PER_YEAR;
+        continue;
+      }
+      m.lastColony = day;
+      const colony = this.createPolity({
+        rng,
+        day,
+        parent: m,
+        culture: m.culture,
+        stage: "tribe",
+        birth: "colony",
+        style: "colony",
+        root: m.root.startsWith("Nova ") ? word(this.cultureById.get(m.culture)!.lang, `p:${this.nextPolity}`) : m.root,
+        colorBase: m.color,
+        hue: [20, 40],
+        flag: colonyFlag(rng, m.flag, this.envAt(site.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
+        near: { lon: site.lon, lat: site.lat },
+      });
+      colony.literate = m.literate;
+      const pop = Math.min(T.COLONY_POP, src.pop * 0.25);
+      src.pop -= pop;
+      const s = this.addSettlement(colony, site.lon, site.lat, pop, day, false, true);
+      this.world.field.assign([s.cell], 1, colony.id, 30);
+      this.aggregate(colony);
+      const km = Math.round(kmBetween(src.lon, src.lat, site.lon, site.lat) / 10) * 10;
+      const sea = !this.landPath(src.lon, src.lat, site.lon, site.lat, T.LAND_SEA_KM);
+      const causes: ChronicleCause[] = [
+        { kind: "fertileLand", text: "atrás de terra fértil e sem dono", weight: 0.7 },
+        { kind: "overpopulation", text: "com as cidades cheias demais", weight: 0.3 + pressure * 0.5 },
+      ];
+      const cn = this.nm(colony);
+      this.emit(
+        day,
+        "colony",
+        2,
+        "civBirth",
+        [colony, m],
+        { lon: s.lon, lat: s.lat, name: s.name },
+        causes,
+        fitTitle(`Colonos fundam ${withArticle(cn)}`, `Nasce ${cn.name}`),
+        `${yearPhrase(year)}, colonos ${deName(this.nm(m))}, ${this.causeText(causes, 1)}, ${sea ? "cruzaram o mar" : `cruzaram ${km} km de terra sem dono`} rumo ao ${compassPt(src.lon, src.lat, site.lon, site.lat)} e fundaram ${cn.name}, com ${s.name} por primeira casa.`,
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Identity: cultural / language splits (and the Nume splits with them)
+  // ---------------------------------------------------------------------------------------------
+
+  private identity(day: number, year: number, rng: Rng): void {
+    for (const p of this.alive) {
+      if (p.died || !p.capital || p.stage === "band") continue;
+      if ((day - p.lastSplit) / DAYS_PER_YEAR < T.CULTURE_SPLIT_YEARS) continue;
+      const c = this.cultureById.get(p.culture);
+      if (!c) continue;
+      // Provinces far from the court start to speak differently (Coroa × Cultura, GDD §4).
+      if (POLITY_STAGE_INDEX[p.stage] >= 2 && p.settlements.length >= 6) {
+        const cap0 = p.capital;
+        const far = p.settlements.filter((s) => s.culture === p.culture && kmBetween(s.lon, s.lat, cap0.lon, cap0.lat) >= T.REGION_SPLIT_KM);
+        if (far.length >= 3 && rng.chance(T.REGION_SPLIT_CHANCE)) {
+          this.splitRegion(p, c, far, day, year, rng);
+          continue;
+        }
+      }
+      const far = kmBetween(p.capital.lon, p.capital.lat, c.hearthLon, c.hearthLat) >= T.CULTURE_SPLIT_KM;
+      const shared = this.alive.some((q) => q !== p && !q.died && q.culture === p.culture);
+      if (!far || !shared) continue;
+      if (!rng.chance(T.CULTURE_SPLIT_CHANCE * (p.birth === "seed" ? 0.6 : 1.2))) continue;
+      this.splitCulture(p, c, day, year, rng);
+    }
+  }
+
+  /** A regional daughter culture inside the realm: the far provinces' speech drifts away. */
+  private splitRegion(p: Polity, c: Culture, far: Settlement[], day: number, year: number, rng: Rng): void {
+    p.lastSplit = day;
+    // Keep one coherent region: the settlements near the largest far one.
+    const core = this.largest(far)!;
+    const region = far.filter((s) => kmBetween(s.lon, s.lat, core.lon, core.lat) <= T.SECESSION_GROUP_KM * 1.2);
+    const L = splitLanguage(c.lang, this.nextLanguage++, rng, day);
+    this.langs.push(L);
+    const nc = this.newCulture(c.id, L, core.lon, core.lat, day, pickColor(rng, c.color, 20, 40, []), rng);
+    const g = this.world.grid;
+    const nbuf = this.nb;
+    for (const s of region) {
+      s.culture = nc.id;
+      const renamed = applyChanges(s.name, L.own);
+      if (renamed !== s.name) {
+        s.name = renamed;
+        this.nameLog.push({ id: s.id, name: renamed });
+      }
+      this.cultureField[s.cell] = nc.id;
+      const k = g.neighbours(s.cell, nbuf);
+      for (let i = 0; i < k; i++) if (this.world.field.owner[nbuf[i]] === p.id) this.cultureField[nbuf[i]] = nc.id;
+    }
+    const names = region.slice(0, 3).map((s) => s.name);
+    this.emit(
+      day,
+      "cultureSplit",
+      1,
+      "idea",
+      [p],
+      { lon: core.lon, lat: core.lat, name: core.name },
+      [{ kind: "distance", text: "longe da corte", weight: 1 }],
+      fitTitle(`Nasce o ${L.name} em ${core.name}`, `Nasce o ${L.name}`),
+      `${yearPhrase(year)}, em ${joinPt(names)}, longe da corte de ${p.capital!.name}, a fala do povo mudou: do ${c.lang.name} nasceu o ${L.name}${sampleText(L.sample)}.`,
+    );
+  }
+
+  private splitCulture(p: Polity, c: Culture, day: number, year: number, rng: Rng): void {
+    p.lastSplit = day;
+    const L = splitLanguage(c.lang, this.nextLanguage++, rng, day);
+    this.langs.push(L);
+    const nc = this.newCulture(c.id, L, p.capital!.lon, p.capital!.lat, day, pickColor(rng, c.color, 20, 40, []), rng);
+    const old = p.culture;
+    p.culture = nc.id;
+    this.polCulture[p.id] = nc.id;
+    for (const s of p.settlements) {
+      if (s.culture !== old) continue;
+      s.culture = nc.id;
+      // Place names drift with the speech ("Kerasu" → "Hersu").
+      const renamed = applyChanges(s.name, L.own);
+      if (renamed !== s.name) {
+        s.name = renamed;
+        this.nameLog.push({ id: s.id, name: renamed });
+      }
+      this.cultureField[s.cell] = nc.id;
+    }
+    this.emit(
+      day,
+      "languageSplit",
+      1,
+      "idea",
+      [p],
+      this.placeOf(p),
+      [{ kind: "culture", text: "longe do berço do seu povo", weight: 1 }],
+      `Nasce o ${L.name}`,
+      `${yearPhrase(year)}, longe do berço do seu povo, a gente ${deName(this.nm(p))} já falava diferente: do ${c.lang.name} nasceu o ${L.name}${sampleText(L.sample)}.`,
+    );
+    // The Nume splits with the language.
+    const nu = this.numes.find((n) => n.id === p.nume);
+    if (nu && nu.state === "vivo") {
+      const name = word(L, nu.rootWord);
+      const n2 = this.addNume(nu.nascenteId, nc.id, p, day, name, nu.epithet, nu.id, nu.rootWord);
+      const i = nu.polityIds.indexOf(p.id);
+      if (i >= 0) nu.polityIds.splice(i, 1);
+      p.nume = n2.id;
+      this.emit(
+        day,
+        "numeSplit",
+        2,
+        "omen",
+        [p],
+        this.placeOf(p),
+        [{ kind: "faith", text: "com a fala mudada", weight: 1 }],
+        fitTitle(`${nu.name} se divide: nasce ${name}`, `Nasce o Nume ${name}`),
+        `${yearPhrase(year)}, com a fala mudada, também o deus mudou: ${withArticle(this.nm(p))} já não chama ${nu.name}, mas ${n2.fullName}.`,
+      );
+    }
+  }
+
+  /** The rebel's daughter culture keeps the mother's god under a sound-changed name. */
+  private numeFollows(p: Polity, numeId: number, cult: Culture, day: number, year: number): void {
+    const nu = this.numes.find((n) => n.id === numeId);
+    if (!nu || nu.state !== "vivo") return;
+    const name = word(cult.lang, nu.rootWord);
+    if (name === nu.name) {
+      p.nume = nu.id;
+      if (!nu.polityIds.includes(p.id)) nu.polityIds.push(p.id);
+      return;
+    }
+    const n2 = this.addNume(nu.nascenteId, cult.id, p, day, name, nu.epithet, nu.id, nu.rootWord);
+    p.nume = n2.id;
+    const i = nu.polityIds.indexOf(p.id);
+    if (i >= 0) nu.polityIds.splice(i, 1);
+    this.emit(
+      day,
+      "numeSplit",
+      2,
+      "omen",
+      [p],
+      this.placeOf(p),
+      [{ kind: "faith", text: "com a fala mudada", weight: 1 }],
+      fitTitle(`${nu.name} se divide: nasce ${name}`, `Nasce o Nume ${name}`),
+      `${yearPhrase(year)}, os rebeldes levaram o deus consigo, mas já o chamavam de outro jeito: ${nu.name} tornou-se ${n2.fullName}.`,
+    );
+  }
+
+  private addNume(nascenteId: number, cultureId: number, p: Polity, day: number, name: string, epithet: string, parentId: number, rootWord: string): Nume {
+    const id = this.nextNume++;
+    const n: Nume = {
+      id,
+      parentId,
+      name,
+      epithet,
+      fullName: `${name}, ${epithet}`,
+      nascenteId,
+      cultureId,
+      polityIds: [p.id],
+      bornDay: day,
+      vigor: 1,
+      constellationSeed: mixSeed(this.base, "nume", id),
+      state: "vivo",
+      rootWord,
+    };
+    this.numes.push(n);
+    this.culturesRev++;
+    this.lin(p.lineage).numes++;
+    return n;
+  }
+
+  private numesYear(day: number, year: number, rng: Rng): void {
+    for (const n of this.nasc) {
+      if (n.state === "apagada" || !n.holder) continue;
+      const h = this.pol.get(n.holder);
+      if (!h || h.died) continue;
+      for (const k of [...h.hold.keys()]) if (k !== n.id && this.nasc.find((x) => x.id === k)?.holder !== h.id) h.hold.delete(k);
+      const yrs = (h.hold.get(n.id) ?? 0) + 1;
+      h.hold.set(n.id, yrs);
+      if (h.nume || yrs < T.NUME_HOLD_YEARS || h.stage === "band") continue;
+      const c = this.cultureById.get(h.culture)!;
+      const key = `nume:${n.id}:${h.id}`;
+      const name = word(c.lang, key);
+      const fem = rng.chance(0.5);
+      const ep = rng.pick(NASCENTE_EPITHETS[n.type as NascenteType][fem ? "f" : "m"]);
+      const nu = this.addNume(n.id, c.id, h, day, name, ep, 0, key);
+      h.nume = nu.id;
+      const gens = Math.round(yrs / 25);
+      this.emit(
+        day,
+        "numeBorn",
+        2,
+        "omen",
+        [h],
+        { lon: n.lon, lat: n.lat, name: n.name },
+        [{ kind: "faith", text: `depois de ${gens} gerações de culto`, weight: 1 }],
+        fitTitle(`Nasce ${nu.fullName}`, `Nasce o Nume ${name}`),
+        `${yearPhrase(year)}, depois de ${gens} gerações cultuando ${this.nascArticle(n)}, ${withArticle(this.nm(h))} viu o Lume coagular-se num deus: ${nu.fullName}.`,
+      );
+    }
+    for (const nu of this.numes) {
+      if (nu.state !== "vivo") continue;
+      const n = this.nasc.find((x) => x.id === nu.nascenteId);
+      nu.vigor = n ? Math.round(n.live * (nu.polityIds.length ? 1 : 0.3) * 100) / 100 : 0;
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Lume timeline (GDD §8 calendar) and the Silêncio
+  // ---------------------------------------------------------------------------------------------
+
+  private timeline(day: number, year: number): void {
+    const none: Polity[] = [];
+    if (year === T.TOTEMIC_UNTIL_YEAR_AS) {
+      for (const p of this.alive) {
+        p.flag = withTotemic(p.flag, false);
+        p.info.flag = p.flag;
+      }
+    }
+    if (year === MINGUANTE_YEAR_AS) {
+      // Where the omen is told: by the brightest living Nascente (tap-to-fly lands somewhere meaningful).
+      let top: NascenteRec | null = null;
+      for (const n of this.nasc) if (n.state !== "apagada" && (!top || n.live * n.power > top.live * top.power)) top = n;
+      const at: Place = top ? { lon: top.lon, lat: top.lat, name: top.name } : this.marcoZero ?? { lon: 0, lat: 20, name: "" };
+      const holder = top?.holder ? this.pol.get(top.holder) : undefined;
+      const actors = holder && !holder.died ? [holder] : none;
+      this.emit(
+        day,
+        "minguante",
+        3,
+        "omen",
+        actors,
+        at,
+        [{ kind: "fate", text: "sem aviso", weight: 1 }],
+        "Começa o Minguante",
+        `${yearPhrase(year)}, sem aviso, as Nascentes começaram a perder o brilho${top ? `, e até ${this.nascArticle(top)} tremeluziu` : ""}; os sábios chamaram aquilo de Minguante.`,
+      );
+      this.emit(
+        day,
+        "lacuna",
+        3,
+        "omen",
+        actors,
+        at,
+        [{ kind: "fate", text: "no céu noturno", weight: 1 }],
+        "Surge a Lacuna no céu",
+        `${yearPhrase(year)}, um vazio abriu-se entre as estrelas e começou a engoli-las uma a uma: a Lacuna.`,
+      );
+    }
+  }
+
+  private silence(day: number): void {
+    this.ended = true;
+    // Marco Zero: where the Lume was most concentrated in the last century.
+    let best: NascenteRec | null = null;
+    for (const n of this.nasc) if (!best || n.recent > best.recent) best = n;
+    let place: Place = { lon: 0, lat: 20, name: "" };
+    if (best && best.recent > 0) place = { lon: best.lon, lat: best.lat, name: best.name };
+    else {
+      let top: Polity | null = null;
+      for (const p of this.alive) if (p.capital && (!top || p.lume > top.lume)) top = p;
+      if (top?.capital) place = { lon: top.capital.lon, lat: top.capital.lat, name: top.capital.name };
+    }
+    this.marcoZero = place;
+    const actors = this.alive.filter((p) => !p.died && POLITY_STAGE_INDEX[p.stage] >= 3).slice(0, 8);
+    this.emit(
+      day,
+      "silence",
+      3,
+      "omen",
+      actors,
+      place,
+      [{ kind: "fate", text: "no Marco Zero", weight: 1 }],
+      "O Silêncio",
+      `No Ano 0, o Silente desceu no Marco Zero${place.name ? `, junto ${place.name.startsWith("Fornalha") || place.name.startsWith("Agulha") || place.name.startsWith("Fenda") || place.name.startsWith("Cicatriz") ? "à" : "ao"} ${place.name}` : ""}; o ouro se apagou e a cor escorreu do mundo.`,
+    );
+    for (const n of this.nasc) {
+      if (n.type !== "cicatriz") {
+        n.live = 0;
+        n.state = "apagada";
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Endings and Legado
+  // ---------------------------------------------------------------------------------------------
+
+  private polityEnds(p: Polity, day: number, by: Polity | null, at?: Place): ChronicleEvent {
+    const place = at ?? (p.capital ? this.placeOf(p) : by ? this.placeOf(by) : { lon: 0, lat: 0, name: "" });
+    this.killPolity(p, day);
+    const y = yearPhrase(yearOf(day));
+    if (p.stage === "band" && !by) {
+      return this.emit(day, "polityEnd", 0, "distant", [p], place, [{ kind: "fate", text: "dispersos", weight: 1 }], fitTitle(`Some ${withArticle(this.nm(p))}`, `Some o povo de ${short(p)}`), `${y}, ${withArticle(this.nm(p))} dispersou-se entre os povos vizinhos.`);
+    }
+    const imp = POLITY_STAGE_INDEX[p.stage] >= 3 ? 2 : POLITY_STAGE_INDEX[p.stage] === 2 ? 1 : 0;
+    if (by) {
+      return this.emit(
+        day,
+        "polityEnd",
+        imp as 0 | 1 | 2,
+        "distant",
+        [p, by],
+        place,
+        [{ kind: "externalThreat", text: `à sombra ${deName(this.nm(by))}`, weight: 1 }],
+        fitTitle(`${short(by)} absorve ${short(p)}`, `Fim de ${short(p)}`),
+        `${y}, à sombra ${deName(this.nm(by))}, ${withArticle(this.nm(p))} ${vb(this.nm(p), "perdeu", "perderam")} a independência: ${place.name || "a sua capital"} passou a pagar tributo a ${short(by)}.`,
+      );
+    }
+    return this.emit(
+      day,
+      "polityEnd",
+      imp as 0 | 1 | 2,
+      "distant",
+      [p],
+      place,
+      [{ kind: "fate", text: "absorvido pelos vizinhos", weight: 1 }],
+      fitTitle(`Fim ${deName(this.nm(p))}`, `Fim de ${short(p)}`),
+      `${y}, as últimas terras ${deName(this.nm(p))} passaram a outras mãos, e o nome caiu em desuso.`,
+    );
+  }
+
+  private legacyYear(): void {
+    for (const p of this.alive) {
+      if (p.died) continue;
+      const l = this.lin(p.lineage);
+      l.sangue += p.pop / 20000;
+      l.terra += p.area / 200;
+      const score = p.pop * Math.max(1, p.area);
+      if (score > l.bestScore) {
+        l.bestScore = score;
+        l.bestId = p.id;
+      }
+    }
+  }
+
+  legacy(lineage: number): LegacyScore | null {
+    const l = this.lineage.get(lineage);
+    if (!l) return null;
+    let aliveCities = 0;
+    let founded = 0;
+    for (const s of this.setl) if (s.alive && s.foundLineage === lineage) aliveCities++;
+    founded = l.cities;
+    let daughterShare = 0;
+    for (const p of this.pol.values()) if (p.lineage === lineage && p.parentId) daughterShare += 1;
+    // People-years grow without bound; a square-root scale keeps Sangue comparable to the other parts.
+    const sangue = Math.round(8 * Math.sqrt(Math.max(0, l.sangue)));
+    const terra = Math.round(l.terra);
+    const filhas = Math.round(200 * l.daughters + 0.05 * (sangue + terra) * Math.min(1, daughterShare / Math.max(1, daughterShare + 1)));
+    // Long-lived realms found hundreds of villages: Memória also grows on a square-root scale.
+    const memoria = Math.round(40 * Math.sqrt(Math.max(0, 50 * (founded - aliveCities) + 150 * aliveCities + 150 * l.numes + 5 * l.events)));
+    const fratura = Math.round(100 * l.secessionsWeathered + 0.3 * l.cohesionYears);
+    const best = this.pol.get(l.bestId);
+    const lines: string[] = [];
+    lines.push(`Fundou ${founded} ${founded === 1 ? "povoado" : "povoados"}; ${aliveCities} ainda de pé${this.ended ? " no Silêncio" : ""}.`);
+    if (l.daughters) lines.push(`Deu origem a ${l.daughters} ${l.daughters === 1 ? "nação-filha" : "nações-filhas"}.`);
+    if (l.numes) lines.push(`${l.numes === 1 ? "Um Nume nasceu" : `${l.numes} Numes nasceram`} da sua fé.`);
+    if (l.secessionsWeathered) lines.push(`Resistiu a ${l.secessionsWeathered} ${l.secessionsWeathered === 1 ? "secessão" : "secessões"}.`);
+    lines.push(`Entrou ${l.events} ${l.events === 1 ? "vez" : "vezes"} na Crônica.`);
+    // Life story (8–15 lines when the lineage lived that much): founding first, then the turns, in order.
+    const story = l.milestones.slice();
+    if (story.length > MILESTONE_SHOW) {
+      const keep = new Set<number>([0]);
+      const ranked = story.map((m, i) => ({ m, i })).slice(1).sort((a, b) => b.m.importance - a.m.importance || a.i - b.i);
+      for (const r of ranked) {
+        if (keep.size >= MILESTONE_SHOW) break;
+        keep.add(r.i);
+      }
+      for (let i = story.length - 1; i >= 0; i--) if (!keep.has(i)) story.splice(i, 1);
+    }
+    story.sort((a, b) => a.day - b.day);
+    for (const m of story) lines.push(m.text);
+    return {
+      lineageId: lineage,
+      name: best?.name ?? "",
+      total: sangue + terra + filhas + memoria + fratura,
+      sangue,
+      terra,
+      filhas,
+      memoria,
+      fratura,
+      lines,
+    };
+  }
+
+  // =============================================================================================
+  // Read side
+  // =============================================================================================
+
+  polities(): PolityInfo[] {
+    const out: PolityInfo[] = [];
+    for (const p of this.alive) {
+      if (p.died) continue;
+      const i = p.info;
+      i.cultureId = p.culture;
+      i.languageId = this.cultureById.get(p.culture)?.lang.id ?? 0;
+      i.numeId = p.nume;
+      i.stage = p.stage;
+      i.name = p.name;
+      i.root = p.root;
+      i.shortName = short(p);
+      i.flag = p.flag;
+      i.capitalId = p.capital?.id ?? 0;
+      i.capitalLon = p.capital?.lon ?? 0;
+      i.capitalLat = p.capital?.lat ?? 0;
+      i.pop = Math.round(p.pop);
+      i.area = this.world.field.area[p.id] ?? p.area;
+      i.settlements = p.settlements.length;
+      i.lume = Math.round(p.lume);
+      i.lumeIncome = Math.round(p.lumeIncome);
+      i.legitimacy = Math.round(p.legitimacy);
+      i.cohesion = Math.round(p.cohesion);
+      i.unrest = Math.round(p.unrest * 100) / 100;
+      out.push(i);
+    }
+    return out;
+  }
+
+  writeSettlements(into: SettlementBlock | null, empty: (n: number) => SettlementBlock): SettlementBlock {
+    const n = this.setl.length;
+    const b = into && into.id.length >= n && into.id.byteLength > 0 ? into : empty(Math.max(64, Math.ceil(n * 1.25)));
+    const year = yearOf(this.world.day);
+    let k = 0;
+    for (const s of this.setl) {
+      if (!s.alive) continue;
+      const p = this.pol.get(s.polity);
+      let f = 0;
+      if (p?.capital === s) f |= SETTLEMENT_FLAG.capital;
+      if (s.mobile) f |= SETTLEMENT_FLAG.mobile;
+      if (this.world.grid.coastKm[s.cell] < 40) f |= SETTLEMENT_FLAG.coastal;
+      if (this.world.grid.river[s.cell] >= 4) f |= SETTLEMENT_FLAG.river;
+      if (p?.nume && s.stage >= 2) f |= SETTLEMENT_FLAG.temple;
+      if (s.grewYear - year <= 1 && s.grewYear >= year) f |= SETTLEMENT_FLAG.grew;
+      const nn = this.nearNascente[s.cell];
+      if (nn && this.nasc[nn - 1].holder === s.polity && this.nasc[nn - 1].state !== "apagada") f |= SETTLEMENT_FLAG.lume;
+      b.id[k] = s.id;
+      b.lon[k] = s.lon;
+      b.lat[k] = s.lat;
+      b.stage[k] = s.stage;
+      b.pop[k] = s.pop;
+      b.polityId[k] = s.polity;
+      b.cultureId[k] = s.culture;
+      b.style[k] = s.style;
+      b.flags[k] = f;
+      b.foundedDay[k] = s.founded;
+      k++;
+    }
+    b.count = k;
+    return b;
+  }
+
+  settlementNamesSince(seq: number): SettlementName[] {
+    // seq 0 = everything (first snapshot, lookups); otherwise drain the changes since the last call.
+    if (seq <= 0) {
+      this.nameLog = [];
+      return this.setl.filter((s) => s.alive).map((s) => ({ id: s.id, name: s.name }));
+    }
+    const out = this.nameLog;
+    this.nameLog = [];
+    return out;
+  }
+
+  cultureInfos(): CultureInfo[] {
+    return this.cultures.map((c) => c.info);
+  }
+
+  languageInfos(): LanguageInfo[] {
+    return this.langs.map((L) => ({
+      id: L.id,
+      parentId: L.parentId,
+      name: L.name,
+      seed: L.rootSeed,
+      soundChanges: L.own.map((id) => soundChangeLabel(id)),
+      sample: L.sample,
+    }));
+  }
+
+  numeInfos(): NumeInfo[] {
+    return this.numes.map((n) => ({
+      id: n.id,
+      parentId: n.parentId,
+      name: n.name,
+      epithet: n.epithet,
+      fullName: n.fullName,
+      nascenteId: n.nascenteId,
+      cultureId: n.cultureId,
+      polityIds: n.polityIds.slice(),
+      bornDay: n.bornDay,
+      vigor: n.vigor,
+      constellationSeed: n.constellationSeed,
+      state: n.state,
+    }));
+  }
+
+  nascenteInfos(): NascenteLive[] {
+    return this.nasc.map((n) => ({ id: n.id, live: Math.round(n.live * 1000) / 1000, holder: n.holder, state: n.state, relightDay: n.relightDay }));
+  }
+
+  clock(): WorldClock {
+    const year = yearOf(this.world.day);
+    let live = 0;
+    let total = 0;
+    for (const n of this.nasc) {
+      live += n.live * n.power;
+      total += n.power;
+    }
+    const t = year <= MINGUANTE_YEAR_AS ? clamp((MINGUANTE_YEAR_AS - year) / MINGUANTE_YEAR_AS, 0, 1) : 0;
+    return { lacuna: this.ended ? 1 : t * (0.45 + 0.55 * t), lumeTotal: total ? live / total : 1, silenced: this.ended ? 1 : 0 };
+  }
+
+  drainEvents(): ChronicleEvent[] {
+    const e = this.pendingEvents;
+    this.pendingEvents = [];
+    return e;
+  }
+
+  drainTransfers(): TransferFx[] {
+    const t = this.pendingTransfers;
+    this.pendingTransfers = [];
+    return t;
+  }
+
+  lineageOf(id: number): number {
+    return this.pol.get(id)?.lineage ?? id;
+  }
+
+  staticInfo(): Pick<SimStatic, "bands" | "cultures" | "ermos" | "rascunhos" | "followCandidates"> {
+    return {
+      bands: this.seededBands,
+      cultures: this.seededCultures,
+      ermos: this.ermos.slice(),
+      rascunhos: this.rascunhos.slice(),
+      followCandidates: this.currentCandidates(),
+    };
+  }
+
+  /**
+   * Bands to follow: the seed bands at day 0 (most fertile first = "Escolher por mim"); when the
+   * world starts later (?day=), the living polities, smallest first, most fertile first.
+   */
+  private currentCandidates(): SimStatic["followCandidates"] {
+    const seedAlive = this.followCandidates.filter((c) => {
+      const p = this.pol.get(c.polityId);
+      return p && !p.died;
+    });
+    if (seedAlive.length >= this.followCandidates.length * 0.5) {
+      return seedAlive.map((c) => {
+        const p = this.pol.get(c.polityId)!;
+        return p.capital ? { ...c, name: p.name, lon: p.capital.lon, lat: p.capital.lat } : c;
+      });
+    }
+    const g = this.world.grid;
+    return this.alive
+      .filter((p) => !p.died && p.capital)
+      .map((p) => ({ polityId: p.id, lon: p.capital!.lon, lat: p.capital!.lat, name: p.name, fertility: g.fertility[p.capital!.cell], si: POLITY_STAGE_INDEX[p.stage] }))
+      .sort((a, b) => a.si - b.si || b.fertility - a.fertility || a.polityId - b.polityId)
+      .slice(0, 150)
+      .map(({ polityId, lon, lat, name, fertility }) => ({ polityId, lon, lat, name, fertility }));
+  }
+
+  polityDetail(id: number): PolityDetail | null {
+    const p = this.pol.get(id);
+    if (!p) return null;
+    if (!p.died) this.polities();
+    const c = this.cultureById.get(p.culture) ?? null;
+    const ancestry: { id: number; name: string }[] = [];
+    let q = this.pol.get(p.parentId);
+    for (let i = 0; q && i < 64; i++) {
+      ancestry.push({ id: q.id, name: q.name });
+      q = this.pol.get(q.parentId);
+    }
+    const nume = this.numeInfos().find((n) => n.id === p.nume) ?? null;
+    const lang = c ? (this.languageInfos().find((l) => l.id === c.lang.id) ?? null) : null;
+    return {
+      polity: { ...p.info },
+      culture: c?.info ?? null,
+      language: lang,
+      nume,
+      ancestry,
+      daughters: p.daughters.map((d) => {
+        const x = this.pol.get(d)!;
+        return { id: d, name: x.name, alive: !x.died };
+      }),
+      cities: p.settlements
+        .slice()
+        .sort((a, b) => b.pop - a.pop || a.id - b.id)
+        .slice(0, 8)
+        .map((s) => ({ id: s.id, name: s.name, stage: s.stage, pop: Math.round(s.pop) })),
+      eventIds: p.events.slice(),
+    };
+  }
+
+  lineageDetail(id: number): LineageDetail | null {
+    if (!this.lineage.has(id)) return null;
+    const nodes: LineageDetail["nodes"] = [];
+    for (const p of this.pol.values()) {
+      if (p.lineage !== id) continue;
+      nodes.push({ id: p.id, parentId: p.parentId, name: p.name, bornDay: p.born, diedDay: p.died, stage: p.stage });
+    }
+    return { lineageId: id, nodes };
+  }
+
+  stats(): Omit<SimStats, "checksum"> {
+    const polities: Record<PolityStage, number> = { band: 0, tribe: 0, chiefdom: 0, kingdom: 0, empire: 0 };
+    let pop = 0;
+    for (const p of this.alive) {
+      if (p.died) continue;
+      polities[p.stage]++;
+      pop += p.pop;
+    }
+    const settlements = [0, 0, 0, 0, 0];
+    for (const s of this.setl) if (s.alive) settlements[s.stage]++;
+    return { day: this.world.day, polities, births: { ...this.births }, settlements, pop: Math.round(pop) };
+  }
+
+  /** Stages ever reached (stage changes are recorded here). */
+  readonly reached = new Set<PolityStage>();
+  depletedCount = 0;
+
+  /** Extra harness numbers (not part of the contract). */
+  debugStats() {
+    return {
+      alive: this.alive.filter((p) => !p.died).length,
+      total: this.pol.size,
+      cultures: this.cultures.length,
+      languages: this.langs.length,
+      numes: this.numes.length,
+      reached: POLITY_STAGES.filter((s) => this.reached.has(s)),
+      depleted: this.depletedCount,
+      events: this.nextEvent - 1,
+      marcoZero: this.marcoZero,
+    };
+  }
+
+  checksum(h0: number): number {
+    let h = fnv(h0, this.alive.length);
+    for (const p of this.alive) {
+      if (p.died) continue;
+      h = fnv(h, p.id);
+      h = fnv(h, POLITY_STAGE_INDEX[p.stage]);
+      h = fnv(h, Math.round(p.pop));
+      h = fnv(h, p.settlements.length);
+      h = fnv(h, Math.round(p.legitimacy * 16));
+      h = fnv(h, flagHash(p.flag));
+      h = fnv(h, Math.round(p.color.h * 8));
+    }
+    for (const s of this.setl) {
+      if (!s.alive) continue;
+      h = fnv(h, s.id);
+      h = fnv(h, s.cell);
+      h = fnv(h, Math.round(s.pop));
+      h = fnv(h, Math.round(s.loyalty * 8));
+    }
+    for (const n of this.nasc) h = fnv(h, Math.round(n.live * 4096) + n.holder * 7);
+    h = fnv(h, this.cultures.length);
+    h = fnv(h, this.numes.length);
+    h = fnv(h, this.nextEvent);
+    return h >>> 0;
+  }
+}
+
+
+/** " (Kerasu → Hersu)" from the first sample whose form actually changed, or "". */
+/** Per-type quota of lineage milestones (types not listed never enter the folio). */
+const MILESTONE_TYPE_CAP: Partial<Record<ChronicleEventType, number>> = {
+  cityFounded: 1,
+  stageUp: 6,
+  stageDown: 2,
+  cityGrew: 2,
+  exodus: 2,
+  tribalUnion: 2,
+  secession: 3,
+  collapse: 2,
+  colony: 2,
+  nascenteCaptured: 2,
+  nascenteDepleted: 1,
+  numeBorn: 2,
+  numeSplit: 1,
+  polityEnd: 2,
+  languageSplit: 1,
+  cultureSplit: 1,
+};
+const MILESTONE_KEEP = 24;
+/** Milestones shown on the folio. */
+const MILESTONE_SHOW = 14;
+
+function sampleText(sample: readonly string[]): string {
+  for (const s of sample) {
+    const [a, b] = s.split(" → ");
+    if (a && b && a !== b) return ` (${a} → ${b})`;
+  }
+  return "";
+}
+
+function short(p: Polity): string {
+  return p.style === "colony" && !p.root.startsWith("Nova ") ? `Nova ${p.root}` : p.root;
+}
+
+function landNameish(e: SocietyEngine, lon: number, lat: number): string {
+  return regionLanguage(lon, lat, e.loreSeed).name(`land:${Math.round(lon / 8)}:${Math.round(lat / 8)}`);
+}

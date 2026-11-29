@@ -4,6 +4,8 @@
  */
 import type { SfxName } from "../../core/types";
 import { Ambience } from "./ambience";
+import { LacunaDrone } from "./lacuna";
+import { SILENCE_SWEEP_S } from "./moments";
 import type { InstrumentBank } from "./bank";
 import { Mixer } from "./mixer";
 import { Music, type MusicDebug } from "./music";
@@ -20,7 +22,10 @@ export class AudioCore {
   readonly music: Music;
   readonly ambience: Ambience;
   readonly sfx: Sfx;
+  readonly lacuna: LacunaDrone;
   private paused = false;
+  /** Year 0 reached: the world's music and ambience are drained and stay silent. */
+  private silenced = false;
   private worldAt = Infinity;
   private worldStarted = false;
   private disposed = false;
@@ -35,6 +40,7 @@ export class AudioCore {
     this.music = new Music(ctx, this.mixer, bank, rng.fork());
     this.ambience = new Ambience(ctx, this.mixer, bank, rng.fork());
     this.sfx = new Sfx(ctx, this.mixer, bank, this.music, rng.fork());
+    this.lacuna = new LacunaDrone(ctx, this.mixer, bank, rng.fork(), () => this.music.key.root);
   }
 
   /** Music and ambience enter at `t` (may be postponed until they actually start). */
@@ -51,6 +57,7 @@ export class AudioCore {
     this.setPaused(scene.paused, t);
     this.music.setScene(scene, t);
     this.ambience.setScene(scene, t);
+    this.lacuna.setScene(scene, t);
   }
 
   setVolumes(v: AudioVolumes, muted: boolean, snap = false): void {
@@ -73,7 +80,14 @@ export class AudioCore {
       // Let the awakening bloom first; the score enters out of its tail.
       this.startWorld(Math.max(this.worldAt, t + 2.4));
     }
-    this.sfx.play(name, t, opts);
+    const played = this.sfx.play(name, t, opts);
+    if (!played) return;
+    if (name === "lacuna") this.lacuna.bloom(t);
+    if (name === "silence" && !this.silenced) {
+      // The Silêncio: the score and the world drain away under the choir over the sweep.
+      this.silenced = true;
+      this.mixer.setWorldFade(0, t, SILENCE_SWEEP_S / 4.5);
+    }
   }
 
   /** Schedule everything due before `horizon` (audio-clock seconds). */
@@ -93,6 +107,7 @@ export class AudioCore {
     this.disposed = true;
     this.music.dispose();
     this.ambience.dispose();
+    this.lacuna.dispose();
     // Let releases ring for a moment before tearing the graph down.
     if (this.ctx instanceof AudioContext) setTimeout(() => this.mixer.dispose(), 300);
     else this.mixer.dispose();

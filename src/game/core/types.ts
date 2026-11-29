@@ -82,6 +82,12 @@ export interface NoticeInput {
   lat?: number;
   /** Stable key for anti-spam (same category + source does not re-pause for 90 game days). */
   sourceKey?: string;
+  /** M1: the Chronicle event this notice comes from (sim ChronicleEvent.id). */
+  eventId?: number;
+  /** M1: what to draw as the gold-leaf symbol (ChronicleEventType or "omen"); HUD falls back to the category. */
+  kind?: string;
+  /** M1: polity the notice is about (tap opens its civ card after the fly-to). */
+  polityId?: number;
 }
 
 export interface Notice extends NoticeInput {
@@ -107,7 +113,29 @@ export type SfxName =
   | "awaken"
   | "open"
   | "close"
-  | "flyTo";
+  | "flyTo"
+  // ---- M1 (Atlas Vivo) — GDD §10 "Momentos" ----
+  /** "Nasce um povo": horn fanfare + wax stamp (tribal union, exodus founding, chosen band). */
+  | "stamp"
+  /** Secession / collapse: a crack running through the maquete. */
+  | "crack"
+  /** AI colony founded: distant horn. */
+  | "colony"
+  /** A city reached a new stage: little bell + hammer taps. */
+  | "cityGrow"
+  /** Land revealed under the névoa de gesso: wet brush wash. */
+  | "reveal"
+  /** A Nascente captured / depleted: gold shimmer up / down. */
+  | "lumeGain"
+  | "lumeFade"
+  /** A Nume is born / splits: choir swell. */
+  | "numeBorn"
+  /** The band to follow was chosen. */
+  | "follow"
+  /** The Lacuna first appears in the sky (500 a.S.). */
+  | "lacuna"
+  /** Year 0: the choir stops mid-note, silence, a quill scratch. */
+  | "silence";
 
 export type NascenteType = "fornalha" | "encontro" | "agulha" | "fenda" | "veu" | "cicatriz";
 

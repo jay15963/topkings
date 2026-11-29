@@ -130,6 +130,8 @@ export class TimeController {
   private lastAction = new Map<string, number>();
   private rate = 0;
   private throttle: TimeThrottle | null = null;
+  /** The clock never runs past this day (M1: the Silêncio, Year 0). */
+  private endDay = Infinity;
 
   private readonly chronicleEntries: ChronicleEntry[] = [];
   private chronicleRev = 0;
@@ -223,7 +225,7 @@ export class TimeController {
    */
   setDay(day: number): void {
     if (!Number.isFinite(day)) return;
-    this.day = Math.max(0, day);
+    this.day = Math.max(0, Math.min(day, this.endDay));
     this.lastAction.clear();
     this.bus.emit("time", this.state);
   }
@@ -231,6 +233,16 @@ export class TimeController {
   /** Install (or clear) the speed fallback hook for a lagging simulation. */
   setThrottle(fn: TimeThrottle | null): void {
     this.throttle = fn;
+  }
+
+  /** Last day of history (M1: SILENCE_DAY): the clock stops there and waits for the ending. */
+  setEndDay(day: number): void {
+    this.endDay = Number.isFinite(day) ? Math.max(0, day) : Infinity;
+  }
+
+  /** True once the clock has reached the end day. */
+  get atEnd(): boolean {
+    return this.day >= this.endDay;
   }
 
   // ---------------------------------------------------------------- Leis do Tempo
@@ -370,7 +382,7 @@ export class TimeController {
         want = Math.max(0, Math.min(want, Number.isFinite(allowed) ? allowed : want));
       }
       const start = this.day;
-      const target = start + want;
+      const target = Math.min(start + want, Math.max(start, this.endDay));
       // Walk whole-day boundaries so listeners see every day, and an auto pause stops the clock
       // exactly on the day it happened.
       while (!this.paused) {

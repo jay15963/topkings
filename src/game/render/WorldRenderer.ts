@@ -10,7 +10,8 @@
 import * as THREE from "three";
 import type { CameraState, SceneStats, TimeState, ZoomBand } from "../core/types";
 import type { WorldData } from "../world/WorldData";
-import type { FrameInfo, LayerContext, PostPipeline, Quality, RenderLayer, SharedUniforms } from "./core/contract";
+import type { FrameInfo, LayerContext, PostPipeline, Quality, RenderLayer, SharedUniforms, SimFeed } from "./core/contract";
+import { FIELD_FLAG, SIM_W, type MapMode, type SimSnapshot, type SimStatic } from "../sim/types";
 import {
   DAY_SECONDS,
   LOCK_SUN_DIR,
@@ -24,6 +25,7 @@ import {
 import { HALF_W, W, project, unproject, wrapLon } from "./core/projection";
 import { CameraRig } from "./core/camera";
 import { createSharedUniforms } from "./core/uniforms";
+import { SettlementClearance } from "./core/settleClear";
 import { DPR_CAP, DynamicResolution, detectQuality } from "./core/quality";
 import { IOMAR_SRGB, TerrainLayer } from "./terrain/TerrainLayer";
 import { LAYER_FACTORIES, POST_FACTORY } from "./layers";
@@ -33,7 +35,24 @@ export interface WorldRendererOptions {
   onBandChange?: (band: ZoomBand, previous: ZoomBand) => void;
   onCamera?: (camera: CameraState) => void;
   reducedMotion?: boolean;
+  /** M1: single tap/click on the map (no drag) at a ground point. */
+  onTap?: (lon: number, lat: number, clientX: number, clientY: number) => void;
+  /** M1: a snapshot is no longer needed by any layer: return its buffers to the worker pool. */
+  onSnapshotRelease?: (snapshot: SimSnapshot) => void;
 }
+
+/** View-side sim state the lead's wiring sets (WorldRenderer.setSimView). */
+export interface SimViewState {
+  mapMode: MapMode;
+  reveal: boolean;
+  followPolity: number;
+  followLineage: number;
+  selectedPolity: number;
+  silence: number;
+}
+
+/** Mutable implementation of the read-only SimFeed contract. */
+type MutableSimFeed = { -readonly [K in keyof SimFeed]: SimFeed[K] };
 
 interface DevParams {
   cam?: [number, number, number];
@@ -113,6 +132,23 @@ export class WorldRenderer {
   private layers: RenderLayer[] = [];
   private post: PostPipeline | null = null;
   private ctx: LayerContext;
+  /** Settlement clearing discs for the vegetation (M1 integration). */
+  private readonly settleClear = new SettlementClearance();
+  private simFeed: MutableSimFeed = {
+    snapshot: null,
+    version: 0,
+    static: null,
+    mapMode: "reinos",
+    reveal: false,
+    followPolity: 0,
+    followLineage: 0,
+    selectedPolity: 0,
+    silence: 0,
+    sinceSnapshot: 0,
+  };
+  /** True once a rendered frame has run every layer's update() with the current snapshot. */
+  private snapshotConsumed = true;
+  private onSnapshotRelease?: (snapshot: SimSnapshot) => void;
   private params: DevParams;
   private reducedMotion: boolean;
   private dyn = new DynamicResolution();
@@ -191,8 +227,10 @@ export class WorldRenderer {
     this.renderer.info.autoReset = true;
 
     this.uniforms = createSharedUniforms(world.textures, this.reducedMotion);
+    this.uniforms.tSettleClear.value = this.settleClear.texture;
     this.rig = new CameraRig(canvas, {
       onTwoFingerTap: () => opts.onTwoFingerTap?.(),
+      onTap: (lon, lat, cx, cy) => opts.onTap?.(lon, lat, cx, cy),
       reducedMotion: this.reducedMotion,
       groundY: (x, z) => this.groundYAt(x, z),
     });
@@ -202,7 +240,9 @@ export class WorldRenderer {
       three: { renderer: this.renderer, scene: this.scene, camera: this.rig.camera },
       quality: this.quality,
       reducedMotion: this.reducedMotion,
+      sim: this.simFeed,
     };
+    this.onSnapshotRelease = opts.onSnapshotRelease;
     this.terrain = new TerrainLayer(this.ctx);
     if (this.layerAllowed("terrain")) this.scene.add(this.terrain.object);
 
@@ -296,6 +336,8 @@ export class WorldRenderer {
     this.rig.update(fdt);
     this.writeUniforms(fdt, time, paused);
     this.writeView();
+    this.simFeed.sinceSnapshot += fdt;
+    this.uniforms.uSilence.value = this.simFeed.silence;
 
     for (const l of this.layers) {
       try {
@@ -305,6 +347,7 @@ export class WorldRenderer {
       }
     }
     this.terrain.update(this.frame);
+    this.snapshotConsumed = true;
     this.post?.update?.(this.frame);
     if (this.post) this.post.render(this.scene, this.rig.camera);
     else this.renderer.render(this.scene, this.rig.camera);
@@ -319,6 +362,44 @@ export class WorldRenderer {
 
   flyTo(lon: number, lat: number, widthKm?: number): void {
     this.rig.flyTo(lon, lat, widthKm);
+  }
+
+  // ------------------------------------------------------------------ M1 sim feed (lead wiring)
+
+  /** Static world info from the worker's "ready". */
+  setSimStatic(s: SimStatic): void {
+    this.simFeed.static = s;
+  }
+
+  /**
+   * A new snapshot from the worker. The previous one is released to the pool right away if a rendered
+   * frame already consumed it; otherwise (two snapshots between frames) its one-shot data — transfers,
+   * events, flipped/transfer field bits — is merged into the new one so no layer misses an animation.
+   */
+  pushSimSnapshot(s: SimSnapshot): void {
+    // Towns clear the forest around them (read now: the buffers go back to the pool later).
+    if (s.settlements.count > 0 && this.settleClear.update(s.settlements, performance.now() / 1000)) {
+      this.uniforms.uSettleClear.value = 1;
+    }
+    const prev = this.simFeed.snapshot;
+    if (prev && prev !== s) {
+      if (!this.snapshotConsumed) mergeOneShots(prev, s);
+      this.onSnapshotRelease?.(prev);
+    }
+    this.simFeed.snapshot = s;
+    this.simFeed.version++;
+    this.simFeed.sinceSnapshot = 0;
+    this.snapshotConsumed = false;
+  }
+
+  /** View-side sim state (map mode, reveal, follow, selection, Silêncio progress). Partial updates. */
+  setSimView(v: Partial<SimViewState>): void {
+    Object.assign(this.simFeed, v);
+  }
+
+  /** Read-only view of the feed (UI/debug). */
+  get sim(): SimFeed {
+    return this.simFeed;
   }
 
   getSceneStats(): SceneStats {
@@ -371,6 +452,7 @@ export class WorldRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.settleClear.dispose();
     for (const d of this.disposers) d();
     this.disposers = [];
     this.rig.dispose();
@@ -698,6 +780,25 @@ export class WorldRenderer {
       },
     };
   }
+}
+
+/** Carry one-shot data of a snapshot no frame has seen into its successor (see pushSimSnapshot). */
+function mergeOneShots(prev: SimSnapshot, next: SimSnapshot): void {
+  if (prev.transfers.length) next.transfers = prev.transfers.concat(next.transfers);
+  if (prev.events.length) next.events = prev.events.concat(next.events);
+  if (next.fog === null && prev.fog !== null) next.fog = prev.fog.slice();
+  if (next.culture === null && prev.culture !== null) next.culture = prev.culture.slice();
+  const d = prev.dirty;
+  if (!d || prev.field.length !== next.field.length) return;
+  const bits = FIELD_FLAG.flipped | FIELD_FLAG.transfer;
+  for (let y = d[1]; y <= d[3]; y++) {
+    for (let x = d[0]; x <= d[2]; x++) {
+      const i = (y * SIM_W + x) * 4 + 3;
+      next.field[i] |= prev.field[i] & bits;
+    }
+  }
+  const n = next.dirty;
+  next.dirty = n ? [Math.min(n[0], d[0]), Math.min(n[1], d[1]), Math.max(n[2], d[2]), Math.max(n[3], d[3])] : [d[0], d[1], d[2], d[3]];
 }
 
 /** For tests/tools: project helper re-export. */

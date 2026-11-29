@@ -3,6 +3,7 @@
  * The scene target holds sRGB-ENCODED colour (layers encode in-shader, as they do for the canvas,
  * so overlay blending looks identical) and may exceed 1 (half-float). Bloom works in linear.
  */
+import { YEAR0_POST_GLSL } from "../sky/glsl";
 
 /** Full-screen triangle: position is already in clip space. */
 export const FULLSCREEN_VERT = /* glsl */ `
@@ -86,7 +87,7 @@ void main() {
  * saturated grade (gentle S-curve, warm highlights / cool shadows), soft vignette, pause look,
  * sRGB encode and a 1/255 dither.
  */
-export const COMPOSITE_FRAG = /* glsl */ `
+export const COMPOSITE_FRAG = YEAR0_POST_GLSL + /* glsl */ `
 uniform sampler2D tScene;
 uniform sampler2D tBloom;
 uniform sampler2D tTiltA;
@@ -185,6 +186,9 @@ void main() {
   // ---- pause: −15% saturation, eased by the shared uPause ----
   float l3 = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l3), c, 1.0 - 0.15 * uPause);
+
+  // ---- M1: Year-0 colour drain (render-world2/sky's chunk; no-op while uSepia = 0) ----
+  c = year0Post(c, uv);
 
   // ---- soft vignette (darker while paused) ----
   vec2 p = (uv - 0.5) * vec2(1.84, 2.0);

@@ -9,14 +9,21 @@
  * Tap = fly the camera there · swipe left = dismiss (with fling physics) · long-press =
  * silence that category (toast with "Desfazer"). Cards expire after a while of running time.
  * Every notice also lives in the Crônica (TimeController.chronicle / useChronicle).
+ *
+ * Backlog policy (M1, speeds 4–5): distant news of the same kind rolls into one card ("3 bandos
+ * nasceram neste ano") instead of queueing, and distant cards older than ~2 game-years are dropped
+ * from the queue (or leave once read for a few seconds). Followed-lineage, nearby births, importance-3
+ * events and anything that paused the game always keep their own card.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { Notice, NoticeCategory } from "@/game/core/types";
 import type { TimeController } from "@/game/time/TimeController";
 import { formatNoticeDate } from "@/game/time/calendar";
-import { CategoryGlyph, svgId } from "./glyphs";
+import { svgId } from "./glyphs";
+import { EventGlyph } from "./eventGlyphs";
 import { haptic, hud, prefersReducedMotion, useLeftHanded } from "./hudStore";
+import { attachSimHud } from "./simHud";
 import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
 import styles from "./NoticeStack.module.css";
 
@@ -27,9 +34,17 @@ export interface NoticeStackProps {
 
 type Leaving = null | "swipe" | "next" | "expire" | "silence";
 
+/** A rolling card: several distant events of one kind folded together. */
+interface Roll {
+  count: number;
+  /** Game day of the first folded event. */
+  firstDay: number;
+}
+
 interface Item {
   n: Notice;
   leaving: Leaving;
+  roll?: Roll;
 }
 
 interface Toast {
@@ -44,6 +59,36 @@ const FLY_WIDTH_KM = 2600;
 const LIFE_PAUSED_S = 60;
 const LIFE_NOTIFY_S = 24;
 const LONG_PRESS_MS = 600;
+/** Speeds at which distant news rolls together and stale distant cards are dropped. */
+const ROLL_MIN_SPEED = 4;
+/** Fold distant events into the same card while it is younger than this many game days. */
+const ROLL_WINDOW_DAYS = 3 * 365;
+/** Distant cards older than this (game days) are stale: dropped from the queue, or leave once read. */
+const STALE_DAYS = 2 * 365;
+/** A visible stale card still gets this much running time on screen before it leaves. */
+const MIN_READ_S = 5;
+
+/** "3 bandos nasceram" — plural phrase per event kind for rolling cards (pt-BR). */
+const ROLL_PHRASE: Record<string, (n: number) => string> = {
+  exodus: (n) => `${n} bandos nasceram`,
+  tribalUnion: (n) => `${n} tribos nasceram de uniões`,
+  secession: (n) => `${n} povos se separaram`,
+  collapse: (n) => `${n} reinos ruíram`,
+  colony: (n) => `${n} colônias foram fundadas`,
+  numeBorn: (n) => `${n} Numes despertaram`,
+  numeSplit: (n) => `${n} Numes se partiram`,
+  nascenteCaptured: (n) => `${n} Nascentes mudaram de mãos`,
+  nascenteDepleted: (n) => `${n} Nascentes se apagaram`,
+  stageUp: (n) => `${n} povos se ergueram`,
+};
+
+function rollTitle(kind: string | undefined, count: number, firstDay: number, lastDay: number): string {
+  const phrase = (kind && ROLL_PHRASE[kind]) || ((n: number) => `${n} notícias de longe`);
+  const y0 = Math.floor(firstDay / 365);
+  const y1 = Math.floor(lastDay / 365);
+  const span = y1 <= y0 ? "neste ano" : `em ${y1 - y0 + 1} anos`;
+  return `${phrase(count)} ${span}`;
+}
 
 export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const left = useLeftHanded();
@@ -53,6 +98,9 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const [nudge, setNudge] = useState(0);
   const itemsRef = useRef(items);
   const toastTimer = useRef(0);
+  const simStore = useMemo(() => attachSimHud(bus), [bus]);
+  // Remaining running-time life of each visible card (s); declared before the notice handler uses it.
+  const lifeRef = useRef(new Map<number, number>());
 
   useEffect(() => {
     itemsRef.current = items;
@@ -60,20 +108,53 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
 
   useEffect(() => {
     const offs = [
-      bus.on("notice", (n) =>
+      bus.on("notice", (n) => {
+        const st = time.state;
+        const importance = n.eventId !== undefined ? (simStore.byId.get(n.eventId)?.importance ?? 0) : 0;
+        const rollable = n.category === "distant" && !n.paused && importance < 3 && st.speed >= ROLL_MIN_SPEED;
         setItems((list) => {
+          if (rollable) {
+            // Fold into the live distant card of the same kind, if it is still young.
+            const j = list.findIndex(
+              (it) =>
+                !it.leaving &&
+                it.n.category === "distant" &&
+                !it.n.paused &&
+                it.n.kind === n.kind &&
+                n.day - (it.roll?.firstDay ?? it.n.day) <= ROLL_WINDOW_DAYS,
+            );
+            if (j >= 0) {
+              const it = list[j];
+              const roll: Roll = { count: (it.roll?.count ?? 1) + 1, firstDay: it.roll?.firstDay ?? it.n.day };
+              const merged: Notice = {
+                ...it.n,
+                day: n.day,
+                title: rollTitle(n.kind, roll.count, roll.firstDay, n.day),
+                // "Êxodo: nasce o Bando de X" → "Mais recente: nasce o Bando de X".
+                body: `Mais recente: ${n.title.includes(": ") ? n.title.slice(n.title.indexOf(": ") + 2) : n.title}`,
+                lon: n.lon,
+                lat: n.lat,
+                polityId: n.polityId,
+                eventId: n.eventId,
+              };
+              lifeRef.current.delete(it.n.id); // a fresh event: the card gets its full time again
+              const out = list.slice();
+              out[j] = { ...it, n: merged, roll };
+              return out;
+            }
+          }
           // Newest first, except that a notice which paused the game stays above quieter ones
           // that arrived on the same day (it is the reason the world stopped).
           let i = 0;
           while (i < list.length && list[i].n.paused && !n.paused && list[i].n.day === n.day) i++;
           const next = [...list.slice(0, i), { n, leaving: null }, ...list.slice(i)];
           return next.slice(0, MAX_KEPT);
-        }),
-      ),
+        });
+      }),
       bus.on("pauseChange", ({ paused: p }) => setPaused(p)),
     ];
     return () => offs.forEach((off) => off());
-  }, [bus]);
+  }, [bus, time, simStore]);
 
   const dismiss = useCallback((id: number, how: Exclude<Leaving, null>) => {
     setItems((list) => list.map((it) => (it.n.id === id && !it.leaving ? { ...it, leaving: how } : it)));
@@ -117,24 +198,38 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   useEffect(() => hud.onSignal((s) => s.type === "nextNotice" && next()), [next]);
 
   // Cards expire after a while of *running* time (paused time, incl. the menu, does not count).
-  const lifeRef = useRef(new Map<number, number>());
+  // At speeds 4–5, stale distant news (older than STALE_DAYS) is dropped from the queue unseen and
+  // leaves the screen once it has been read for MIN_READ_S.
   useEffect(() => {
     const STEP = 0.5;
     const iv = window.setInterval(() => {
-      if (time.state.paused) return;
+      const st = time.state;
+      if (st.paused) return;
+      const fast = st.speed >= ROLL_MIN_SPEED;
+      const isStale = (it: Item) => fast && it.n.category === "distant" && !it.n.paused && st.day - it.n.day > STALE_DAYS;
       let shownCount = 0;
+      const drop: number[] = [];
       for (const it of itemsRef.current) {
         if (it.leaving) continue;
-        if (shownCount++ >= MAX_VISIBLE) break;
-        const life = lifeRef.current.get(it.n.id) ?? (it.n.paused ? LIFE_PAUSED_S : LIFE_NOTIFY_S);
-        if (life - STEP <= 0) {
+        if (shownCount++ >= MAX_VISIBLE) {
+          if (isStale(it)) drop.push(it.n.id);
+          continue;
+        }
+        const full = it.n.paused ? LIFE_PAUSED_S : LIFE_NOTIFY_S;
+        const life = lifeRef.current.get(it.n.id) ?? full;
+        if (life - STEP <= 0 || (isStale(it) && full - life >= MIN_READ_S)) {
           lifeRef.current.delete(it.n.id);
           dismiss(it.n.id, "expire");
         } else lifeRef.current.set(it.n.id, life - STEP);
       }
+      if (drop.length) {
+        const dropped = new Set(drop);
+        setItems((list) => list.filter((it) => !dropped.has(it.n.id)));
+        for (const id of drop) bus.emit("noticeDismissed", { id });
+      }
     }, STEP * 1000);
     return () => window.clearInterval(iv);
-  }, [time, dismiss]);
+  }, [time, dismiss, bus]);
 
   const silence = useCallback(
     (n: Notice) => {
@@ -180,10 +275,12 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
         {visible.map((it) => (
           <NoticeCard
             key={it.n.id}
+            rollCount={it.roll?.count ?? 0}
             item={it}
             left={left}
             onTap={(n) => {
               if (!flyTo(n)) bus.emit("sfx", { name: "tick" });
+              if (n.polityId) bus.emit("civSelect", { polityId: n.polityId });
             }}
             onSwipe={(id) => {
               bus.emit("sfx", { name: "tick" });
@@ -240,6 +337,8 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
 
 interface CardProps {
   item: Item;
+  /** Events folded into this card (0 = a single event). */
+  rollCount: number;
   left: boolean;
   onTap: (n: Notice) => void;
   onSwipe: (id: number) => void;
@@ -270,7 +369,33 @@ const CATEGORY_TONE: Partial<Record<NoticeCategory, string>> = {
   idea: "malachite",
 };
 
-function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardProps) {
+/** Sim event kinds that override the category tone (births are green, cracks red, the sky violet). */
+const KIND_TONE: Record<string, string> = {
+  exodus: "malachite",
+  tribalUnion: "malachite",
+  colony: "malachite",
+  secession: "vermilion",
+  collapse: "vermilion",
+  lacuna: "violet",
+  minguante: "violet",
+  silence: "violet",
+  numeBorn: "lapis",
+  numeSplit: "lapis",
+};
+
+/** Which entrance the medallion plays: a wax stamp pressing in, a crack running through, a horn glint. */
+const KIND_MOMENT: Record<string, string> = {
+  exodus: "stamp",
+  tribalUnion: "stamp",
+  colony: "horn",
+  secession: "crack",
+  collapse: "crack",
+  numeBorn: "glow",
+  numeSplit: "glow",
+  lacuna: "void",
+};
+
+function NoticeCard({ item, rollCount, left, onTap, onSwipe, onLongPress, onGone }: CardProps) {
   const { n, leaving } = item;
   const uid = svgId(useId());
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -446,7 +571,8 @@ function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardPro
     onTap(n);
   };
 
-  const tone = CATEGORY_TONE[n.category] ?? "lapis";
+  const tone = (n.kind && KIND_TONE[n.kind]) || CATEGORY_TONE[n.category] || "lapis";
+  const moment = n.kind ? KIND_MOMENT[n.kind] : undefined;
 
   return (
     <div ref={wrapRef} className={styles.slot}>
@@ -454,9 +580,11 @@ function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardPro
         ref={cardRef}
         className={styles.card}
         data-tone={tone}
+        data-moment={moment}
         data-paused={n.paused || undefined}
         data-pressing={pressing || undefined}
         data-located={n.lon !== undefined || undefined}
+        data-rolled={rollCount > 1 || undefined}
         role="button"
         tabIndex={0}
         aria-label={`${CATEGORY_LABEL[n.category]}: ${n.title}`}
@@ -471,6 +599,7 @@ function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardPro
         }}
       >
         <span className={styles.paper} aria-hidden />
+        {rollCount > 1 && <span key={`pulse${rollCount}`} className={styles.rollPulse} aria-hidden />}
         {flown > 0 && <span key={flown} className={styles.flash} aria-hidden />}
         <span className={styles.medallion} aria-hidden>
           <svg viewBox="-14 -14 28 28" width="100%" height="100%">
@@ -483,9 +612,17 @@ function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardPro
               </linearGradient>
             </defs>
             <g transform="scale(0.92)">
-              <CategoryGlyph category={n.category} paint={`url(#${uid}-g)`} />
+              <EventGlyph kind={n.kind} category={n.category} paint={`url(#${uid}-g)`} />
+              {moment === "crack" && rollCount < 2 && (
+                <path className={styles.crack} d="M1 -13 L-2.6 -5 L2 -1 L-2.2 4 L1.4 8 L-0.6 13" fill="none" stroke="#fff1c0" strokeWidth={1.1} strokeLinejoin="round" />
+              )}
             </g>
           </svg>
+          {rollCount > 1 && (
+            <span key={rollCount} className={styles.rollCount}>
+              ×{rollCount}
+            </span>
+          )}
         </span>
         <span className={styles.text}>
           <span className={styles.title}>{n.title}</span>
@@ -520,7 +657,7 @@ function NoticeCard({ item, left, onTap, onSwipe, onLongPress, onGone }: CardPro
             </svg>
           </span>
         )}
-        <span className={styles.life} style={{ animationDuration: `${life}s` }} aria-hidden />
+        <span key={`life${rollCount}`} className={styles.life} style={{ animationDuration: `${life}s` }} aria-hidden />
       </article>
     </div>
   );

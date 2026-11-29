@@ -394,6 +394,66 @@
   }
 }
 
+/* Rolling card (distant news folded together at speeds 4–5): a soft gold breath on every new event
+   and a small wax counter on the medallion that pops each time it grows. */
+.rollPulse {
+  position: absolute;
+  inset: -1px;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 1.5px rgba(246, 217, 138, 0.8),
+    0 0 14px rgba(246, 217, 138, 0.5);
+  animation: rollPulse 0.8s ease-out forwards;
+}
+
+@keyframes rollPulse {
+  from {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+.rollCount {
+  position: absolute;
+  left: -8px;
+  bottom: -6px;
+  display: grid;
+  place-items: center;
+  min-width: 21px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: #fff1d6;
+  background: radial-gradient(circle at 40% 35%, #8a6a44, #4d360f 75%);
+  box-shadow:
+    0 0 0 1.2px #f6d98a,
+    0 2px 3px rgba(0, 0, 0, 0.45);
+  animation: pop 0.45s cubic-bezier(0.3, 1.8, 0.5, 1);
+}
+
+.card[data-rolled] .title {
+  font-style: italic;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rollPulse {
+    display: none;
+  }
+  .rollCount {
+    animation: none;
+  }
+}
+
 .ripple {
   position: absolute;
   width: 12px;
@@ -670,5 +730,138 @@
 @media (max-height: 430px), (max-width: 900px) {
   .meta {
     letter-spacing: 0.07em;
+  }
+}
+
+/* ------------------------------------------------------------------ M1 moments (sim events) */
+
+.card[data-tone="violet"] {
+  --tone: #3a1f66;
+  --tone-hi: #7a55c0;
+}
+
+/* "Nasce um povo": the medallion is pressed in like a wax stamp, ink spreading out. */
+.card[data-moment="stamp"] .medallion {
+  animation: stampIn 0.9s cubic-bezier(0.2, 0.9, 0.3, 1) 0.15s backwards;
+}
+
+.card[data-moment="stamp"] .medallion::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid rgba(63, 154, 110, 0.8);
+  animation: stampRing 1.3s ease-out 0.45s both;
+  pointer-events: none;
+}
+
+@keyframes stampIn {
+  0% {
+    opacity: 0;
+    transform: scale(1.9) translateY(-6px);
+    filter: blur(2px);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(0.86);
+    filter: blur(0);
+  }
+  70% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes stampRing {
+  from {
+    transform: scale(0.9);
+    opacity: 1;
+  }
+  to {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+/* Secession / collapse: the medallion shakes and a crack of light runs through it. */
+.card[data-moment="crack"] .medallion {
+  animation:
+    medal 0.7s cubic-bezier(0.3, 1.6, 0.5, 1) 0.18s backwards,
+    shake 0.5s ease-in-out 0.75s;
+}
+
+.crack {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 32;
+  filter: drop-shadow(0 0 2px #fff1c0);
+  animation: crackRun 0.55s cubic-bezier(0.5, 0, 0.3, 1) 0.8s forwards;
+}
+
+@keyframes crackRun {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes shake {
+  20% {
+    transform: translateX(-2px) rotate(-4deg);
+  }
+  40% {
+    transform: translateX(2px) rotate(3deg);
+  }
+  60% {
+    transform: translateX(-1px) rotate(-2deg);
+  }
+  80% {
+    transform: translateX(1px);
+  }
+}
+
+/* Colony: a far horn — the medallion glints as it arrives. */
+.card[data-moment="horn"] .medallion,
+.card[data-moment="glow"] .medallion {
+  animation:
+    medal 0.7s cubic-bezier(0.3, 1.6, 0.5, 1) 0.18s backwards,
+    glint 2.2s ease-in-out 0.8s 2;
+}
+
+@keyframes glint {
+  50% {
+    box-shadow:
+      0 0 0 2px #f6d98a,
+      0 0 0 3px #4d360f,
+      inset 0 2px 3px rgba(255, 255, 255, 0.3),
+      0 0 16px rgba(246, 217, 138, 0.85);
+  }
+}
+
+/* The Lacuna: the medallion is swallowed by a slow violet void. */
+.card[data-moment="void"] .medallion {
+  animation:
+    medal 0.9s ease-out 0.18s backwards,
+    voidPulse 3.2s ease-in-out 1s infinite;
+}
+
+@keyframes voidPulse {
+  50% {
+    box-shadow:
+      0 0 0 2px #a585e0,
+      0 0 0 3px #1a0f2e,
+      inset 0 0 10px rgba(10, 4, 20, 0.9),
+      0 0 14px rgba(120, 80, 200, 0.6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card[data-moment] .medallion,
+  .card[data-moment] .medallion::after,
+  .crack {
+    animation: none;
+  }
+  .crack {
+    stroke-dashoffset: 0;
   }
 }

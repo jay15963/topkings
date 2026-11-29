@@ -22,6 +22,9 @@ interface Chain {
   lpD: BiquadFilterNode | null;
   lpW: BiquadFilterNode | null;
   duck: GainNode;
+  /** World fade (the Silêncio): before the user volume, dry and wet together. */
+  fadeD: GainNode;
+  fadeW: GainNode;
 }
 
 /** Fixed trims that set the relative balance of the buses at equal user volume. */
@@ -97,10 +100,12 @@ export class Mixer {
       const volD = n(ctx.createGain());
       const volW = n(ctx.createGain());
       const duck = n(ctx.createGain());
+      const fadeD = n(ctx.createGain());
+      const fadeW = n(ctx.createGain());
       let lpD: BiquadFilterNode | null = null;
       let lpW: BiquadFilterNode | null = null;
-      dryIn.connect(volD);
-      wetIn.connect(volW);
+      dryIn.connect(fadeD).connect(volD);
+      wetIn.connect(fadeW).connect(volW);
       if (filtered) {
         lpD = n(kBiquad(ctx));
         lpW = n(kBiquad(ctx));
@@ -116,7 +121,7 @@ export class Mixer {
         volW.connect(this.reverbIn);
       }
       void bus;
-      return { dryIn, wetIn, volD, volW, lpD, lpW, duck };
+      return { dryIn, wetIn, volD, volW, lpD, lpW, duck, fadeD, fadeW };
     };
     this.chains = {
       music: makeChain("music", true),
@@ -180,6 +185,21 @@ export class Mixer {
 
   isPaused(): boolean {
     return this.paused;
+  }
+
+  /**
+   * The world's own sound (music + ambience) fading toward `level` with time constant `tc`:
+   * the Silêncio drains it over its 30 s sweep. SFX are never faded here.
+   */
+  setWorldFade(level: number, t: number, tc: number): void {
+    const v = clamp01(level);
+    for (const bus of ["music", "ambience"] as const) {
+      const c = this.chains[bus];
+      for (const p of [c.fadeD.gain, c.fadeW.gain]) {
+        p.cancelScheduledValues(t);
+        p.setTargetAtTime(v, t, Math.max(0.005, tc));
+      }
+    }
   }
 
   /** Music sits back when the camera is close to the ground. */

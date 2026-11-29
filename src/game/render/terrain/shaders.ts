@@ -1,5 +1,7 @@
 /** Terrain shaders: displaced relief mesh with continuous LOD + the hand-painted maquete palette. */
 import { WORLD_GLSL } from "../core/glsl";
+import { POLITICAL_TERRAIN_GLSL } from "../political/glsl";
+import { GESSO_GLSL } from "../fog/glsl";
 
 export const TERRAIN_VERT = WORLD_GLSL + /* glsl */ `
 attribute vec4 iNode;      // x0, z0, size, level
@@ -36,7 +38,7 @@ void main() {
 }
 `;
 
-export const TERRAIN_FRAG = WORLD_GLSL + /* glsl */ `
+export const TERRAIN_FRAG = WORLD_GLSL + POLITICAL_TERRAIN_GLSL + GESSO_GLSL + /* glsl */ `
 varying vec3 vWorld;
 varying vec2 vLL;
 varying float vHeightKm;
@@ -277,6 +279,10 @@ void main() {
   float wash = worldFbm(wp.xz, 2.0, 139);   // ~11 km washes, fixed to the ground
   col *= 1.0 + mix(0.045 * (brush - 0.5) + 0.07 * (brush2 - 0.5), 0.02 * (brush - 0.5) + 0.07 * (wash - 0.5), closeB);
 
+  // ---- M1 hooks: political watercolour + ink (render-political), then the névoa de gesso (render-world2) ----
+  col = politicalAlbedo(col, ll, wp.xz, kmpp, landNow);
+  col = gessoAlbedo(col, ll, wp.xz, landNow);
+
   // ---- lighting: studio key from NW (always), banded, × real sun ----
   vec3 sunD = sunDirAt(ll);
   float day = daylightAt(ll);
@@ -315,6 +321,7 @@ void main() {
   lightC *= 1.0 - cs * 0.6 * day;
 
   vec3 landCol = col * lightC;
+  landCol = politicalLit(landCol, ll, wp.xz, kmpp, landNow, day);
   // rim light when tilted (miniature feel)
   float rim = pow(1.0 - sat01(dot(N, V)), 3.0) * smoothstep(0.1, 0.6, uTilt);
   landCol += rim * mix(C(80., 90., 150.), C(255., 214., 160.), day) * 0.22 * landNow;

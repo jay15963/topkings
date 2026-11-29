@@ -441,6 +441,8 @@ void main() {
     float fm = m - m0;
     vec3 st = starOctave(sky, 16.0 * exp2(m0), kmpp, 71) * (1.0 - fm) + starOctave(sky, 16.0 * exp2(m0 + 1.0), kmpp, 113) * fm;
     st *= 1.0 + band * 0.8;
+    float lac = 1.0 - lacunaMask(sky);   // M1: the Lacuna eats stars (no-op while uLacuna.w = 0)
+    nv *= lac;
     acc.rgb += st * nv * 0.9;
 
     // constellations

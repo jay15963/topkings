@@ -1,0 +1,206 @@
+/* Map mode pill + fan (bottom left, above "Próximo aviso"; mirrored with the left-hand layout). */
+
+.root {
+  position: absolute;
+  z-index: 13;
+  left: calc(var(--safe-left) + 16px);
+  bottom: calc(var(--safe-bottom) + 78px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  animation: rise 0.9s cubic-bezier(0.2, 0.85, 0.2, 1) 0.5s both;
+}
+
+.root[data-left] {
+  left: auto;
+  right: calc(var(--safe-right) + 16px);
+  align-items: flex-end;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+.pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px 0 6px;
+  border: 0;
+  border-radius: 22px;
+  cursor: pointer;
+  pointer-events: auto;
+  color: #fff1c0;
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.03em;
+  background: radial-gradient(circle at 30% 25%, #3b62c8 0%, #1f3a8a 55%, #0f1d4f 100%);
+  box-shadow:
+    0 0 0 1.5px #d4a94a,
+    0 0 0 3px #4d360f,
+    inset 0 2px 3px rgba(255, 255, 255, 0.18),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.4),
+    0 5px 12px rgba(10, 6, 2, 0.5);
+  transition: transform 0.3s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.pill:hover {
+  transform: translateY(-1px) scale(1.03);
+}
+
+.pill:active {
+  transform: scale(0.96);
+}
+
+.pill:focus-visible,
+.option:focus-visible {
+  outline: 2px solid #fff1c0;
+  outline-offset: 3px;
+}
+
+.pillIcon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: #f6d98a;
+  background: radial-gradient(circle at 38% 32%, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.25));
+  box-shadow: inset 0 0 0 1px rgba(246, 217, 138, 0.6);
+  animation: swap 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+
+@keyframes swap {
+  from {
+    transform: rotate(-120deg) scale(0.4);
+    opacity: 0;
+  }
+}
+
+.pill[data-mode="lume"] .pillIcon {
+  box-shadow:
+    inset 0 0 0 1px rgba(246, 217, 138, 0.9),
+    0 0 12px rgba(246, 217, 138, 0.6);
+}
+
+.pillLabel {
+  opacity: 0.75;
+}
+
+.caret {
+  transition: transform 0.3s ease;
+}
+
+.root[data-open] .caret {
+  transform: rotate(180deg);
+}
+
+.fan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.root[data-left] .fan {
+  align-items: flex-end;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  min-width: 190px;
+  padding: 4px 14px 4px 9px;
+  border-radius: 10px 22px 22px 10px;
+  border: 0;
+  cursor: pointer;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  background:
+    radial-gradient(ellipse at 30% 30%, #f8eed6 0%, #ecdab2 70%, #d8be89 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(92, 63, 18, 0.55),
+    inset 0 0 14px rgba(124, 82, 30, 0.35),
+    0 4px 10px rgba(10, 6, 2, 0.45);
+  opacity: 0;
+  transform: translateY(16px) scale(0.92);
+  transition:
+    opacity 0.28s ease,
+    transform 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.3),
+    background 0.2s;
+}
+
+.root[data-open] .option {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.option:hover {
+  background: radial-gradient(ellipse at 30% 30%, #fff6de 0%, #f1e1bc 70%, #dcc28e 100%);
+}
+
+.option svg {
+  flex: none;
+  color: #1f3a8a;
+}
+
+.option[data-mode="culturas"] svg {
+  color: #226448;
+}
+
+.option[data-mode="lume"] svg {
+  color: #b98a35;
+}
+
+.option[data-on] {
+  box-shadow:
+    inset 0 0 0 2px #d4a94a,
+    inset 0 0 14px rgba(124, 82, 30, 0.35),
+    0 4px 10px rgba(10, 6, 2, 0.45);
+}
+
+.optionText {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+
+.optionLabel {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.optionHint {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+@media (max-height: 430px) {
+  .root {
+    bottom: calc(var(--safe-bottom) + 72px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .pillIcon {
+    animation: none;
+  }
+  .option {
+    transition: opacity 0.2s;
+    transform: none;
+  }
+}

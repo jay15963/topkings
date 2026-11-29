@@ -18,6 +18,8 @@ import type { CameraState, ZoomBand } from "../../core/types";
 
 export interface RigOptions {
   onTwoFingerTap?: () => void;
+  /** M1: a single short tap/click without drag (< 8 px, < 350 ms) at a ground point. */
+  onTap?: (lon: number, lat: number, clientX: number, clientY: number) => void;
   reducedMotion?: boolean;
   /** Ground height (scene y) at a scene xz, for the orbit target. */
   groundY?: (x: number, z: number) => number;
@@ -74,6 +76,10 @@ export class CameraRig {
   private wheelAnchor = new THREE.Vector3();
   private keys = new Set<string>();
   private twoTap: { t0: number; moved: boolean; maxPointers: number } | null = null;
+  /** Single-pointer tap candidate (M1 map taps). */
+  private oneTap: { id: number; x: number; y: number; t0: number; clientX: number; clientY: number; ok: boolean } | null = null;
+  private tapPoint = new THREE.Vector3();
+  private tapLL = { lon: 0, lat: 0 };
   private fly: null | {
     t: number;
     dur: number;
@@ -408,6 +414,10 @@ export class CameraRig {
       this.fly = null;
       this.wheelTargetLogW = null;
       this.idleSeconds = 0;
+      this.oneTap =
+        this.pointers.size === 1 && e.button <= 0
+          ? { id: e.pointerId, x, y, t0: performance.now(), clientX: e.clientX, clientY: e.clientY, ok: true }
+          : null;
       if (this.pointers.size === 2) {
         this.twoTap = { t0: performance.now(), moved: false, maxPointers: 2 };
       } else if (this.pointers.size > 2 && this.twoTap) {
@@ -424,11 +434,22 @@ export class CameraRig {
       p.y = y;
       this.idleSeconds = 0;
       if (this.twoTap && Math.hypot(x - p.startX, y - p.startY) > 12) this.twoTap.moved = true;
+      if (this.oneTap && this.oneTap.id === e.pointerId && Math.hypot(x - this.oneTap.x, y - this.oneTap.y) > 8) this.oneTap.ok = false;
       this.moveGesture();
     });
     const up = (e: PointerEvent) => {
       if (!this.pointers.has(e.pointerId)) return;
       this.pointers.delete(e.pointerId);
+      const tap = this.oneTap;
+      if (tap && tap.id === e.pointerId) {
+        this.oneTap = null;
+        if (tap.ok && e.type === "pointerup" && this.pointers.size === 0 && performance.now() - tap.t0 < 350 && this.opts.onTap) {
+          if (this.screenToGround(tap.x, tap.y, this.tapPoint, 0)) {
+            unproject(wrapX(this.tapPoint.x), this.tapPoint.z, this.tapLL);
+            this.opts.onTap(this.tapLL.lon, this.tapLL.lat, tap.clientX, tap.clientY);
+          }
+        }
+      }
       if (this.pointers.size === 0 && this.twoTap) {
         const t = this.twoTap;
         this.twoTap = null;

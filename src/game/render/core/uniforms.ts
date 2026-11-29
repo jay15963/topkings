@@ -7,6 +7,11 @@ import type { WorldTextures } from "../../world/types";
 export function createSharedUniforms(tex: WorldTextures, reducedMotion: boolean): SharedUniforms {
   const black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
   black.needsUpdate = true;
+  const tex1 = (r: number, g: number, b: number, a: number) => {
+    const t = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1);
+    t.needsUpdate = true;
+    return t;
+  };
   return {
     uAnimTime: { value: 0 },
     uRealTime: { value: 0 },
@@ -43,6 +48,24 @@ export function createSharedUniforms(tex: WorldTextures, reducedMotion: boolean)
     uPxAngle: { value: 0.001 },
     uKmPerPixel: { value: 10 },
     uWaterLayer: { value: 0 },
+    // M1 hooks: no-op defaults (see contract.ts)
+    tSimField: { value: tex1(0, 0, 0, 0) },
+    tSimPalette: { value: tex1(0, 0, 0, 0) },
+    tPoliticalA: { value: tex1(0, 0, 0, 0) },
+    tPoliticalB: { value: tex1(0, 0, 0, 0) },
+    uPolitical: { value: 0 },
+    uMapMode: { value: 0 },
+    uPoliticalParams: { value: new THREE.Vector4() },
+    tGesso: { value: tex1(255, 255, 255, 255) },
+    uGesso: { value: 0 },
+    uLacuna: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uSepia: { value: 0 },
+    uSepiaFront: { value: new THREE.Vector4(0, 0, 1, 0.05) },
+    uSilence: { value: 0 },
+    tNascenteLive: { value: tex1(255, 0, 0, 255) },
+    uNascenteLiveCount: { value: 0 },
+    tSettleClear: { value: tex1(0, 0, 0, 0) },
+    uSettleClear: { value: 0 },
     tElevation: { value: tex.elevation },
     tSurface: { value: tex.surface },
     tAux: { value: tex.aux },

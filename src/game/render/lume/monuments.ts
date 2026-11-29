@@ -23,6 +23,7 @@ export const TYPE_INDEX: Record<NascenteType, number> = {
 
 const VERT = LUME_GLSL + /* glsl */ `
 attribute vec4 iSite;   // x, z, power, seed
+attribute float iIdx;   // index in nascentes.json (live state from the sim)
 attribute float aPart;
 attribute vec2 aUv;
 uniform float uType;
@@ -31,9 +32,11 @@ varying vec3 vLocal;
 varying vec2 vUv;
 flat varying float vPart;
 flat varying vec4 vSite;
+flat varying vec3 vLive;
 varying vec2 vLL;
 
 void main() {
+  vLive = nascenteLive(iIdx);
   int type = int(uType + 0.5);
   vec3 p = position;
   float t = uAnimTime;
@@ -70,6 +73,7 @@ varying vec3 vLocal;
 varying vec2 vUv;
 flat varying float vPart;
 flat varying vec4 vSite;
+flat varying vec3 vLive;
 varying vec2 vLL;
 
 vec3 C(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
@@ -239,6 +243,9 @@ void main() {
     col = base * (amb + lightC * lam);
     col += LUME_AURORA * rim * 0.35 * night;
   }
+  // M1: a Nascente drained by extraction dims (embers only when dark), and gutters while it is dying.
+  float gutter = vLive.z > 0.5 ? 0.6 + 0.4 * sin(uAnimTime * 6.0 + vSite.w * 40.0) * sin(uAnimTime * 2.3 + vSite.w * 9.0) : 1.0;
+  emit *= mix(0.05, 1.0, smoothstep(0.0, 0.85, vLive.x)) * gutter;
   vec3 outC = col + emit * (type == 0 ? night : mix(1.9, 0.8, day));
   gl_FragColor = vec4(outC, 1.0);
   ${LUME_TAIL}
@@ -276,11 +283,14 @@ export class Monuments {
       g.index = src.index;
       for (const k of ["position", "aPart", "aUv"]) g.setAttribute(k, src.getAttribute(k));
       const inst = new Float32Array(sites.length * 4);
+      const idx = new Float32Array(sites.length);
       sites.forEach((s, i) => {
         const p = project(s.lon, s.lat);
         inst.set([p.x, p.z, s.power, siteSeed(s.id)], i * 4);
+        idx[i] = world.nascentes.indexOf(s);
       });
       g.setAttribute("iSite", new THREE.InstancedBufferAttribute(inst, 4));
+      g.setAttribute("iIdx", new THREE.InstancedBufferAttribute(idx, 1));
       g.instanceCount = sites.length;
       const mat = new THREE.ShaderMaterial({
         uniforms: { ...uniforms, uType: { value: TYPE_INDEX[type] } },

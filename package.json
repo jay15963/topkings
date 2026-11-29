@@ -11,7 +11,8 @@
     "check:pwa": "node scripts/check-pwa.mjs",
     "start": "npx serve out",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "sim": "node --import ./scripts/sim/register.mjs scripts/sim/run.ts"
   },
   "dependencies": {
     "next": "16.4.6",

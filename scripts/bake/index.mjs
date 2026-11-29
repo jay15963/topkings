@@ -6,7 +6,7 @@
 //   npm run bake -- --only=climate,manifest
 //   npm run bake -- --no-previews     # skip data/cache/previews/*.png
 //
-// Steps: fetch → etopo → masks → sdf → climate → rivers → nascentes → veios → manifest → previews
+// Steps: fetch → etopo → masks → sdf → climate → rivers → nascentes → veios → simgrid → manifest → previews
 import path from "node:path";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -43,6 +43,7 @@ const STEPS = [
   ["rivers", async (o) => (await import("./steps/rivers.mjs")).runRivers(o)],
   ["nascentes", async (o) => (await import("./steps/nascentes.mjs")).runNascentes(o)],
   ["veios", async (o) => (await import("./steps/veios.mjs")).runVeios(o)],
+  ["simgrid", async (o) => (await import("./steps/simgrid.mjs")).runSimGrid(o)],
   ["manifest", async () => (await import("./steps/manifest.mjs")).runManifest()],
 ];
 

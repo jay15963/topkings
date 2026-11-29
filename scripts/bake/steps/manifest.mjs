@@ -9,6 +9,7 @@ import { DISPLAY_LAND_MAX, DISPLAY_SEA_MAX, ROUGH_MAX } from "./etopo.mjs";
 import { SDF_RANGE_KM, OCEAN_DIST_MAX_KM } from "./sdf.mjs";
 import { KOPPEN_LEGEND, T_MIN, T_MAX, AMP_MAX, SST_MIN, SST_MAX, SST_AMP_MAX, COLD_DAY_NORTH, COLD_DAY_SOUTH, LAPSE_K_PER_M } from "./climate.mjs";
 import { TYPES } from "./nascentes.mjs";
+import { SIM_CHANNELS, SIM_GRID_VERSION, SIM_W, SIM_H } from "./simgrid.mjs";
 
 const RASTER_NOTE =
   "Equirectangular, pixel-is-area: pixel (x, y) covers lon −180 + 360·[x, x+1)/W, lat 90 − 180·[y, y+1)/H (row 0 = north). Wraps east–west. Upload with premultiplyAlpha 'none' and colorSpaceConversion 'none' (createImageBitmap) / UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE so bytes arrive exactly; files have no alpha and no colour profile.";
@@ -147,6 +148,14 @@ const SPECS = {
       veu: "auroral oval on land, 59–70°N (power peaks at 67°N; pulses in real winter). None in the south: the southern oval lies over Antarctica, outside the map crop.",
       cicatriz: "confirmed impact structures (power ∝ log diameter, + bonus for iconic small craters)",
       range: "all within 56.5°S–78.5°N (the renderer's crop)",
+    },
+  },
+  "sim/grid.bin": {
+    kind: "binary",
+    format: `gzip of "TKSG" u16 version (${SIM_GRID_VERSION}) u16 W (${SIM_W}) u16 H (${SIM_H}) u16 channelCount, channelCount × {u8[8] name, u8 type (0 u8, 1 i8, 2 i16)}, then the planes row-major little-endian`,
+    decode: {
+      channels: Object.fromEntries(SIM_CHANNELS.map(([n, t, d]) => [n, `${["u8", "i8", "i16"][t]}: ${d}`])),
+      grid: "equirectangular, pixel-is-area, row 0 = north, column 0 = lon −180; read by src/game/sim/world (DecompressionStream gzip in the worker and in Node)",
     },
   },
   "veios.json": {

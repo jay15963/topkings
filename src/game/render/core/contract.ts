@@ -15,10 +15,12 @@ import type {
   Texture,
   Vector2,
   Vector3,
+  Vector4,
   WebGLRenderer,
 } from "three";
 import type { CameraState, TimeState, ZoomBand } from "../../core/types";
 import type { WorldAssets } from "../../world/types";
+import type { LineageId, MapMode, PolityId, SimSnapshot, SimStatic } from "../../sim/types";
 
 import { project } from "./projection";
 
@@ -126,6 +128,56 @@ export interface SharedUniforms {
   uKmPerPixel: U<number>;
   /** 1 when a water layer is registered (terrain stops painting its temporary flat sea). */
   uWaterLayer: U<number>;
+
+  // ---- M1 hooks (docs/M1-SPEC.md §6 "Render hooks"). Defaults are no-ops; owners only SET values. ----
+  /**
+   * Sim influence field (render-political uploads SimSnapshot.field here): RGBA8 1024x512 NEAREST,
+   * owner = R + 256*G, B = control strength, A = FIELD_FLAG bits. Default 1x1 zero (no owner anywhere).
+   */
+  tSimField: U<Texture>;
+  /** Polity palette: RGBA8 256x256 NEAREST, texel (id % 256, id / 256) = polity sRGB colour, A = 255 alive. */
+  tSimPalette: U<Texture>;
+  /** Two free texture slots for render-political (e.g. jump-flood distance, wet-edge age, culture field). */
+  tPoliticalA: U<Texture>;
+  tPoliticalB: U<Texture>;
+  /** 0 = political paint hidden ... 1 fully shown (render-political eases it; terrain chunk multiplies by it). */
+  uPolitical: U<number>;
+  /** 0 reinos, 1 culturas, 2 lume (render-political may ease between modes with fractional values). */
+  uMapMode: U<number>;
+  /** Free parameters for render-political's terrain chunk (meaning documented in political/glsl.ts). */
+  uPoliticalParams: U<Vector4>;
+  /**
+   * Nevoa de gesso (render-world2/fog sets them): tGesso R = painted/revealed 0..1 (LINEAR, equirect
+   * like the sim grid), uGesso = global strength (0 = no fog anywhere, the default; "Revelar o mundo"
+   * eases it to 0). GLSL gessoAt(ll) = uGesso * (1 - tGesso.r).
+   */
+  tGesso: U<Texture>;
+  uGesso: U<number>;
+  /**
+   * The Lacuna (render-world2/sky sets it): (skyX km in [0, W), skyZ km, radius km, strength 0..1) in the
+   * night veil's sky space (see skySpaceX). Atmosphere's stars and constellations are eaten by
+   * GLSL lacunaMask(sky). Default strength 0.
+   */
+  uLacuna: U<Vector4>;
+  /**
+   * Year-0 colour drain (render-world2/sky sets them; post's composite calls GLSL year0Post() from
+   * sky/glsl.ts): uSepia 0..1 amount; uSepiaFront = (nx, ny, d, soft): the drain covers screen uv where
+   * dot(uv, n) < d (soft edge), so a sweeping line is just d moving. Default (0, 0, 1, 0.05) = whole screen.
+   */
+  uSepia: U<number>;
+  uSepiaFront: U<Vector4>;
+  /** 0 -> 1 progress of the Silencio sweep (WorldRenderer mirrors SimFeed.silence here every frame). */
+  uSilence: U<number>;
+  /**
+   * Live Nascente state for the lume layer: RGBA8 Nx1 NEAREST, texel i = Nascente id i: R = live power
+   * 0..1, G = held 255 / free 0, B = depleting pulse, A = 255. uNascenteLiveCount = N (0 = no data:
+   * lume uses baked power). Filled by render-world2/sky from snapshots (lead wires lume to read it).
+   */
+  tNascenteLive: U<Texture>;
+  uNascenteLiveCount: U<number>;
+  /** Settlement clearing discs (lead, core/settleClear.ts): trees never grow in towns. uSettleClear 0 = off. */
+  tSettleClear: U<Texture>;
+  uSettleClear: U<number>;
   // Data textures (see WorldTextures for packing; GLSL accessors in WORLD_DATA_GLSL)
   tElevation: U<DataTexture>;
   tSurface: U<DataTexture>;
@@ -181,6 +233,34 @@ export interface FrameInfo {
   quality: Quality;
 }
 
+/**
+ * The renderer's live view of the simulation (M1). One object per WorldRenderer, mutated only by
+ * WorldRenderer (pushSimSnapshot / setSimView, called by the lead's wiring). Layers poll it in update():
+ * compare `version` with the last one they consumed. Never keep snapshot buffers across frames: after
+ * the frame in which a new snapshot arrived, WorldRenderer returns the previous snapshot's buffers to
+ * the worker pool. Copy (upload) what you need during update().
+ */
+export interface SimFeed {
+  /** Latest snapshot, or null before the worker is ready. */
+  readonly snapshot: SimSnapshot | null;
+  /** Increments on every new snapshot. */
+  readonly version: number;
+  /** Static world info (Ermos, Rascunhos, follow candidates), null before ready. */
+  readonly static: SimStatic | null;
+  readonly mapMode: MapMode;
+  /** "Revelar o mundo" is on (fog layer eases uGesso to 0). */
+  readonly reveal: boolean;
+  /** Followed band and lineage (0 = none yet: onboarding; the world shows fully painted). */
+  readonly followPolity: PolityId;
+  readonly followLineage: LineageId;
+  /** Polity the civ card shows (highlight its border), 0 = none. */
+  readonly selectedPolity: PolityId;
+  /** 0 -> 1 Silencio sweep progress (Year 0), 0 before. */
+  readonly silence: number;
+  /** Real seconds since the latest snapshot arrived (for easing borders between snapshots). */
+  readonly sinceSnapshot: number;
+}
+
 /** Given to factories once. */
 export interface LayerContext {
   assets: WorldAssets;
@@ -188,6 +268,8 @@ export interface LayerContext {
   three: { renderer: WebGLRenderer; scene: Scene; camera: PerspectiveCamera };
   quality: Quality;
   reducedMotion: boolean;
+  /** M1: the simulation feed (always present; snapshot null until the worker is ready). */
+  sim: SimFeed;
 }
 
 /**
@@ -230,7 +312,35 @@ export const RENDER_ORDER = {
   clouds: 60,
   nightVeil: 70,
   edges: 80,
+  // ---- M1 ----
+  /** Draped political overlays that are not in the terrain shader (decals, hatch meshes). */
+  political: 18,
+  /** City miniatures and band camps (opaque; fixed km size). */
+  cities: 25,
+  /** Rascunhos (half-painted sculptures fixed in the Ermos). */
+  rascunhos: 26,
+  /** Stamp seal / crack fx above the ground. */
+  politicalFx: 48,
+  /** Curved civ labels (above miniatures, below clouds). */
+  labels: 55,
+  /** The Lacuna void + rim, just above the night veil. */
+  lacuna: 72,
+  /** Year-0 sweep: line of white light, gold leaf peeling up. */
+  silence: 85,
 } as const;
+
+/** Altitude of the night veil (sky plane) as a fraction of the camera height (atmosphere uses it). */
+export const SKY_VEIL_ALT_FACTOR = 0.3;
+/**
+ * Sky-space x of a scene x on the night veil: stars ride with the night (fixed relative to the sun's
+ * meridian). skyX = mod(x - subsolarLonRad * R, W); skyZ = z, on the plane y = SKY_VEIL_ALT_FACTOR * cameraY.
+ * Same mapping as atmosphere's VEIL_FRAG; pass uniforms.uSubsolar.value.x.
+ */
+export function skySpaceX(x: number, subsolarLonRad: number): number {
+  const w = 2 * Math.PI * 6371;
+  const v = (x - subsolarLonRad * 6371) % w;
+  return v < 0 ? v + w : v;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Zoom conventions (pure functions; the same formulas drive the uniforms)

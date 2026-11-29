@@ -9,6 +9,13 @@ export interface AudioScene {
   seaFraction: number;
   nightFraction: number;
   mountainFraction: number;
+  /**
+   * M1: strength of the Lacuna in the night sky, 0 (none, before 500 a.S.) .. 1 (Year 0); from the
+   * sim snapshot's clock.lacuna. The low drone also follows nightFraction and the Atlas zoom.
+   */
+  lacuna?: number;
+  /** M1: the Silêncio sweep, 0..1 while it runs (GameRoot's director); undefined/−1 = not begun. */
+  silence?: number;
 }
 
 export interface AudioVolumes {

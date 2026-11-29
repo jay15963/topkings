@@ -1,0 +1,148 @@
+"use client";
+/**
+ * ui-audio (docs/M1-SPEC.md §6): "Mapa: Reinos ˄" — a gold-edged lapis pill above "Próximo aviso"
+ * that opens a small fan of three illuminated buttons (Reinos / Culturas / Lume). Key M cycles.
+ * Emits bus "mapMode" (GameRoot forwards it to the worker and the renderer).
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import type { Bus } from "@/game/core/bus";
+import { MAP_MODE_LABEL, MAP_MODES, type MapMode } from "@/game/sim/types";
+import { haptic, hud, shortcutsBlocked, useLeftHanded } from "./hudStore";
+import { attachSimHud, useSimState } from "./simHud";
+import styles from "./MapModeToggle.module.css";
+
+export interface MapModeToggleProps {
+  bus: Bus;
+}
+
+const HINT: Record<MapMode, string> = {
+  reinos: "fronteiras e bandeiras",
+  culturas: "povos e línguas",
+  lume: "Nascentes e ouro vivo",
+};
+
+function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
+  switch (mode) {
+    case "reinos":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round">
+          <path d="M-9 -7 L-2 -9 L3 -6 L9 -8 L9 7 L3 9 L-2 6 L-9 8 Z" />
+          <path d="M-2 -9 L-2 6 M3 -6 L3 9" strokeDasharray="1.6 1.4" strokeWidth={1.1} />
+        </g>
+      );
+    case "culturas":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round">
+          <path d="M0 9 L0 1 C0 -3 -5 -4 -6 -8.6" />
+          <path d="M0 1 C0 -3 5 -4 6 -8.6" />
+          <path d="M0 4 C-3 3 -6 4 -8.4 6" strokeWidth={1.1} />
+          <circle cx={-6} cy={-8.6} r={1.5} fill="currentColor" stroke="none" />
+          <circle cx={6} cy={-8.6} r={1.5} fill="currentColor" stroke="none" />
+        </g>
+      );
+    case "lume":
+      return (
+        <g fill="currentColor">
+          <path d="M0 -9.6 C3 -4.8 6 -1.4 6 2.4 C6 6 3.2 8.6 0 8.6 C-3.2 8.6 -6 6 -6 2.4 C-6 -1.4 -3 -4.8 0 -9.6 Z" opacity={0.9} />
+          <circle cx={-1.8} cy={2.6} r={1.4} fill="#fff6d8" />
+        </g>
+      );
+  }
+}
+
+export default function MapModeToggle({ bus }: MapModeToggleProps) {
+  const store = useMemo(() => attachSimHud(bus), [bus]);
+  useSimState(store);
+  const left = useLeftHanded();
+  const mode = store.mapMode;
+  const [open, setOpen] = useState(false);
+  const [pulse, setPulse] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const choose = useCallback(
+    (m: MapMode, keepOpen = false) => {
+      if (m !== store.mapMode) {
+        bus.emit("mapMode", { mode: m });
+        bus.emit("sfx", { name: "rustle" });
+        haptic(8);
+        setPulse((k) => k + 1);
+      } else bus.emit("sfx", { name: "tick" });
+      if (!keepOpen) setOpen(false);
+    },
+    [bus, store],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (shortcutsBlocked(e) || hud.getMenuOpen()) return;
+      if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        const i = MAP_MODES.indexOf(store.mapMode);
+        choose(MAP_MODES[(i + 1) % MAP_MODES.length], true);
+      } else if (e.key === "Escape") setOpen(false);
+    };
+    const onDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onDown);
+    };
+  }, [choose, store]);
+
+  return (
+    <div ref={rootRef} className={styles.root} data-left={left || undefined} data-open={open || undefined} style={{ pointerEvents: "none" }}>
+      <div className={styles.fan} role="radiogroup" aria-label="Modo do mapa" aria-hidden={!open}>
+        {MAP_MODES.map((m, i) => (
+          <button
+            key={m}
+            type="button"
+            role="radio"
+            aria-checked={mode === m}
+            tabIndex={open ? 0 : -1}
+            className={styles.option}
+            data-mode={m}
+            data-on={mode === m || undefined}
+            style={{ transitionDelay: open ? `${i * 45}ms` : "0ms" }}
+            onClick={() => choose(m)}
+          >
+            <svg viewBox="-12 -12 24 24" width="22" height="22" aria-hidden>
+              <ModeIcon mode={m} />
+            </svg>
+            <span className={styles.optionText}>
+              <span className={styles.optionLabel}>{MAP_MODE_LABEL[m]}</span>
+              <span className={styles.optionHint}>{HINT[m]}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        className={styles.pill}
+        data-mode={mode}
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-label={`Mapa: ${MAP_MODE_LABEL[mode]} (M para trocar)`}
+        onClick={() => {
+          bus.emit("sfx", { name: open ? "close" : "open" });
+          setOpen((o) => !o);
+        }}
+        onPointerEnter={(e) => e.pointerType === "mouse" && bus.emit("sfx", { name: "tick" })}
+      >
+        <span key={pulse} className={styles.pillIcon} aria-hidden>
+          <svg viewBox="-12 -12 24 24" width="20" height="20">
+            <ModeIcon mode={mode} />
+          </svg>
+        </span>
+        <span className={styles.pillText}>
+          <span className={styles.pillLabel}>Mapa:</span> {MAP_MODE_LABEL[mode]}
+        </span>
+        <svg className={styles.caret} viewBox="-6 -6 12 12" width="10" height="10" aria-hidden>
+          <path d="M-4 2 L0 -2 L4 2" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </div>
+  );
+}

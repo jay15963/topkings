@@ -11,6 +11,11 @@ import { createVegetationLayer } from "./vegetation";
 import { createLumeLayer } from "./lume";
 import { createAtmosphereLayer } from "./atmosphere";
 import { createPost } from "./post";
+// M1 (docs/M1-SPEC.md §6) — stubs by the architect, owners replace the bodies:
+import { createPoliticalLayer } from "./political";
+import { createCitiesLayer } from "./cities";
+import { createFogLayer } from "./fog";
+import { createSkyLayer, createRascunhosLayer } from "./sky";
 
 export interface LayerEntry {
   /** Name used by ?layers=terrain,water,… (show only these). */
@@ -24,6 +29,12 @@ export const LAYER_FACTORIES: LayerEntry[] = [
   { name: "vegetation", factory: createVegetationLayer },
   { name: "lume", factory: createLumeLayer },
   { name: "atmosphere", factory: createAtmosphereLayer },
+  // ---- M1 ----
+  { name: "political", factory: createPoliticalLayer },
+  { name: "cities", factory: createCitiesLayer },
+  { name: "fog", factory: createFogLayer },
+  { name: "rascunhos", factory: createRascunhosLayer },
+  { name: "sky", factory: createSkyLayer },
 ];
 
 /** Post-processing factory (name "post" in ?layers=). */

@@ -21,6 +21,17 @@ const SFX: { name: SfxName; label: string }[] = [
   { name: "open", label: "Abrir" },
   { name: "close", label: "Fechar" },
   { name: "flyTo", label: "Voo (pincelada)" },
+  { name: "stamp", label: "Nasce um povo (fanfarra + carimbo)" },
+  { name: "follow", label: "Bando escolhido" },
+  { name: "crack", label: "Secessão (rachadura)" },
+  { name: "colony", label: "Colônia (trompa distante)" },
+  { name: "cityGrow", label: "Cidade cresce (martelo + sino)" },
+  { name: "reveal", label: "Terra revelada (aguada)" },
+  { name: "lumeGain", label: "Lume capturado" },
+  { name: "lumeFade", label: "Nascente se apaga" },
+  { name: "numeBorn", label: "Nasce um Nume (coro)" },
+  { name: "lacuna", label: "A Lacuna aparece" },
+  { name: "silence", label: "O Silêncio (30 s + pena)" },
 ];
 
 function bandFor(widthKm: number): ZoomBand {

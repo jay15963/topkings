@@ -43,6 +43,7 @@ const RECIPE: Record<number, [number, number][]> = {
 const FX_VERT = LUME_GLSL + /* glsl */ `
 attribute vec4 iSite;   // x, z, power, siteSeed
 attribute vec4 iFx;     // kind, seed, type, index
+attribute float iNasc;  // index in nascentes.json (live state from the sim)
 varying vec2 vQ;
 varying vec4 vCol;      // premultiplied: rgb light, a coverage
 flat varying float vKind;
@@ -215,6 +216,8 @@ void main() {
     w = center + (right * position.x + upv * position.y) * sizeKm;
     vQ = position.xy;
   }
+  // M1: sparks, motes and smoke thin out as the Nascente is drained, and stop when it is dark.
+  col *= smoothstep(0.02, 0.6, nascenteLive(iNasc).x);
   vCol = col;
   vKind = float(kind);
   vSeed = sd;
@@ -347,13 +350,16 @@ void main() {
 const MARK_VERT = LUME_GLSL + /* glsl */ `
 attribute vec4 iSite;   // x, z, power, seed
 attribute float iType;
+attribute float iIdx;   // index in nascentes.json (live state from the sim)
 varying vec2 vQ;
 flat varying float vType;
 flat varying float vPower;
 flat varying float vSeed;
+flat varying vec3 vLive;
 varying vec2 vLL;
 varying float vFade;
 void main() {
+  vLive = nascenteLive(iIdx);
   vec3 base = lumeBase(iSite.xy);
   int type = int(iType + 0.5);
   // screen-space UI marker: constant px, fades out once the real fixed-size monument reads on screen
@@ -381,6 +387,7 @@ varying vec2 vQ;
 flat varying float vType;
 flat varying float vPower;
 flat varying float vSeed;
+flat varying vec3 vLive;
 varying vec2 vLL;
 varying float vFade;
 
@@ -443,6 +450,13 @@ void main() {
   vec3 Ng = vec3(N.x, N.z, -N.y);
   vec3 leaf = lumeGoldLeaf(Ng, V, vLL, 0.25, vSeed);
   if (alien) leaf = vec3(tkLuma(leaf)) * mix(LUME_VIOLET, LUME_SILVER, 0.6) * 1.3;
+  // M1 live Lume: a drained Nascente's medallion goes to tarnished leaf with a cold glyph; a dying one gutters.
+  float lit = smoothstep(0.0, 0.85, vLive.x);
+  float gutter = vLive.z > 0.5 ? 0.55 + 0.45 * sin(uAnimTime * 5.0 + vSeed * 30.0) : 1.0;
+  float glow = mix(0.06, 1.0, lit) * gutter;
+  leaf = mix(vec3(tkLuma(leaf)) * 0.55, leaf, smoothstep(0.0, 0.35, vLive.x));
+  pulse *= glow;
+  night *= glow;
   float g = glyph(vQ * 0.9, type);
   float gm = 1.0 - smoothstep(0.035, 0.075, g);
   float gg = exp(-g * g * 160.0) * 0.6;
@@ -450,7 +464,7 @@ void main() {
   float halo = exp(-r * r * 2.2) * (0.35 + 0.3 * pulse) * (1.0 - disc);
   vec3 rgb = enamel * disc * (1.0 - ring);
   rgb += leaf * ring * 1.2;
-  rgb += hot * (gm * 2.0 + gg) * disc * (0.75 + 0.35 * pulse);
+  rgb += hot * (gm * 2.0 + gg) * disc * (0.75 + 0.35 * pulse) * glow + vec3(0.09, 0.08, 0.07) * gm * disc * (1.0 - glow);
   rgb += hue * halo * night;
   float a = max(disc, ring) * 0.9;
   if (r > 1.6) discard;
@@ -494,8 +508,9 @@ export class LumeFx {
     // particles
     const site: number[] = [];
     const fx: number[] = [];
+    const nasc: number[] = [];
     let n = 0;
-    for (const s of nascentes) {
+    for (const [si, s] of nascentes.entries()) {
       const ti = TYPE_INDEX[s.type];
       const p = project(s.lon, s.lat);
       const ss = siteSeed(s.id);
@@ -504,6 +519,7 @@ export class LumeFx {
           const sd = (Math.sin((s.id * 31 + kind * 7 + k * 13.37) * 12.9898) * 43758.5453) % 1;
           site.push(p.x, p.z, s.power, ss);
           fx.push(kind, Math.abs(sd), ti, k);
+          nasc.push(si);
           n++;
         }
       }
@@ -513,13 +529,16 @@ export class LumeFx {
     const order = [...Array(n).keys()].sort((a, b) => (fx[b * 4] === K.smoke ? 1 : 0) - (fx[a * 4] === K.smoke ? 1 : 0));
     const siteA = new Float32Array(n * 4);
     const fxA = new Float32Array(n * 4);
+    const nascA = new Float32Array(n);
     order.forEach((src, dst) => {
       siteA.set(site.slice(src * 4, src * 4 + 4), dst * 4);
       fxA.set(fx.slice(src * 4, src * 4 + 4), dst * 4);
+      nascA[dst] = nasc[src];
     });
     const g = quad();
     g.setAttribute("iSite", new THREE.InstancedBufferAttribute(siteA, 4));
     g.setAttribute("iFx", new THREE.InstancedBufferAttribute(fxA, 4));
+    g.setAttribute("iNasc", new THREE.InstancedBufferAttribute(nascA, 1));
     g.instanceCount = n;
     const mat = premulMaterial(uniforms, FX_VERT, FX_FRAG, true);
     const m = new THREE.Mesh(g, mat);
@@ -534,13 +553,16 @@ export class LumeFx {
     const mg = quad();
     const ms = new Float32Array(nascentes.length * 4);
     const mt = new Float32Array(nascentes.length);
+    const mi = new Float32Array(nascentes.length);
     nascentes.forEach((s, i) => {
       const p = project(s.lon, s.lat);
       ms.set([p.x, p.z, s.power, siteSeed(s.id)], i * 4);
       mt[i] = TYPE_INDEX[s.type];
+      mi[i] = i;
     });
     mg.setAttribute("iSite", new THREE.InstancedBufferAttribute(ms, 4));
     mg.setAttribute("iType", new THREE.InstancedBufferAttribute(mt, 1));
+    mg.setAttribute("iIdx", new THREE.InstancedBufferAttribute(mi, 1));
     mg.instanceCount = nascentes.length;
     const mm = premulMaterial(uniforms, MARK_VERT, MARK_FRAG, false);
     const mk = new THREE.Mesh(mg, mm);

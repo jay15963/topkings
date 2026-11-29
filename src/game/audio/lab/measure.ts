@@ -278,6 +278,18 @@ export const SFX_CASES: { name: SfxName; speed?: number; seconds: number }[] = [
   { name: "pause", seconds: 10 },
   { name: "seal", seconds: 8 },
   { name: "awaken", seconds: 14 },
+  // M1 Momentos
+  { name: "stamp", seconds: 8 },
+  { name: "follow", seconds: 8 },
+  { name: "crack", seconds: 7 },
+  { name: "colony", seconds: 9 },
+  { name: "cityGrow", seconds: 5 },
+  { name: "reveal", seconds: 6 },
+  { name: "lumeGain", seconds: 6 },
+  { name: "lumeFade", seconds: 7 },
+  { name: "numeBorn", seconds: 10 },
+  { name: "lacuna", seconds: 12 },
+  { name: "silence", seconds: 38 },
 ];
 
 export async function measureSfx(volumes: AudioVolumes = DEFAULT_VOLUMES): Promise<Metrics[]> {
@@ -324,6 +336,11 @@ export const WORLD_CASES: { name: string; scene: AudioScene; seconds: number }[]
     name: "campanha · montanhas",
     seconds: 40,
     scene: { paused: false, speed: 3, band: "campanha", widthKm: 2500, seaFraction: 0.05, nightFraction: 0.2, mountainFraction: 0.75 },
+  },
+  {
+    name: "atlas · noite · Lacuna (200 a.S.)",
+    seconds: 40,
+    scene: { paused: false, speed: 3, band: "atlas", widthKm: 36000, seaFraction: 0.68, nightFraction: 1, mountainFraction: 0.06, lacuna: 0.6 },
   },
 ];
 

@@ -13,12 +13,22 @@ import type { Speed } from "@/game/core/types";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
 import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
+import { noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
+import { SimClient } from "@/game/sim/SimClient";
+import { BIRTH_EVENT_TYPES, SILENCE_DAY } from "@/game/sim/types";
+import { BASE_PATH } from "@/game/core/paths";
 import { registerServiceWorker } from "@/game/pwa/registerSW";
 import TitleScreen from "./TitleScreen";
 import Astrolabe from "./hud/Astrolabe";
 import TopBar from "./hud/TopBar";
 import NoticeStack from "./hud/NoticeStack";
+import Chronicle from "./hud/Chronicle";
+import CivCard from "./hud/CivCard";
+import MapModeToggle from "./hud/MapModeToggle";
+import FollowOnboarding from "./hud/FollowOnboarding";
+import Year0Screen from "./hud/Year0Screen";
 import { exposeDebugHandle } from "./hud/hudStore";
+import { attachSimHud } from "./hud/simHud";
 import styles from "./GameRoot.module.css";
 
 type Phase = "loading" | "title" | "leaving" | "playing";
@@ -27,6 +37,24 @@ interface Core {
   bus: Bus;
   time: TimeController;
   audio: AudioEngine;
+  sim: SimClient;
+  /** ?sim=0 disables the worker (render-only screenshots). */
+  simEnabled: boolean;
+}
+
+/** Real seconds of the Silêncio sweep (GDD §8: "uma linha de luz branca varre o globo em ~30 s"). */
+const SILENCE_SWEEP_SECONDS = 30;
+/** Real ms the clock waits for the worker's first snapshot before running free (a broken worker must not freeze the game). */
+const SIM_READY_HOLD_MS = 10 * 60 * 1000;
+
+/** World seed: ?seed=A7F3, else a fresh 4-hex seed (main-thread randomness is fine: the sim only sees the text). */
+function readSeed(q: URLSearchParams | null): string {
+  const s = q?.get("seed");
+  if (s && /^[0-9A-Za-z]{1,12}$/.test(s)) return s.toUpperCase();
+  const a = new Uint16Array(1);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(a);
+  else a[0] = 0xa7f3;
+  return a[0].toString(16).toUpperCase().padStart(4, "0");
 }
 
 /**
@@ -60,7 +88,14 @@ function useCore(): Core {
     const { day, speed } = readStartParams();
     if (day !== null) time.setDay(day);
     if (speed !== null) time.setSpeed(speed, false);
-    return { bus, time, audio: new AudioEngine() };
+    const q = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const sim = new SimClient({ seed: readSeed(q), basePath: BASE_PATH, startDay: day ?? 0 });
+    const simEnabled = q?.get("sim") !== "0";
+    // Subscribe the HUD store now, so Chronicle events that arrive behind the title screen are kept.
+    attachSimHud(bus);
+    // History ends at the Silêncio (Year 0): the clock stops there and the ending takes over.
+    if (simEnabled) time.setEndDay(SILENCE_DAY);
+    return { bus, time, audio: new AudioEngine(), sim, simEnabled };
   });
   return core;
 }
@@ -81,9 +116,13 @@ async function enterFullscreenLandscape(): Promise<void> {
 }
 
 export default function GameRoot() {
-  const { bus, time, audio } = useCore();
+  const { bus, time, audio, sim, simEnabled } = useCore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<WorldRenderer | null>(null);
+  /** The ending's auto pause is announced by the Silêncio choir, not the wax seal. */
+  const quietPauseRef = useRef(false);
+  /** A follow choice made before the worker was ready (0 = "Escolher por mim"); applied on ready. */
+  const pendingFollow = useRef<number | null>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [progress, setProgress] = useState(0);
   const [portrait, setPortrait] = useState(false);
@@ -100,6 +139,16 @@ export default function GameRoot() {
     let raf = 0;
     let last = performance.now();
     let sceneTimer = 0;
+    let followLineage = 0;
+    let followPolity = 0;
+    const follow = { lineage: 0, capitals: [] as { lon: number; lat: number }[] };
+    const followCtx: FollowContext = follow;
+    const sfxGate = new SfxGate();
+    let silenceT = -1;
+    // Dev/screenshots: ?silencehold=0.45 freezes the Silêncio sweep at that point (never reaches the end).
+    const holdRaw = Number(new URLSearchParams(window.location.search).get("silencehold") ?? "");
+    const silenceHold = process.env.NODE_ENV !== "production" && holdRaw > 0 && holdRaw < 1 ? holdRaw : 1;
+    const offSim: (() => void)[] = [];
 
     loadWorld((p) => !cancelled && setProgress(p)).then((world: WorldData) => {
       if (cancelled || !canvasRef.current) return;
@@ -107,10 +156,77 @@ export default function GameRoot() {
         onTwoFingerTap: () => time.togglePause("user"),
         onBandChange: (band, previous) => bus.emit("bandChange", { band, previous }),
         onCamera: (camera) => bus.emit("camera", camera),
+        onTap: (lon, lat, clientX, clientY) => bus.emit("mapTap", { lon, lat, clientX, clientY }),
+        onSnapshotRelease: (s) => sim.release(s),
         reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       });
       rendererRef.current = renderer;
-      omens = new OmenScheduler(bus, time, world.nascentes);
+      // M0 demo omens only when the sim is off: with the worker running every notice is a real event.
+      if (!simEnabled) omens = new OmenScheduler(bus, time, world.nascentes);
+
+      // ---- M1: the simulation worker (docs/M1-SPEC.md §3, §5) ----
+      offSim.push(
+        sim.onReady((m) => {
+          renderer?.setSimStatic(m.static);
+          bus.emit("simReady", m.static);
+          if (pendingFollow.current !== null) {
+            const id = pendingFollow.current || m.static.followCandidates[0]?.polityId || 0;
+            pendingFollow.current = null;
+            if (id) sim.setFollow(id);
+          }
+        }),
+        sim.onSnapshot((s) => {
+          // Read the one-shot lists first: pushSimSnapshot may merge an unseen predecessor's events
+          // into s, and those were already routed when that snapshot arrived.
+          const events = s.events;
+          const transfers = s.transfers;
+          renderer?.pushSimSnapshot(s);
+          if (s.follow.polityId !== followPolity || s.follow.lineageId !== followLineage) {
+            followPolity = s.follow.polityId;
+            followLineage = s.follow.lineageId;
+            renderer?.setSimView({ followPolity, followLineage });
+            const p = s.polities.find((x) => x.id === followPolity);
+            bus.emit("followChanged", { polityId: followPolity, lineageId: followLineage, name: p?.name ?? "" });
+          }
+          follow.lineage = followLineage;
+          if (events.length) {
+            // Only needed to route events: refresh the lineage's capitals when some arrived.
+            follow.capitals.length = 0;
+            if (followLineage)
+              for (const p of s.polities)
+                if (p.lineageId === followLineage) follow.capitals.push({ lon: p.capitalLon, lat: p.capitalLat });
+          }
+          bus.emit("simSnapshot", s);
+          const nowS = performance.now() / 1000;
+          for (const e of events) {
+            bus.emit("chronicleEvent", e);
+            if (BIRTH_EVENT_TYPES.includes(e.type)) bus.emit("civBorn", e);
+            const sfx = sfxForEvent(e, followCtx);
+            if (sfx && sfxGate.allow(nowS, e, followCtx)) audio.play(sfx);
+            const n = noticeForEvent(e, followCtx);
+            if (n) time.report(n);
+          }
+          for (const t of transfers) bus.emit("transfer", t);
+        }),
+        sim.onLag(({ lagDays }) =>
+          bus.emit("simLag", { lagDays, effectiveDaysPerSecond: time.state.effectiveDaysPerSecond }),
+        ),
+        sim.onEnded(() => {
+          quietPauseRef.current = true;
+          time.pause("auto");
+          quietPauseRef.current = false;
+          silenceT = 0;
+          bus.emit("silence", { phase: "begin", t: 0 });
+          audio.play("silence");
+        }),
+      );
+      if (simEnabled) {
+        // Until the worker's first snapshot the clock waits (with ?day= the worker fast-forwards
+        // history first); afterwards SimClient keeps it at most MAX_LEAD_DAYS ahead.
+        const holdUntil = performance.now() + SIM_READY_HOLD_MS;
+        time.setThrottle((days) => (!sim.ready && !sim.fatal && performance.now() < holdUntil ? 0 : sim.throttle(days)));
+        sim.start();
+      }
       setPhase(skipTitle ? "playing" : "title");
       if (start.run) time.resume("user");
 
@@ -118,6 +234,13 @@ export default function GameRoot() {
         const dt = Math.min(0.1, (now - last) / 1000);
         last = now;
         time.update(dt);
+        sim.advanceTo(time.state.day);
+        if (silenceT >= 0) {
+          silenceT = Math.min(silenceHold, silenceT + dt / SILENCE_SWEEP_SECONDS);
+          renderer!.setSimView({ silence: silenceT });
+          bus.emit("silence", { phase: silenceT < 1 ? "sweep" : "end", t: silenceT });
+          if (silenceT >= 1) silenceT = -2;
+        }
         renderer!.update(dt, time.state);
         sceneTimer += dt;
         if (sceneTimer > 0.1) {
@@ -132,6 +255,8 @@ export default function GameRoot() {
             seaFraction: s.seaFraction,
             nightFraction: s.nightFraction,
             mountainFraction: s.mountainFraction,
+            lacuna: sim.latest?.clock.lacuna ?? 0,
+            silence: silenceT >= 0 ? silenceT : silenceT === -2 ? 1 : undefined,
           });
         }
         raf = requestAnimationFrame(frame);
@@ -142,6 +267,9 @@ export default function GameRoot() {
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
+      offSim.forEach((off) => off());
+      time.setThrottle(null);
+      sim.dispose();
       omens?.dispose();
       renderer?.dispose();
       rendererRef.current = null;
@@ -155,6 +283,7 @@ export default function GameRoot() {
       bus.on("pauseChange", ({ paused, reason }) => {
         // Menu pauses are announced by the menu's own open/close sounds.
         if (reason === "visibility" || reason === "orientation" || reason === "menu") return;
+        if (paused && quietPauseRef.current) return;
         audio.play(paused ? (reason === "auto" ? "seal" : "pause") : "resume");
       }),
       bus.on("speedChange", ({ speed }) => audio.play("speed", { speed })),
@@ -167,9 +296,36 @@ export default function GameRoot() {
         rendererRef.current?.flyTo(lon, lat, widthKm);
         audio.play("flyTo");
       }),
+      bus.on("followChanged", ({ polityId }) => {
+        if (polityId) audio.play("follow");
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [bus, audio]);
+
+  // M1 view requests → worker + renderer feed.
+  useEffect(() => {
+    const offs = [
+      bus.on("followBand", ({ polityId }) => {
+        if (!sim.ready) {
+          pendingFollow.current = polityId;
+          return;
+        }
+        const id = polityId || sim.static?.followCandidates[0]?.polityId || 0;
+        if (id) sim.setFollow(id);
+      }),
+      bus.on("revealWorld", ({ reveal }) => {
+        sim.setReveal(reveal);
+        rendererRef.current?.setSimView({ reveal });
+      }),
+      bus.on("mapMode", ({ mode }) => {
+        sim.setView({ wantCulture: mode === "culturas" });
+        rendererRef.current?.setSimView({ mapMode: mode });
+      }),
+      bus.on("civSelect", ({ polityId }) => rendererRef.current?.setSimView({ selectedPolity: polityId })),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [bus, sim]);
 
   // Pause when hidden; resize; portrait guard.
   useEffect(() => {
@@ -205,8 +361,9 @@ export default function GameRoot() {
         resume: () => time.resume("user"),
         pause: () => time.pause("user"),
         setDay: (day: number) => time.setDay(day),
+        sim,
       }),
-    [bus, time],
+    [bus, time, sim],
   );
 
   // Persist storage for the installed PWA (iOS evicts non-persisted sites after 7 days idle).
@@ -242,6 +399,11 @@ export default function GameRoot() {
           <TopBar bus={bus} time={time} audio={audio} />
           <NoticeStack bus={bus} time={time} />
           <Astrolabe bus={bus} time={time} />
+          <MapModeToggle bus={bus} />
+          <Chronicle bus={bus} time={time} sim={sim} />
+          <CivCard bus={bus} sim={sim} />
+          <FollowOnboarding bus={bus} sim={sim} />
+          <Year0Screen bus={bus} sim={sim} />
         </div>
       )}
       {phase !== "playing" && (

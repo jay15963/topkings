@@ -1,0 +1,786 @@
+/**
+ * The influence field "tinta viva" (GDD §3, docs/M1-SPEC.md §2.4): a sparse, incremental cellular
+ * automaton over the 1024×512 grid. Only cells in the active set are visited each tick (frontier,
+ * changed last tick, or next to an emitter that changed); a stable interior is never touched.
+ *
+ * Per cell: owner, infl (influence propagated from emitters: support = max over same-owner
+ * neighbours of infl_n − entry cost), bonus (núcleo: +1/year while authority > 0.5, never
+ * propagates), ctrl = infl + bonus, challenger id + counter (hysteresis), FIELD_FLAG bits.
+ * Updates are Jacobi (all reads from the previous tick), so results never depend on visiting order.
+ *
+ * Deterministic: typed arrays, fixed order, only + − × ÷ sqrt floor. No allocation per tick
+ * (buffers grow geometrically on rare occasions).
+ */
+import {
+  FIELD_FLAG,
+  MAX_POLITY_ID,
+  SIM_CELL_KM_Y,
+  SIM_CELLS,
+  SIM_H,
+  SIM_W,
+  STAGE_REACH_DAYS,
+  COST_CROSS_RIVER,
+  type EmitterSink,
+  type InfluenceField,
+  type PolityId,
+  type SimGrid,
+} from "../types";
+import { FNV_OFFSET, fnvWord } from "./math";
+
+/** CA tuning (GDD units). Plains advance ~1 cell / 1.5–2 years, mountains ~1 cell / 15–20 years, deserts stall. */
+export const FIELD_TUNING = {
+  /** Minimum support for an unowned cell to be claimed. */
+  claimMin: 2,
+  /** Claim progress per tick on plains (cost 10), scaled by sqrt(10 / cost); a cell is claimed at cost + claimMin. */
+  growPlain: 0.08,
+  /** Owned cells approach their support exponentially (rates per tick, up / down)… */
+  kUp: 0.25,
+  kDown: 0.08,
+  /** …with at least this step up. */
+  growMinStep: 0.3,
+  /** Minimum decay per tick when support fell below infl. */
+  decayMin: 0.12,
+  /** Core bonus decay per tick when a cell has lost all support. */
+  bonusDecay: 0.5,
+  /** Core bonus cap (núcleo ≥ 100 needs infl + bonus). */
+  bonusMax: 120,
+  /** Hysteresis: challenger needs P > ctrl × flipRatio for flipTicks (core ×2, frontier ÷2). */
+  flipRatio: 1.25,
+  flipTicks: 30,
+  flipTicksCore: 60,
+  flipTicksFrontier: 15,
+  /** Contested when the challenger is within ±20 %. */
+  contestedRatio: 0.8,
+  /** ctrl thresholds of GDD §3. */
+  core: 100,
+  frontier: 25,
+  /** River level from which entering the river cell from dry land costs COST_CROSS_RIVER. */
+  crossRiverLevel: 8,
+  /** After a flip the new owner starts at this share of its support. */
+  flipKeep: 0.5,
+  /** Travel: km per day on cost-10 ground (march speed). */
+  marchKmPerDay: 15,
+  /** Authority: core grows while travelDays ≤ reach × this (authority > 0.5). */
+  coreReachFactor: 1.5,
+  /** Ticks per authority/core cycle of one polity (one simulated year). */
+  authorityCycleTicks: 73,
+} as const;
+
+const T = FIELD_TUNING;
+const N = SIM_CELLS;
+const SNAP_EPS = 0.02;
+const ONE_SHOT = FIELD_FLAG.flipped | FIELD_FLAG.transfer;
+const FIELD_BITS = FIELD_FLAG.contested | FIELD_FLAG.core | FIELD_FLAG.frontier;
+
+export interface InfluenceFieldImpl extends InfluenceField {
+  sink(): EmitterSink;
+  /** Optional override of a polity's authority reach in travel days (else inferred from its emitters). */
+  setReach(polity: PolityId, days: number): void;
+  /** Cells processed in the last step (perf/diagnostics). */
+  readonly activeCount: number;
+  /** Number of influence ticks run. */
+  readonly ticks: number;
+  /** Fold owner + quantized ctrl of every cell into a 32-bit FNV hash. */
+  checksum(h: number): number;
+  /**
+   * Write the RGBA8 field texture into `out` (SIM_CELLS × 4) and return the rect changed since the
+   * previous call [x0, y0, x1, y1] or null. Clears the one-shot flipped/transfer bits afterwards.
+   */
+  writeTexture(out: Uint8Array): [number, number, number, number] | null;
+  /** The seat (strongest emitter cell) of a polity in the last tick, or −1. */
+  seatOf(polity: PolityId): number;
+  /**
+   * Second ownership journal (independent of drainFlips, which belongs to sim-society): cells whose
+   * owner changed since the previous call, in no particular order. Used by the fog writer.
+   */
+  drainOwnerChanges(fn: (cell: number) => void): void;
+}
+
+export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
+  const owner = new Uint16Array(N);
+  const infl = new Float32Array(N);
+  const bonus = new Float32Array(N);
+  const ctrl = new Float32Array(N);
+  const flags = new Uint8Array(N);
+  const chal = new Uint16Array(N);
+  const chalCnt = new Uint8Array(N);
+  const area = new Uint32Array(MAX_POLITY_ID + 1);
+  const cost = grid.cost;
+  const river = grid.river;
+
+  // Per-cell growth rate and per-row edge scales (E–W and diagonal steps are shorter/longer).
+  const grow = new Float32Array(N);
+  for (let c = 0; c < N; c++) if (cost[c] < 255) grow[c] = T.growPlain * Math.sqrt(10 / cost[c]);
+  const scaleX = new Float32Array(SIM_H);
+  const scaleD = new Float32Array(SIM_H);
+  const stepKmX = new Float32Array(SIM_H);
+  const stepKmD = new Float32Array(SIM_H);
+  for (let y = 0; y < SIM_H; y++) {
+    const sx = grid.cellKmX[y] / SIM_CELL_KM_Y;
+    scaleX[y] = sx;
+    scaleD[y] = Math.sqrt(sx * sx + 1);
+    stepKmX[y] = grid.cellKmX[y];
+    stepKmD[y] = Math.sqrt(grid.cellKmX[y] * grid.cellKmX[y] + SIM_CELL_KM_Y * SIM_CELL_KM_Y);
+  }
+
+  // ---- emitters ----
+  const emitPol = new Uint16Array(N);
+  const emitPow = new Float32Array(N);
+  const tmpPol = new Uint16Array(N);
+  const tmpPow = new Float32Array(N);
+  const tmpStamp = new Uint32Array(N);
+  let pushCells = new Int32Array(4096);
+  let pushCount = 0;
+  let prevCells = new Int32Array(4096);
+  let prevCount = 0;
+  let pushStampId = 1;
+  // Per polity, rebuilt from the pushes each tick.
+  const polStamp = new Uint32Array(MAX_POLITY_ID + 1);
+  const polSeat = new Int32Array(MAX_POLITY_ID + 1).fill(-1);
+  const polSeatPow = new Float32Array(MAX_POLITY_ID + 1);
+  const polSum = new Float32Array(MAX_POLITY_ID + 1);
+  const polReach = new Float32Array(MAX_POLITY_ID + 1);
+  const polList = new Uint16Array(MAX_POLITY_ID + 1);
+  let polCount = 0;
+
+  const sink: EmitterSink = {
+    push(cell, polity, power) {
+      if (cell < 0 || cell >= N || !polity || cost[cell] === 255 || !(power > 0)) return;
+      if (tmpStamp[cell] !== pushStampId) {
+        tmpStamp[cell] = pushStampId;
+        tmpPol[cell] = polity;
+        tmpPow[cell] = power;
+        if (pushCount === pushCells.length) pushCells = growI32(pushCells);
+        pushCells[pushCount++] = cell;
+      } else if (power > tmpPow[cell] || (power === tmpPow[cell] && polity < tmpPol[cell])) {
+        tmpPol[cell] = polity;
+        tmpPow[cell] = power;
+      }
+      if (polStamp[polity] !== pushStampId) {
+        polStamp[polity] = pushStampId;
+        polSeat[polity] = cell;
+        polSeatPow[polity] = power;
+        polSum[polity] = 0;
+        polList[polCount++] = polity;
+      } else if (power > polSeatPow[polity] || (power === polSeatPow[polity] && cell < polSeat[polity])) {
+        polSeat[polity] = cell;
+        polSeatPow[polity] = power;
+      }
+      polSum[polity] += power;
+    },
+  };
+
+  // ---- active set (double-buffered compact lists + membership stamp) ----
+  let curList = new Int32Array(N);
+  let nextList = new Int32Array(N);
+  let nextCount = 0;
+  let curCount = 0;
+  const inNext = new Uint8Array(N);
+  // Jacobi scratch, indexed by position in the current list.
+  const sOwner = new Uint16Array(N);
+  const sInfl = new Float32Array(N);
+  const sBonus = new Float32Array(N);
+  const sChal = new Uint16Array(N);
+  const sCnt = new Uint8Array(N);
+  const sCont = new Uint8Array(N);
+
+  const activate = (c: number) => {
+    if (cost[c] === 255 || inNext[c]) return;
+    inNext[c] = 1;
+    nextList[nextCount++] = c;
+  };
+  const activateAround = (c: number) => {
+    const x = c % SIM_W;
+    const y = (c - x) / SIM_W;
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = y + dy;
+      if (yy < 0 || yy >= SIM_H) continue;
+      const r = yy * SIM_W;
+      for (let dx = -1; dx <= 1; dx++) {
+        let xx = x + dx;
+        if (xx < 0) xx += SIM_W;
+        else if (xx >= SIM_W) xx -= SIM_W;
+        activate(r + xx);
+      }
+    }
+  };
+
+  // ---- flips since drain / one-shot bits since texture write ----
+  const flipMark = new Uint8Array(N);
+  const flipFrom = new Uint16Array(N);
+  let flipList = new Int32Array(4096);
+  let flipCount = 0;
+  let oneShotList = new Int32Array(4096);
+  let oneShotCount = 0;
+
+  const recordFlip = (c: number, from: number, bits: number) => {
+    if (!flipMark[c]) {
+      flipMark[c] = 1;
+      flipFrom[c] = from;
+      if (flipCount === flipList.length) flipList = growI32(flipList);
+      flipList[flipCount++] = c;
+    }
+    if (!(flags[c] & ONE_SHOT)) {
+      if (oneShotCount === oneShotList.length) oneShotList = growI32(oneShotList);
+      oneShotList[oneShotCount++] = c;
+    }
+    flags[c] |= bits;
+  };
+
+  // Cells touched since the last texture write, and the owner journal for the fog writer.
+  const texMark = new Uint8Array(N);
+  let texList = new Int32Array(4096);
+  let texCount = 0;
+  let texCalls = 0;
+  const markTex = (c: number) => {
+    if (texMark[c]) return;
+    texMark[c] = 1;
+    if (texCount === texList.length) texList = growI32(texList);
+    texList[texCount++] = c;
+  };
+  const ownMark = new Uint8Array(N);
+  let ownList = new Int32Array(4096);
+  let ownCount = 0;
+
+  const setOwner = (c: number, p: number, bits: number) => {
+    const from = owner[c];
+    if (from === p) return;
+    if (!ownMark[c]) {
+      ownMark[c] = 1;
+      if (ownCount === ownList.length) ownList = growI32(ownList);
+      ownList[ownCount++] = c;
+    }
+    if (from) area[from]--;
+    if (p) area[p]++;
+    owner[c] = p;
+    recordFlip(c, from, bits);
+  };
+
+  const refreshFlags = (c: number, contested: boolean) => {
+    const v = ctrl[c];
+    let f = flags[c] & ~FIELD_BITS;
+    if (owner[c]) {
+      if (v >= T.core) f |= FIELD_FLAG.core;
+      else if (v < T.frontier) f |= FIELD_FLAG.frontier;
+      if (contested) f |= FIELD_FLAG.contested;
+    }
+    flags[c] = f;
+    markTex(c);
+  };
+
+  // ---- Dijkstra (bounded, lazy-deletion binary heap on typed arrays) ----
+  let heapCell = new Int32Array(1 << 14);
+  let heapKey = new Float64Array(1 << 14);
+  let heapSize = 0;
+  const dist = new Float64Array(N);
+  const distStamp = new Uint32Array(N);
+  let distEpoch = 0;
+  const less = (i: number, j: number) => heapKey[i] < heapKey[j] || (heapKey[i] === heapKey[j] && heapCell[i] < heapCell[j]);
+  const swap = (i: number, j: number) => {
+    const c = heapCell[i];
+    heapCell[i] = heapCell[j];
+    heapCell[j] = c;
+    const k = heapKey[i];
+    heapKey[i] = heapKey[j];
+    heapKey[j] = k;
+  };
+  const heapPush = (cell: number, key: number) => {
+    if (heapSize === heapCell.length) {
+      const nc = new Int32Array(heapCell.length * 2);
+      nc.set(heapCell);
+      heapCell = nc;
+      const nk = new Float64Array(heapKey.length * 2);
+      nk.set(heapKey);
+      heapKey = nk;
+    }
+    let i = heapSize++;
+    heapCell[i] = cell;
+    heapKey[i] = key;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!less(i, p)) break;
+      swap(i, p);
+      i = p;
+    }
+  };
+  const heapPop = () => {
+    // Caller reads heapCell[0]/heapKey[0] first.
+    heapSize--;
+    if (heapSize === 0) return;
+    heapCell[0] = heapCell[heapSize];
+    heapKey[0] = heapKey[heapSize];
+    let i = 0;
+    for (;;) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < heapSize && less(l, m)) m = l;
+      if (r < heapSize && less(r, m)) m = r;
+      if (m === i) break;
+      swap(i, m);
+      i = m;
+    }
+  };
+
+  /**
+   * Bounded Dijkstra in travel days from `from`. Expands only through cells owned by `polity`;
+   * with `margin` other passable cells are reached (reported) but not expanded. `visit` is called in
+   * pop order (increasing days, ties by cell). Returns the number of visited cells.
+   */
+  const dijkstra = (polity: number, from: number, maxDays: number, margin: boolean, visit: (cell: number, days: number) => boolean) => {
+    if (from < 0 || from >= N) return 0;
+    distEpoch = (distEpoch + 1) >>> 0;
+    if (distEpoch === 0) {
+      distStamp.fill(0);
+      distEpoch = 1;
+    }
+    heapSize = 0;
+    distStamp[from] = distEpoch;
+    dist[from] = 0;
+    heapPush(from, 0);
+    let visited = 0;
+    const kmDay = T.marchKmPerDay;
+    while (heapSize > 0) {
+      const c = heapCell[0];
+      const d = heapKey[0];
+      heapPop();
+      if (d > dist[c]) continue;
+      if (dist[c] < 0) continue; // already finalized (marked negative-zero trick not used)
+      visited++;
+      if (!visit(c, d)) break;
+      // Expand only from own cells (and the start).
+      if (c !== from && owner[c] !== polity) continue;
+      const x = c % SIM_W;
+      const y = (c - x) / SIM_W;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= SIM_H) continue;
+        const r = yy * SIM_W;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          let xx = x + dx;
+          if (xx < 0) xx += SIM_W;
+          else if (xx >= SIM_W) xx -= SIM_W;
+          const n = r + xx;
+          const k = cost[n];
+          if (k === 255) continue;
+          if (owner[n] !== polity && !margin) continue;
+          const km = dy === 0 ? stepKmX[yy] : dx === 0 ? SIM_CELL_KM_Y : stepKmD[yy];
+          const nd = d + ((km / kmDay) * k) / 10;
+          if (nd > maxDays) continue;
+          if (distStamp[n] === distEpoch && nd >= dist[n]) continue;
+          distStamp[n] = distEpoch;
+          dist[n] = nd;
+          heapPush(n, nd);
+        }
+      }
+      // Mark finalized so stale duplicates are skipped.
+      dist[c] = -1;
+    }
+    return visited;
+  };
+
+  // ---- authority / núcleo (one polity per tick slot, once a year each) ----
+  const reachOf = (p: number) => {
+    if (polReach[p] > 0) return polReach[p];
+    const s = polSum[p];
+    if (s < 60) return STAGE_REACH_DAYS.band;
+    if (s < 200) return STAGE_REACH_DAYS.tribe;
+    if (s < 600) return STAGE_REACH_DAYS.chiefdom;
+    if (s < 2500) return STAGE_REACH_DAYS.kingdom;
+    return STAGE_REACH_DAYS.empire;
+  };
+  let corePolity = 0;
+  let coreLimit = 0;
+  const coreVisit = (c: number, d: number) => {
+    if (owner[c] !== corePolity || d > coreLimit) return true;
+    if (bonus[c] < T.bonusMax) {
+      const b = bonus[c] + 1;
+      bonus[c] = b > T.bonusMax ? T.bonusMax : b;
+      ctrl[c] = infl[c] + bonus[c];
+      refreshFlags(c, (flags[c] & FIELD_FLAG.contested) !== 0);
+    }
+    return true;
+  };
+  const authorityPass = (tick: number) => {
+    const cycle = T.authorityCycleTicks;
+    for (let i = 0; i < polCount; i++) {
+      const p = polList[i];
+      if ((p + tick) % cycle !== 0 || !area[p]) continue;
+      const seat = polSeat[p];
+      if (seat < 0 || owner[seat] !== p) continue;
+      corePolity = p;
+      coreLimit = reachOf(p) * T.coreReachFactor;
+      dijkstra(p, seat, coreLimit, false, coreVisit);
+    }
+  };
+
+  // ---- the tick ----
+  let ticks = 0;
+  let lastActive = 0;
+
+  const applyEmitters = () => {
+    // Removed / changed emitters of the previous tick.
+    for (let i = 0; i < prevCount; i++) {
+      const c = prevCells[i];
+      if (tmpStamp[c] !== pushStampId && emitPol[c]) {
+        emitPol[c] = 0;
+        emitPow[c] = 0;
+        activateAround(c);
+      }
+    }
+    for (let i = 0; i < pushCount; i++) {
+      const c = pushCells[i];
+      if (emitPol[c] !== tmpPol[c] || emitPow[c] !== tmpPow[c]) {
+        emitPol[c] = tmpPol[c];
+        emitPow[c] = tmpPow[c];
+        activateAround(c);
+      }
+    }
+    // The pushes become the previous list.
+    const t = prevCells;
+    prevCells = pushCells;
+    prevCount = pushCount;
+    pushCells = t;
+    pushCount = 0;
+  };
+
+  const step = (day: number) => {
+    void day;
+    ticks++;
+    applyEmitters();
+    authorityPass(ticks);
+
+    // Swap: the next set becomes the current one.
+    const tl = curList;
+    curList = nextList;
+    nextList = tl;
+    curCount = nextCount;
+    nextCount = 0;
+    for (let i = 0; i < curCount; i++) inNext[curList[i]] = 0;
+    lastActive = curCount;
+
+    // Phase 1: compute (reads only committed state).
+    for (let i = 0; i < curCount; i++) {
+      const c = curList[i];
+      const o = owner[c];
+      const x = c % SIM_W;
+      const y = (c - x) / SIM_W;
+      const kc = cost[c];
+      const crossing = river[c] >= T.crossRiverLevel;
+      const sx = scaleX[y];
+      const sd = scaleD[y];
+      let bestOwn = -1e9;
+      let bestOther = -1e9;
+      let bestOtherId = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= SIM_H) continue;
+        const r = yy * SIM_W;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          let xx = x + dx;
+          if (xx < 0) xx += SIM_W;
+          else if (xx >= SIM_W) xx -= SIM_W;
+          const n = r + xx;
+          const p = owner[n];
+          if (!p) continue;
+          let s = infl[n] - kc * (dy === 0 ? sx : dx === 0 ? 1 : sd);
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+      const ep = emitPol[c];
+      if (ep) {
+        const s = emitPow[c];
+        if (ep === o) {
+          if (s > bestOwn) bestOwn = s;
+        } else if (s > bestOther || (s === bestOther && ep < bestOtherId)) {
+          bestOther = s;
+          bestOtherId = ep;
+        }
+      }
+
+      let nOwner = o;
+      let nInfl = infl[c];
+      let nBonus = bonus[c];
+      let nChal = 0;
+      let nCnt = 0;
+      let cont = 0;
+      if (!o) {
+        // Unowned: infl holds the claim progress of challenger `chal` (it sets the front speed:
+        // ~(cost + claimMin) / grow ticks per cell — plains 1–2 years, mountains 15–20).
+        nBonus = 0;
+        if (ep && ep === bestOtherId) {
+          nOwner = ep;
+          nInfl = emitPow[c];
+        } else if (bestOtherId && bestOther >= T.claimMin) {
+          const prog = (chal[c] === bestOtherId ? nInfl : 0) + grow[c];
+          if (prog >= kc + T.claimMin) {
+            nOwner = bestOtherId;
+            nInfl = 0;
+          } else {
+            nInfl = prog;
+            nChal = bestOtherId;
+            nCnt = 1;
+          }
+        } else nInfl = 0;
+      } else {
+        const cur = nInfl;
+        const raw = ep === o && emitPow[c] > bestOwn ? emitPow[c] : bestOwn;
+        // No support at all reads as a small negative target (steady decay, never a cliff).
+        const target = raw < -1 ? -1 : raw;
+        if (ep === o && cur < emitPow[c]) nInfl = emitPow[c];
+        else if (target > cur) {
+          // Owned land fills in quickly; the slow part is the claim of new land.
+          const gap = target - cur;
+          let inc = gap * T.kUp;
+          if (inc < T.growMinStep) inc = T.growMinStep;
+          nInfl = gap - inc < SNAP_EPS ? target : cur + inc;
+        } else if (target < cur) {
+          const gap = cur - target;
+          let dec = gap * T.kDown;
+          if (dec < T.decayMin) dec = T.decayMin;
+          if (target >= 0) nInfl = gap - dec < SNAP_EPS || dec >= gap ? target : cur - dec;
+          else nInfl = cur - dec;
+          if (nInfl < 0) nInfl = 0;
+        }
+        if (target <= 0 && nInfl <= 0) {
+          nBonus = nBonus - T.bonusDecay;
+          if (nBonus <= 0) {
+            nBonus = 0;
+            nOwner = 0;
+          }
+        }
+        if (nOwner) {
+          const cv = nInfl + nBonus;
+          if (bestOtherId && bestOther > cv * T.flipRatio) {
+            nChal = bestOtherId;
+            nCnt = chal[c] === bestOtherId ? (chalCnt[c] < 255 ? chalCnt[c] + 1 : 255) : 1;
+            const need = cv >= T.core ? T.flipTicksCore : cv < T.frontier ? T.flipTicksFrontier : T.flipTicks;
+            if (nCnt >= need) {
+              nOwner = bestOtherId;
+              nInfl = bestOther * T.flipKeep;
+              nBonus = 0;
+              nChal = 0;
+              nCnt = 0;
+            } else cont = 1;
+          } else if (bestOtherId && cv > 0 && bestOther >= cv * T.contestedRatio) cont = 1;
+        }
+      }
+      sOwner[i] = nOwner;
+      sInfl[i] = nInfl;
+      sBonus[i] = nBonus;
+      sChal[i] = nChal;
+      sCnt[i] = nCnt;
+      sCont[i] = cont;
+    }
+
+    // Phase 2: commit, and activate around every cell whose state changed.
+    for (let i = 0; i < curCount; i++) {
+      const c = curList[i];
+      const ownerChanged = sOwner[i] !== owner[c];
+      const fi = Math.fround(sInfl[i]);
+      const inflChanged = fi !== infl[c];
+      const bonusChanged = sBonus[i] !== bonus[c];
+      const chalChanged = sChal[i] !== chal[c] || sCnt[i] !== chalCnt[c];
+      const wasCont = (flags[c] & FIELD_FLAG.contested) !== 0;
+      const contChanged = (sCont[i] === 1) !== wasCont;
+      if (!ownerChanged && !inflChanged && !bonusChanged && !chalChanged && !contChanged) continue;
+      if (ownerChanged) setOwner(c, sOwner[i], FIELD_FLAG.flipped);
+      infl[c] = fi;
+      bonus[c] = sBonus[i];
+      ctrl[c] = owner[c] ? fi + sBonus[i] : 0;
+      chal[c] = sChal[i];
+      chalCnt[c] = sCnt[i];
+      refreshFlags(c, sCont[i] === 1);
+      if (ownerChanged || inflChanged) activateAround(c);
+      else activate(c);
+    }
+  };
+
+  const assign = (cells: ArrayLike<number>, count: number, polity: PolityId, c = 30) => {
+    for (let i = 0; i < count; i++) {
+      const cell = cells[i];
+      if (cell < 0 || cell >= N || cost[cell] === 255) continue;
+      if (owner[cell] !== polity) {
+        setOwner(cell, polity, FIELD_FLAG.flipped | FIELD_FLAG.transfer);
+        bonus[cell] = 0;
+      } else recordFlip(cell, polity, FIELD_FLAG.transfer);
+      if (infl[cell] < c) infl[cell] = c;
+      ctrl[cell] = infl[cell] + bonus[cell];
+      chal[cell] = 0;
+      chalCnt[cell] = 0;
+      refreshFlags(cell, false);
+      activateAround(cell);
+    }
+  };
+
+  const release = (polity: PolityId) => {
+    if (!polity || !area[polity]) {
+      polReach[polity] = 0;
+      return;
+    }
+    for (let c = 0; c < N; c++) {
+      if (owner[c] !== polity) continue;
+      setOwner(c, 0, FIELD_FLAG.flipped);
+      infl[c] = 0;
+      bonus[c] = 0;
+      ctrl[c] = 0;
+      chal[c] = 0;
+      chalCnt[c] = 0;
+      refreshFlags(c, false);
+      activateAround(c);
+    }
+    area[polity] = 0;
+    polReach[polity] = 0;
+  };
+
+  const basin = (seed: number, polity: PolityId, maxDays: number, outCells: Int32Array) => {
+    let n = 0;
+    dijkstra(polity, seed, maxDays, false, (cell) => {
+      if (owner[cell] === polity) {
+        if (n >= outCells.length) return false;
+        outCells[n++] = cell;
+      }
+      return true;
+    });
+    return n;
+  };
+
+  const travelDays = (polity: PolityId, from: number, maxDays: number, outCells: Int32Array, outDays: Float32Array) => {
+    let n = 0;
+    const cap = Math.min(outCells.length, outDays.length);
+    dijkstra(polity, from, maxDays, true, (cell, d) => {
+      if (n >= cap) return false;
+      outCells[n] = cell;
+      outDays[n] = d;
+      n++;
+      return true;
+    });
+    return n;
+  };
+
+  const drainFlips = (fn: (cell: number, from: PolityId, to: PolityId) => void) => {
+    if (!flipCount) return;
+    const list = flipList.subarray(0, flipCount);
+    list.sort();
+    const n = flipCount;
+    flipCount = 0;
+    for (let i = 0; i < n; i++) {
+      const c = list[i];
+      flipMark[c] = 0;
+      const from = flipFrom[c];
+      const to = owner[c];
+      if (from !== to) fn(c, from, to);
+    }
+  };
+
+  // ---- texture writer ----
+  const lastSent = new Uint32Array(N);
+  const lastSentBytes = new Uint8Array(lastSent.buffer);
+  const writeTexture = (out: Uint8Array): [number, number, number, number] | null => {
+    let x0 = SIM_W;
+    let y0 = SIM_H;
+    let x1 = -1;
+    let y1 = -1;
+    const visit = (c: number) => {
+      const o = owner[c];
+      let b = 0;
+      if (o) {
+        const v = ctrl[c];
+        b = v >= 255 ? 255 : v <= 0 ? 0 : Math.floor(v + 0.5);
+      }
+      // Little-endian Uint32 = bytes R, G, B, A.
+      const word = (o | (b << 16) | (flags[c] << 24)) >>> 0;
+      if (word !== lastSent[c]) {
+        lastSent[c] = word;
+        const x = c % SIM_W;
+        const y = (c - x) / SIM_W;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    };
+    // Incremental over touched cells; a full pass every 8th call also catches FIELD_FLAG bits that
+    // sim-society writes directly (unrest, occupied).
+    if (texCalls++ % 8 === 0) for (let c = 0; c < N; c++) visit(c);
+    else for (let i = 0; i < texCount; i++) visit(texList[i]);
+    for (let i = 0; i < texCount; i++) texMark[texList[i]] = 0;
+    texCount = 0;
+    out.set(lastSentBytes);
+    // One-shot bits are cleared after being written once (re-marked so the next write shows it).
+    for (let i = 0; i < oneShotCount; i++) {
+      const c = oneShotList[i];
+      flags[c] &= ~ONE_SHOT;
+      markTex(c);
+    }
+    oneShotCount = 0;
+    return x1 < 0 ? null : [x0, y0, x1, y1];
+  };
+
+  const checksum = (h: number) => {
+    let hh = h >>> 0 || FNV_OFFSET;
+    for (let c = 0; c < N; c++) {
+      const o = owner[c];
+      if (!o && !chal[c]) continue;
+      hh = fnvWord(hh, c);
+      hh = fnvWord(hh, o | (Math.floor(ctrl[c] * 4) << 16));
+      hh = fnvWord(hh, chal[c] | (Math.floor(infl[c] * 16) << 16));
+    }
+    return hh;
+  };
+
+  return {
+    owner,
+    ctrl,
+    flags,
+    area,
+    sink: () => {
+      // A new emitter round: pushes accumulate until the next step().
+      pushStampId = (pushStampId + 1) >>> 0 || 1;
+      pushCount = 0;
+      polCount = 0;
+      return sink;
+    },
+    setReach: (p, days) => {
+      if (p > 0 && p <= MAX_POLITY_ID) polReach[p] = days > 0 ? days : 0;
+    },
+    get activeCount() {
+      return lastActive;
+    },
+    get ticks() {
+      return ticks;
+    },
+    step,
+    assign,
+    release,
+    basin,
+    travelDays,
+    drainFlips,
+    checksum,
+    writeTexture,
+    drainOwnerChanges: (fn) => {
+      const n = ownCount;
+      ownCount = 0;
+      for (let i = 0; i < n; i++) {
+        const c = ownList[i];
+        ownMark[c] = 0;
+        fn(c);
+      }
+    },
+    seatOf: (p) => (polStamp[p] === pushStampId ? polSeat[p] : -1),
+  };
+}
+
+function growI32(a: Int32Array): Int32Array<ArrayBuffer> {
+  const b = new Int32Array(a.length * 2);
+  b.set(a);
+  return b;
+}

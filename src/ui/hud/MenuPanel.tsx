@@ -14,6 +14,7 @@ import { NOTICE_CATEGORIES, TIME_LAW_ACTIONS, type TimeController } from "@/game
 import { CategoryGlyph, LawGlyph } from "./glyphs";
 import { fullscreenSupported, haptic, hud, toggleFullscreen, useLeftHanded, type MenuTab } from "./hudStore";
 import { CATEGORY_LABEL, LAW_HINT, LAW_LABEL } from "./labels";
+import { attachSimHud, useSimState } from "./simHud";
 import styles from "./MenuPanel.module.css";
 
 export interface MenuPanelProps {
@@ -340,8 +341,20 @@ function GameTab({ bus }: { bus: Bus }) {
   );
   const left = useLeftHanded();
   const canFs = fullscreenSupported();
+  const simHud = attachSimHud(bus);
+  useSimState(simHud);
   return (
     <>
+      <Heading>Mundo</Heading>
+      <Toggle
+        label="Revelar o mundo"
+        hint={simHud.reveal ? "Modo espectador: a névoa de gesso foi levantada" : "Tira a névoa de gesso e mostra todos os povos"}
+        checked={simHud.reveal}
+        onChange={(v) => {
+          bus.emit("sfx", { name: v ? "reveal" : "tick" });
+          bus.emit("revealWorld", { reveal: v });
+        }}
+      />
       <Heading>Jogo</Heading>
       <Toggle
         label="Tela cheia"
@@ -372,12 +385,18 @@ function GameTab({ bus }: { bus: Bus }) {
         <dd>acelerar ou frear</dd>
         <dt>Tab</dt>
         <dd>próximo aviso</dd>
+        <dt>C</dt>
+        <dd>abrir a Crônica</dd>
+        <dt>M</dt>
+        <dd>trocar o modo do mapa (Reinos, Culturas, Lume)</dd>
         <dt>F</dt>
         <dd>tela cheia</dd>
         <dt>Dois dedos</dt>
         <dd>tocar no mapa pausa ou retoma</dd>
         <dt>Arrastar</dt>
         <dd>do centro do Astrolábio até uma lua</dd>
+        <dt>Tocar</dt>
+        <dd>num povo abre a ficha dele</dd>
         <dt>Toque longo</dt>
         <dd>no Astrolábio abre as Leis do Tempo; num aviso, silencia o tipo</dd>
       </dl>

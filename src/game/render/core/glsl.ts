@@ -372,6 +372,66 @@ vec3 fixedSizeWorldPos(vec2 anchorXZ, vec3 localKm) {
 float fixedSizeScreenPx(float sizeKm, vec3 worldPos) { return sizeKm / max(kmPerPixelAt(worldPos), 1e-6); }
 // 0 → 1 as a feature of 'featureKm' grows from ~1.5 px to ~6 px on screen: fade fine detail in as the camera comes close.
 float fixedSizeDetail(float featureKm, vec3 worldPos) { return smoothstep(1.5, 6.0, fixedSizeScreenPx(featureKm, worldPos)); }
+
+// ---- M1 hooks (docs/M1-SPEC.md §6). Values come from SharedUniforms; defaults make all of this a no-op. ----
+uniform sampler2D tSimField;     // RGBA8 1024×512 NEAREST: owner = R + 256·G, B = ctrl strength, A = FIELD_FLAG bits
+uniform sampler2D tSimPalette;   // RGBA8 256×256 NEAREST: polity id → sRGB colour (A = 255 alive)
+uniform sampler2D tPoliticalA;   // render-political's own slots
+uniform sampler2D tPoliticalB;
+uniform float uPolitical;        // 0 hidden … 1 shown
+uniform float uMapMode;          // 0 reinos · 1 culturas · 2 lume
+uniform vec4  uPoliticalParams;
+uniform sampler2D tGesso;        // R = painted/revealed 0..1 (equirect), render-world2/fog
+uniform float uGesso;            // 0 = no névoa (default)
+uniform vec4  uLacuna;           // (skyX km, skyZ km, radius km, strength) in night-veil sky space
+uniform float uSilence;          // 0 → 1 Silêncio sweep progress
+uniform sampler2D tNascenteLive; // RGBA8 N×1: texel i = Nascente i of nascentes.json (R live, G held, B depleting)
+uniform float uNascenteLiveCount;
+uniform sampler2D tSettleClear;  // RGBA8 2048×1024: settlement clearing discs (core/settleClear.ts)
+uniform float uSettleClear;      // 0 = no data
+
+#define TK_SIM_W 1024.0
+#define TK_SIM_H 512.0
+// Sim-grid uv of a lon/lat (same equirect mapping as every data texture).
+vec2 simUv(vec2 ll) { return lonLatToUv(ll); }
+// Texel centre of the sim cell containing ll (for NEAREST texelFetch-like sampling of tSimField).
+ivec2 simCell(vec2 ll) {
+  vec2 uv = lonLatToUv(ll);
+  return ivec2(int(mod(floor(uv.x * TK_SIM_W), TK_SIM_W)), int(clamp(floor(uv.y * TK_SIM_H), 0.0, TK_SIM_H - 1.0)));
+}
+// Owner polity id at a cell (0 = none).
+float simOwnerAt(ivec2 c) { vec4 f = texelFetch(tSimField, c, 0); return floor(f.r * 255.0 + 0.5) + 256.0 * floor(f.g * 255.0 + 0.5); }
+// Palette colour (sRGB 0..1) of a polity id.
+vec4 simPolityColor(float id) { return texelFetch(tSimPalette, ivec2(int(mod(id, 256.0)), int(floor(id / 256.0))), 0); }
+// Névoa de gesso: 0 painted … 1 bare white plaster. NO derivatives inside (usable in vertex shaders).
+float gessoAt(vec2 ll) { return uGesso <= 0.0 ? 0.0 : uGesso * (1.0 - texture(tGesso, lonLatToUv(ll)).r); }
+// Live state of Nascente #idx (array index in nascentes.json): x = live power 0..1, y = held, z = depleting.
+// Without sim data (uNascenteLiveCount = 0) every Nascente is fully lit and free.
+vec3 nascenteLive(float idx) {
+  if (uNascenteLiveCount < 0.5) return vec3(1.0, 0.0, 0.0);
+  return texelFetch(tNascenteLive, ivec2(int(clamp(idx, 0.0, uNascenteLiveCount - 1.0)), 0), 0).rgb;
+}
+// 1 inside a settlement's clearing disc (town + fields: no trees), 0 outside. Vertex-safe (one texelFetch).
+float settlementClearAt(vec2 ll) {
+  if (uSettleClear <= 0.0) return 0.0;
+  vec2 g = vec2((ll.x + 180.0) / 360.0 * 2048.0, (90.0 - ll.y) / 180.0 * 1024.0);
+  vec2 c = floor(g);
+  vec4 t = texelFetch(tSettleClear, ivec2(int(mod(c.x, 2048.0)), int(clamp(c.y, 0.0, 1023.0))), 0);
+  if (t.a < 0.5) return 0.0;
+  vec2 off = t.rg * 5.0 - 2.0 - (g - c);              // settlement − point, in cells
+  float kmX = max(0.05, cos(radians(ll.y))) * 111.195 * (360.0 / 2048.0);
+  float d = length(off * vec2(kmX, 111.195 * (180.0 / 1024.0)));
+  float r = t.b * 255.0 / 4.0;
+  return uSettleClear * (1.0 - smoothstep(r * 0.8, r, d));
+}
+// The Lacuna eats stars: 0 = sky untouched … 1 = void. 'sky' = night-veil sky-space km (atmosphere VEIL_FRAG).
+float lacunaMask(vec2 sky) {
+  if (uLacuna.w <= 0.0 || uLacuna.z <= 0.0) return 0.0;
+  vec2 d = sky - uLacuna.xy;
+  d.x = mod(d.x + TK_HALF_W, TK_W) - TK_HALF_W;
+  float r = length(d) / uLacuna.z;
+  return uLacuna.w * (1.0 - smoothstep(0.55, 1.0, r));
+}
 `;
 
 /** Everything at once, in the right order. Prepend to vertex and fragment shaders. */

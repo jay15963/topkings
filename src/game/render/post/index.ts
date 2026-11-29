@@ -143,6 +143,9 @@ class Post implements PostPipeline {
         uVignette: { value: 0.2 },
         uGrade: { value: 1 },
         uPause: this.shared.uPause,
+        uSepia: this.shared.uSepia,
+        uSepiaFront: this.shared.uSepiaFront,
+        uSilence: this.shared.uSilence,
       },
       defines,
     );
