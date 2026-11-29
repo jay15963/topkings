@@ -177,6 +177,11 @@ export async function buildServiceWorker({ outDir, basePath, log = console.log }
       "sw.js",
       "sw-data.*.js",
       "workbox-*.js",
+      // Turbopack worker entrypoints read their bootstrap config from the URL fragment (#params=…);
+      // a response served by the service worker drops the fragment, so the worker would fail
+      // ("Missing worker bootstrap config") on every visit after the first. Always fetch them from
+      // the network.
+      "_next/static/chunks/turbopack-worker-*.js",
       "**/*.map",
       "404.html",
       "404/**",

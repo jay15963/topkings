@@ -83,7 +83,11 @@ export class SimClient {
       return;
     }
     this.worker.onmessage = (e: MessageEvent<WorkerToMain>) => this.onMessage(e.data);
-    this.worker.onerror = (e) => console.error("[sim] worker error", e.message);
+    this.worker.onerror = (e) => {
+      console.error("[sim] worker error", e.message);
+      // A worker that dies before its first snapshot must not hold the clock (GameRoot waits for ready).
+      if (!this.ready) this.fatal = e.message || "worker failed to start";
+    };
     this.post({ type: "init", protocol: SIM_PROTOCOL_VERSION, seed: this.opts.seed, basePath: this.opts.basePath, startDay: this.opts.startDay });
   }
 
