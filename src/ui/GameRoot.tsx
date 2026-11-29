@@ -17,6 +17,7 @@ import TitleScreen from "./TitleScreen";
 import Astrolabe from "./hud/Astrolabe";
 import TopBar from "./hud/TopBar";
 import NoticeStack from "./hud/NoticeStack";
+import { exposeDebugHandle } from "./hud/hudStore";
 import styles from "./GameRoot.module.css";
 
 type Phase = "loading" | "title" | "leaving" | "playing";
@@ -27,11 +28,35 @@ interface Core {
   audio: AudioEngine;
 }
 
+/**
+ * Start-up URL params (harmless in production; used by screenshots and tests):
+ * - `?skip=1` jumps straight into the map;
+ * - `?run=1` starts the clock running (the game otherwise opens paused);
+ * - `?day=N` starts the calendar on game day N (the HUD date and the renderer's sun/seasons follow).
+ */
+interface StartParams {
+  skip: boolean;
+  run: boolean;
+  day: number | null;
+}
+
+function readStartParams(): StartParams {
+  if (typeof window === "undefined") return { skip: false, run: false, day: null };
+  const q = new URLSearchParams(window.location.search);
+  const dayRaw = q.get("day");
+  const day = dayRaw !== null && dayRaw !== "" && Number.isFinite(Number(dayRaw)) ? Math.max(0, Number(dayRaw)) : null;
+  const run = q.get("run");
+  return { skip: q.has("skip"), run: run !== null && run !== "0" && run !== "false", day };
+}
+
 function useCore(): Core {
   // Lazy state initialiser: created once per mount, stable across renders.
   const [core] = useState<Core>(() => {
     const bus = new Bus();
-    return { bus, time: new TimeController(bus), audio: new AudioEngine() };
+    const time = new TimeController(bus);
+    const { day } = readStartParams();
+    if (day !== null) time.setDay(day);
+    return { bus, time, audio: new AudioEngine() };
   });
   return core;
 }
@@ -59,8 +84,9 @@ export default function GameRoot() {
   const [progress, setProgress] = useState(0);
   const [portrait, setPortrait] = useState(false);
 
-  // Debug: ?skip=1 jumps straight into the map (used for screenshots and tests).
-  const skipTitle = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("skip");
+  // Debug: ?skip=1 jumps straight into the map, ?run=1 starts unpaused (see readStartParams).
+  const [start] = useState(readStartParams);
+  const skipTitle = start.skip;
 
   // Load the world and create the renderer behind the title screen.
   useEffect(() => {
@@ -82,6 +108,7 @@ export default function GameRoot() {
       rendererRef.current = renderer;
       omens = new OmenScheduler(bus, time, world.nascentes);
       setPhase(skipTitle ? "playing" : "title");
+      if (start.run) time.resume("user");
 
       const frame = (now: number) => {
         const dt = Math.min(0.1, (now - last) / 1000);
@@ -164,6 +191,19 @@ export default function GameRoot() {
       window.removeEventListener("resize", onResize);
     };
   }, [time, audio]);
+
+  // Dev handle: window.__topkings.{time,bus,resume,pause} (stripped in production).
+  useEffect(
+    () =>
+      exposeDebugHandle({
+        bus,
+        time,
+        resume: () => time.resume("user"),
+        pause: () => time.pause("user"),
+        setDay: (day: number) => time.setDay(day),
+      }),
+    [bus, time],
+  );
 
   // Persist storage for the installed PWA (iOS evicts non-persisted sites after 7 days idle).
   useEffect(() => {

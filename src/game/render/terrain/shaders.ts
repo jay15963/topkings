@@ -1,0 +1,333 @@
+/** Terrain shaders: displaced relief mesh with continuous LOD + the hand-painted maquete palette. */
+import { WORLD_GLSL } from "../core/glsl";
+
+export const TERRAIN_VERT = WORLD_GLSL + /* glsl */ `
+attribute vec4 iNode;      // x0, z0, size, level
+uniform float uLodBase;
+uniform float uGridN;
+varying vec3 vWorld;
+varying vec2 vLL;
+varying float vHeightKm;   // raw (un-shaped) elevation km, bicubic
+
+float tkMorph(float lam, float lvl) { return clamp((lam - lvl - 0.6) / 0.4, 0.0, 1.0); }
+
+void main() {
+  vec2 idx = position.xz * uGridN;                 // exact integer grid index
+  vec2 p0 = iNode.xy + position.xz * iNode.z;
+  float dist = distance(uCameraPos, vec3(p0.x, 0.0, p0.y));
+  float lam = log2(max(dist, 1e-3) / uLodBase);
+  vec2 s1 = floor(idx / 2.0) * 2.0;
+  vec2 s2 = floor(idx / 4.0) * 4.0;
+  vec2 s3 = floor(idx / 8.0) * 8.0;
+  vec2 m = idx;
+  m = mix(m, s1, tkMorph(lam, iNode.w));
+  m = mix(m, s2, tkMorph(lam, iNode.w + 1.0));
+  m = mix(m, s3, tkMorph(lam, iNode.w + 2.0));
+  vec2 xz = iNode.xy + m * (iNode.z / uGridN);
+  xz.y = clamp(xz.y, TK_Z_DRAW_NORTH, TK_Z_DRAW_SOUTH);
+  vec2 ll = xzToLonLat(xz);
+  float h = sampleHeightKm(ll);
+  float gk = groundKmLL(xz, ll);
+  float y = gk * uExaggeration;
+  vWorld = vec3(xz.x, y, xz.y);
+  vLL = ll;
+  vHeightKm = h;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+}
+`;
+
+export const TERRAIN_FRAG = WORLD_GLSL + /* glsl */ `
+varying vec3 vWorld;
+varying vec2 vLL;
+varying float vHeightKm;
+uniform float uShadeExag;
+uniform vec3 uIomar;
+
+// ---------- palette (sRGB authored) ----------
+vec3 C(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
+
+float sat01(float v) { return clamp(v, 0.0, 1.0); }
+
+// Scale-adaptive world noise: features ~targetPx CSS px on screen at any zoom, crossfaded between octaves (no popping).
+float adaptiveNoise(vec2 xz, float targetPx, vec2 stretch, int seed) {
+  float kmpp = kmPerPixelAt(vWorld);
+  float l = log2(22.0 / max(targetPx * kmpp, 1e-3));
+  float l0 = floor(l);
+  float t = l - l0;
+  float s0 = exp2(l0);
+  vec2 q = vec2(vWorld.x, vWorld.z * stretch.y);
+  float a = worldNoise(q, s0, seed);
+  float b = worldNoise(q, s0 * 2.0, seed + 3);
+  return mix(a, b, smoothstep(0.0, 1.0, t));
+}
+
+void main() {
+  vec2 ll = vLL;
+  vec3 wp = vWorld;
+  vec3 V = normalize(uCameraPos - wp);
+  float kmpp = kmPerPixelAt(wp);
+
+  // ---- data ----
+  vec4 surf = surfaceAt(ll);
+  float coastKm = decodeSdfKm(surf.r);
+  float shoreKm = decodeSdfKm(surf.g);
+  float ice = surf.b;
+  float hill = surf.a / 0.70588;          // Imhof, 1 = flat
+  vec3 clim = climateAt(ll);
+  float T = monthTempC(clim, ll.y, uSeasonDay);
+  float moist = clim.y;
+  float hKm = vHeightKm;
+
+  // ---- normals: data gradient (smooth) + geometric facets at close zoom ----
+  vec2 texel = vec2(360.0 / 4096.0, 180.0 / 2048.0);
+  float hE = sampleHeightKmLinear(ll + vec2(texel.x, 0.0));
+  float hW = sampleHeightKmLinear(ll - vec2(texel.x, 0.0));
+  float hN = sampleHeightKmLinear(ll + vec2(0.0, texel.y));
+  float hS = sampleHeightKmLinear(ll - vec2(0.0, texel.y));
+  float hC = sampleHeightKmLinear(ll);
+  float dxKm = TK_R * radians(texel.x) * 2.0;
+  float dzKm = TK_R * radians(texel.y) * 2.0 * pattersonDY(radians(ll.y));
+  float landNow = smoothstep(-0.5, 0.5, coastKm);
+  float ex = uShadeExag * mix(0.35, 1.0, landNow);
+  vec3 nTex = normalize(vec3(-(max(hE, -0.3) - max(hW, -0.3)) * ex / dxKm, 1.0, (max(hN, -0.3) - max(hS, -0.3)) * ex / dzKm));
+  vec3 nGeo = normalize(cross(dFdx(wp), dFdy(wp)));
+  if (nGeo.y < 0.0) nGeo = -nGeo;
+  float closeK = smoothstep(2600.0, 700.0, uWidthKm);
+  vec3 N = normalize(mix(nTex, normalize(nGeo + nTex), closeK * 0.18));
+  float slope = 1.0 - N.y;
+  float realSlope = 1.0 - normalize(vec3(-(hE - hW) * 9.0 / dxKm, 1.0, (hN - hS) * 9.0 / dzKm)).y;
+  float curv = (hE + hW + hN + hS - 4.0 * hC);  // >0 valley, <0 ridge (km)
+
+  // ---- climate classes: bilinear Köppen indicator weights, domain-warped for painterly borders ----
+  vec2 warp = (vec2(worldFbm(wp.xz, 1.0, 41), worldFbm(wp.xz, 1.0, 43)) - 0.5) * 3.0;
+  vec2 kp = lonLatToUv(ll) * vec2(2048.0, 1024.0) - 0.5 + warp;
+  vec2 ki = floor(kp); vec2 kt = kp - ki;
+  float wRain = 0.0, wTaiga = 0.0, wTundra = 0.0, wMed = 0.0, wSav = 0.0, wDesert = 0.0, wIceK = 0.0;
+  for (int k = 0; k < 4; k++) {
+    ivec2 o = ivec2(k & 1, k >> 1);
+    ivec2 tc = ivec2(ki) + o;
+    tc.x = (tc.x % 2048 + 2048) % 2048; tc.y = clamp(tc.y, 0, 1023);
+    int kc = int(texelFetch(tKoppen, tc, 0).r * 255.0 + 0.5);
+    float w = (o.x == 1 ? kt.x : 1.0 - kt.x) * (o.y == 1 ? kt.y : 1.0 - kt.y);
+    wRain += (kc == 1 || kc == 2) ? w : 0.0;
+    wSav += (kc == 3) ? w : 0.0;
+    wDesert += (kc == 4 || kc == 5) ? w : 0.0;
+    wMed += (kc >= 8 && kc <= 10) ? w : 0.0;
+    wTaiga += (kc == 19 || kc == 20 || kc == 23 || kc == 24 || kc == 27 || kc == 28) ? w : 0.0;
+    wTundra += (kc == 29) ? w : 0.0;
+    wIceK += (kc == 30) ? w : 0.0;
+  }
+  wRain = smoothstep(0.0, 1.0, wRain); wSav = smoothstep(0.0, 1.0, wSav); wMed = smoothstep(0.0, 1.0, wMed);
+  wTaiga = smoothstep(0.0, 1.0, wTaiga); wTundra = smoothstep(0.0, 1.0, wTundra);
+
+  // ---- base palette: temperature × moisture ----
+  float warm = smoothstep(4.0, 24.0, clim.x);
+  vec3 desert = mix(C(196., 164., 124.), C(236., 186., 108.), warm);
+  vec3 dune = mix(C(214., 186., 146.), C(246., 210., 140.), warm);
+  vec3 steppe = mix(C(176., 170., 98.), C(222., 182., 78.), warm);
+  vec3 grass = mix(C(120., 176., 84.), C(150., 192., 70.), warm);
+  vec3 forest = mix(C(46., 120., 70.), C(58., 146., 58.), warm);
+  vec3 rain = C(30., 128., 62.);
+  vec3 taiga = C(38., 98., 78.);
+  vec3 tundra = C(132., 170., 150.);
+  vec3 med = C(150., 170., 84.);
+  vec3 savanna = C(196., 184., 82.);
+
+  float aridity = 1.0 - smoothstep(0.08, 0.5, moist);
+  float lush = smoothstep(0.5, 0.92, moist);
+  vec3 col = mix(grass, forest, lush);
+  col = mix(col, steppe, smoothstep(0.52, 0.3, moist));
+  float dunes = smoothstep(0.75, 1.0, adaptiveNoise(wp.xz, 9.0, vec2(1.0, 3.0), 61));
+  col = mix(col, mix(desert, dune, dunes * 0.7), smoothstep(0.3, 0.1, moist));
+  col = mix(col, savanna, wSav * 0.75 * (1.0 - lush * 0.6));
+  col = mix(col, med, wMed * 0.6);
+  col = mix(col, rain, wRain * 0.85);
+  col = mix(col, taiga, wTaiga * 0.85 * (1.0 - aridity));
+  col = mix(col, tundra, max(wTundra, smoothstep(-3.0, -9.0, clim.x) * (1.0 - wIceK)) * 0.9);
+
+  // Ermos: the wildest places (Amazon, Congo, deep taiga) — darker, richer
+  float ermo = max(wRain * smoothstep(0.82, 0.97, moist), wTaiga * smoothstep(0.7, 0.9, moist) * smoothstep(-2.0, -8.0, clim.x));
+  col = mix(col, col * vec3(0.5, 0.7, 0.62), ermo * 0.85);
+
+  // ---- seasons (temperate & cold vegetation only; mirrored south) ----
+  float dT = monthTempC(clim, ll.y, uSeasonDay + 12.0) - T;   // rising (>0) = spring
+  float decid = (1.0 - wRain) * (1.0 - wDesert) * smoothstep(6.0, 12.0, clim.z) * (1.0 - aridity * 0.7);
+  float autumn = decid * smoothstep(14.0, 8.0, T) * smoothstep(-1.0, 5.0, T) * smoothstep(0.0, -0.6, dT);
+  float spring = decid * smoothstep(4.0, 10.0, T) * smoothstep(17.0, 12.0, T) * smoothstep(0.0, 0.6, dT);
+  float dormant = decid * smoothstep(3.0, -2.0, T);
+  float blot = adaptiveNoise(wp.xz, 7.0, vec2(1.0), 71);
+  vec3 autumnCol = mix(C(214., 120., 44.), C(186., 62., 40.), blot);
+  autumnCol = mix(autumnCol, C(232., 178., 60.), smoothstep(0.6, 0.9, blot));
+  col = mix(col, autumnCol, autumn * (0.35 + 0.5 * lush) * (1.0 - wTaiga * 0.7));
+  col = mix(col, C(140., 206., 88.), spring * 0.45);
+  col = mix(col, col * vec3(0.86, 0.8, 0.7) + vec3(0.03, 0.025, 0.015), dormant * 0.6);
+  // dry season in savannas: golden when the hemisphere is in its winter half
+  float dry = wSav * smoothstep(0.0, -0.4, dT + 0.15);
+  col = mix(col, C(214., 178., 72.), dry * 0.45);
+
+  // ---- painterly variation: warm lowlands, cooler uplands, broad hue washes ----
+  float washN = worldFbm(wp.xz, 0.25, 141);
+  col *= mix(vec3(1.07, 1.03, 0.86), vec3(0.86, 0.97, 1.04), smoothstep(0.3, 0.7, washN)) ;
+  col = mix(col, col * vec3(0.84, 0.94, 0.92), smoothstep(0.25, 1.6, hKm) * (1.0 - aridity) * 0.6);
+  // ---- altitude: alpine meadows, bare rock ----
+  float alpine = smoothstep(2.4, 4.2, hKm) * (1.0 - aridity * 0.5);
+  col = mix(col, mix(col, C(150., 150., 110.), 0.6), alpine);
+
+  // ---- forest canopy (painted crowns where vegetation will stand; reads as forest at the Atlas) ----
+  float forestD = sat01(lush * 1.25 + wRain + wTaiga * 0.9 - aridity * 1.2) * (1.0 - wTundra) * smoothstep(-9.0, -3.0, clim.x) * smoothstep(4.4, 3.0, hKm);
+  // temperate patchwork: woods among meadows
+  float patchN = adaptiveNoise(wp.xz, 22.0, vec2(1.0), 79);
+  forestD *= mix(1.0, smoothstep(0.35, 0.6, patchN + lush * 0.3), (1.0 - wRain) * (1.0 - wTaiga * 0.6));
+  float crownMask = 0.0;
+  if (forestD > 0.01) {
+    float lvl = log2(22.0 / max(11.0 * kmpp, 1e-3));
+    float l0 = floor(lvl);
+    float tcf = smoothstep(0.0, 1.0, lvl - l0);
+    vec2 key2 = normalize(uKeyLightDir.xz);
+    float crownA = 0.0, crownB = 0.0, hueA = 0.0, hueB = 0.0;
+    for (int c = 0; c < 2; c++) {
+      vec4 cell = worldCells(wp.xz, exp2(l0 + float(c)), 131 + c * 17);
+      float r = cell.z / (0.62 + 0.16 * cell.w);
+      float dome = sqrt(max(0.0, 1.0 - r * r));
+      // lit from the key light: the side of the crown facing the light is bright
+      float litSide = sat01(0.5 + 0.9 * dot(-cell.xy / max(cell.z, 1e-3), -key2) * (1.0 - dome) + 0.35 * dome);
+      float inside = smoothstep(1.02, 0.84, r);
+      float crown = mix(0.3, 0.62 + 0.6 * litSide, inside);
+      float hue = cell.w;
+      if (c == 0) { crownA = crown; hueA = hue; } else { crownB = crown; hueB = hue; }
+    }
+    float crown = mix(crownA, crownB, tcf);
+    float hue = mix(hueA, hueB, tcf);
+    crownMask = forestD * smoothstep(0.45, 0.8, crown);
+    crownMask *= mix(1.0, 0.4, smoothstep(2200.0, 500.0, uWidthKm));
+    vec3 canopyCol = col * mix(vec3(0.62, 0.84, 0.78), vec3(1.0, 1.08, 0.72), hue);
+    canopyCol = mix(canopyCol, canopyCol * vec3(0.7, 0.85, 0.75), ermo * 0.6);
+    // strong painted crowns far away; up close they relax into a soft canopy wash (no scale pattern)
+    float crownAmp = mix(1.0, 0.3, smoothstep(2200.0, 500.0, uWidthKm));
+    col = mix(col, canopyCol * mix(0.92, 0.55 + 0.75 * crown, crownAmp), forestD * 0.9);
+  }
+
+  // ---- rock with strata on steep slopes ----
+  float rock = smoothstep(0.28, 0.55, realSlope + (worldNoise(wp.xz, 4.0, 97) - 0.5) * 0.2) * landNow;
+  rock = max(rock, smoothstep(4.6, 5.8, hKm));
+  float strataN = worldNoise(wp.xz, 1.0, 101);
+  float bands = sin((hKm * 7.0 + strataN * 2.5) * 6.2831);
+  vec3 rockCol = mix(C(150., 128., 112.), C(176., 138., 100.), smoothstep(-0.3, 0.3, bands));
+  rockCol = mix(rockCol, C(116., 112., 122.), smoothstep(0.55, 0.95, bands) * 0.7);
+  rockCol = mix(rockCol, C(204., 156., 104.), aridity * 0.45);
+  col = mix(col, rockCol, rock * 0.85);
+
+  // ---- snow by month (continuous temperature model + detail lapse) and ice sheets ----
+  float detailLapse = (vWorld.y / max(uExaggeration, 1e-3) - max(hKm, 0.0)) * 6.5;
+  float snowN = (worldNoise(wp.xz, 8.0, 107) - 0.5) * 1.6 + (adaptiveNoise(wp.xz, 4.0, vec2(1.0), 109) - 0.5) * 0.8;
+  float aspect = -N.z * 1.5 + clamp(curv * 6.0, -0.8, 0.8);   // north-facing slopes and hollows keep snow longer
+  float snow = smoothstep(1.5, -3.5, T + aridity * 3.0 - 0.3 * detailLapse + snowN - aspect) * landNow;
+  snow *= 1.0 - smoothstep(0.45, 0.75, realSlope) * 0.75;
+  snow *= mix(1.0, smoothstep(0.35, 0.75, adaptiveNoise(wp.xz, 14.0, vec2(1.0), 151) + smoothstep(-1.0, -9.0, T) * 0.6), aridity * 0.8);
+  snow *= 1.0 - crownMask * 0.55 * (1.0 - wTundra);
+  snow = max(snow, smoothstep(0.35, 0.65, ice + (snowN * 0.06)) * landNow);
+  vec3 snowCol = C(246., 250., 255.);
+  vec3 iceCol = mix(C(226., 240., 252.), C(176., 214., 240.), smoothstep(0.2, -0.2, curv * 40.0));
+  col = mix(col, mix(snowCol, iceCol, ice), snow);
+
+  // ---- beaches / wet line ----
+  float aaKm = max(kmpp * 1.2, 0.2);
+  float beachW = clamp(kmpp * 2.5, 1.2, 7.0);
+  float beach = smoothstep(beachW, beachW * 0.3, shoreKm) * smoothstep(1.0, 0.0, kmpp / 9.0) * smoothstep(-aaKm, aaKm, shoreKm) * (1.0 - snow) * (1.0 - rock);
+  col = mix(col, mix(C(232., 210., 150.), C(244., 222., 162.), warm), beach * 0.75);
+
+  // ---- brush strokes anchored to the world ----
+  // (large, soft and world-anchored: small stretched strokes read as fish scales at close zoom)
+  float brush = adaptiveNoise(wp.xz, 16.0, vec2(1.0, 1.6), 113);
+  float brush2 = adaptiveNoise(wp.xz, 48.0, vec2(1.0, 1.0), 127);
+  float closeB = smoothstep(2500.0, 600.0, uWidthKm);
+  float wash = worldFbm(wp.xz, 2.0, 139);   // ~11 km washes, fixed to the ground
+  col *= 1.0 + mix(0.045 * (brush - 0.5) + 0.07 * (brush2 - 0.5), 0.02 * (brush - 0.5) + 0.07 * (wash - 0.5), closeB);
+
+  // ---- lighting: studio key from NW (always), banded, × real sun ----
+  vec3 sunD = sunDirAt(ll);
+  float day = daylightAt(ll);
+  float keyL = dot(N, uKeyLightDir);
+  // Imhof hillshade dominates far away (crisp 2′ relief), geometric light up close
+  float far = smoothstep(1500.0, 9000.0, uWidthKm);
+  float keyShade = mix(keyL / max(uKeyLightDir.y, 0.1), hill, far * 0.8 * landNow);
+  // soft bands (hand-painted)
+  float b = keyShade * 3.0;
+  float bq = (floor(b) + smoothstep(0.3, 0.7, fract(b))) / 3.0;
+  keyShade = mix(keyShade, bq, mix(0.4, 0.18, closeK));
+  float cav = sat01(1.0 - curv * 35.0 * landNow);
+  float ridge = sat01(-curv * 30.0) * landNow;
+
+  float sunL = max(dot(N, sunD), 0.0);
+  float sunElev = sunD.y;
+  // low sun = warm gold (never red), high sun = soft white
+  vec3 sunTint = mix(C(255., 192., 118.), C(255., 248., 236.), smoothstep(0.02, 0.4, sunElev));
+  vec3 shadowTint = C(120., 138., 196.);
+  float lit = mix(0.55, 1.12, sat01(keyShade * 0.85)) * mix(0.9, 1.06, sat01(sunL * 1.3));
+  vec3 dayLight = mix(shadowTint * 0.85, sunTint * 1.05, sat01(lit - 0.45)) * lit * 1.12;
+  dayLight *= mix(0.86, 1.0, cav);
+  dayLight += ridge * 0.12 * sunTint;
+
+  // night: blue-violet moonlight, relief still readable
+  vec3 nightLight = C(66., 78., 140.) * mix(0.32, 1.3, sat01(keyShade * keyShade));
+  // twilight passes through a soft violet-gold mid tone instead of blue × orange (which read as a red strip)
+  float dayS = smoothstep(0.0, 1.0, day);
+  vec3 lightC = mix(nightLight, dayLight, dayS);
+  // warm-gold terminator glow on the lit side of the line (fades to nothing under the day lock)
+  float term = smoothstep(-0.03, 0.02, sunElev) * smoothstep(0.1, 0.02, sunElev) * (1.0 - uDayLock);
+  lightC += C(255., 196., 112.) * term * 0.09;
+
+  // cloud shadows (atmosphere fills uCloudShadow)
+  float cs = texture(uCloudShadow, worldUv(wp.xz) + uCloudShadowOffset).r * uCloudShadowStrength;
+  lightC *= 1.0 - cs * 0.6 * day;
+
+  vec3 landCol = col * lightC;
+  // rim light when tilted (miniature feel)
+  float rim = pow(1.0 - sat01(dot(N, V)), 3.0) * smoothstep(0.1, 0.6, uTilt);
+  landCol += rim * mix(C(80., 90., 150.), C(255., 214., 160.), day) * 0.22 * landNow;
+
+  // ---- sea (temporary flat stylized sea until the water layer exists) / seabed ----
+  float hSea = hC;
+  vec3 seaCol;
+  if (uWaterLayer < 0.5) {
+    float depth = sat01(-hSea / 5.0);
+    float shelf = smoothstep(-0.25, -0.02, hSea);
+    seaCol = mix(C(32., 78., 160.), C(22., 50., 118.), smoothstep(0.2, 0.9, depth));
+    seaCol = mix(seaCol, C(34., 150., 178.), smoothstep(0.6, 1.0, shelf) * 0.8);
+    seaCol = mix(seaCol, C(70., 196., 196.), smoothstep(-0.06, -0.005, hSea) * 0.6);
+    float coastGlow = smoothstep(-30.0, 0.0, coastKm);
+    seaCol = mix(seaCol, C(64., 184., 200.), coastGlow * 0.35);
+    // painterly wash
+    seaCol *= 0.94 + 0.08 * brush2 + 0.05 * brush;
+    // a quiet white rim at the coast (water owner replaces with animated foam)
+    float rw = max(kmpp * 1.6, 1.5);
+    float rimW = smoothstep(-rw, -rw * 0.4, coastKm) * (1.0 - smoothstep(-rw * 0.15, 0.0, coastKm));
+    seaCol = mix(seaCol, C(236., 248., 246.), rimW * 0.5);
+    float seaDay = mix(0.34, 1.0, day);
+    seaCol *= mix(C(90., 100., 170.), mix(sunTint, vec3(1.0), 0.6), day) * seaDay * 1.08;
+    seaCol += C(255., 196., 120.) * term * 0.03;
+    seaCol *= 1.0 - cs * 0.45 * day;
+  } else {
+    // seabed for the water layer to show through in the shallows
+    vec3 sand = C(214., 196., 150.);
+    vec3 deep = C(54., 74., 96.);
+    seaCol = mix(sand, deep, smoothstep(-0.02, -1.2, hSea));
+    seaCol *= lightC;
+  }
+  // lakes
+  float lake = smoothstep(aaKm, -aaKm, shoreKm) * landNow;
+  vec3 lakeCol = mix(C(52., 140., 190.), C(40., 100., 168.), sat01(-shoreKm / 12.0)) * mix(lightC, vec3(1.0), 0.25);
+
+  float landA = smoothstep(-aaKm, aaKm, coastKm);
+  vec3 outCol = mix(seaCol, landCol, landA);
+  outCol = mix(outCol, uWaterLayer < 0.5 ? lakeCol : outCol, lake);
+
+  // ---- dissolve into the Iomar beyond the crop ----
+  float edge = max(smoothstep(TK_LAT_NORTH - 1.5, TK_LAT_NORTH + 3.5, ll.y), smoothstep(TK_LAT_SOUTH + 1.5, TK_LAT_SOUTH - 5.0, ll.y));
+  outCol = mix(outCol, uIomar * (0.85 + 0.3 * brush2), edge);
+
+  gl_FragColor = vec4(outCol, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;

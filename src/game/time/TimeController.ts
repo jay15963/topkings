@@ -203,6 +203,17 @@ export class TimeController {
     else this.pause(reason);
   }
 
+  /**
+   * Jump the clock to an absolute game day (start-up / dev: `?day=`). Emits no day ticks for the
+   * skipped span; the next `time` event carries the new state.
+   */
+  setDay(day: number): void {
+    if (!Number.isFinite(day)) return;
+    this.day = Math.max(0, day);
+    this.lastAction.clear();
+    this.bus.emit("time", this.state);
+  }
+
   /** Install (or clear) the speed fallback hook for a lagging simulation. */
   setThrottle(fn: TimeThrottle | null): void {
     this.throttle = fn;

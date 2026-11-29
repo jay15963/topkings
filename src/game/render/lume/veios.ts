@@ -1,0 +1,244 @@
+/**
+ * Veios: flowing gold ribbons draped on the terrain, with travelling light motes.
+ * One static mesh (3 instances = wrap copies −W/0/+W, culled per Veio in the vertex shader), one draw call.
+ * Width is FIXED in km (slim thread, never zoom-scaled) with a minimum px width so it reads at the Atlas;
+ * height follows GLSL groundY every frame (detail relief). Pale by day, bright at night (uDayLock → day).
+ */
+import * as THREE from "three";
+import type { Quality, Veio } from "../core/contract";
+import { HALF_W, RENDER_ORDER, W, project } from "../core/contract";
+import { LUME_GLSL, LUME_TAIL } from "./glsl";
+
+const SPACING_KM: Record<Quality, number> = { low: 16, mid: 10, high: 7 };
+
+const VERT = LUME_GLSL + /* glsl */ `
+attribute vec2 aDir;     // unit tangent (xz)
+attribute float aSide;   // −1 / +1
+attribute float aS;      // arc length from Nascente a, km
+attribute vec4 aVeio;    // centre x, half extent x, strength, seed
+attribute float iOff;    // wrap copy offset (instanced)
+varying float vAcross;
+varying float vS;
+varying float vPx;
+varying float vKpp;
+flat varying float vStrength;
+flat varying float vSeed;
+varying vec2 vLL;
+varying vec2 vNrm;
+varying vec3 vWorld;
+
+// Core half-width: FIXED in km (a slim thread ~0.3–0.7 km wide), with a minimum on-screen width so it still reads at the Atlas.
+float veioCoreKm(float s) { return mix(0.16, 0.36, s); }
+float veioCorePx(float s, float kpp) { return max(veioCoreKm(s) / max(kpp, 1e-5), mix(0.45, 0.7, s)); }
+
+void main() {
+  float cx = aVeio.x + iOff;
+  float viewHalf = uWidthKm * (0.75 + 1.6 * sin(uTilt)) + 800.0;
+  if (abs(cx - uCameraPos.x) > aVeio.y + viewHalf) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec2 c = position.xz + vec2(iOff, 0.0);
+  float kpp = distance(vec3(c.x, 0.0, c.y), uCameraPos) * uPxAngle;
+  float core = veioCorePx(aVeio.z, kpp);
+  float wpx = max(core, 1.4) * 2.8 + 2.0;
+  vec2 nrm = vec2(-aDir.y, aDir.x);
+  vec2 xz = c + nrm * aSide * wpx * kpp;
+  vec2 ll = xzToLonLat(xz);
+  float g = groundKmLL(xz, ll) * uExaggeration;
+  float lift = kpp * 1.0;
+  vec3 w = vec3(xz.x, max(g, 0.0) + lift, xz.y);
+  // Depth pull toward the camera (no screen shift): keeps the ribbon above the coarser terrain LOD between samples.
+  float pull = kpp * 14.0 + uExaggeration * (0.35 + 0.8 * roughnessKm(ll) * tkDetailFade());
+  w += normalize(uCameraPos - w) * pull;
+  vAcross = aSide;
+  vS = aS;
+  vPx = wpx;
+  vKpp = kpp;
+  vStrength = aVeio.z;
+  vSeed = aVeio.w;
+  vLL = ll;
+  vNrm = nrm;
+  vWorld = w;
+  gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+}
+`;
+
+const FRAG = LUME_GLSL + /* glsl */ `
+varying float vAcross;
+varying float vS;
+varying float vPx;
+varying float vKpp;
+flat varying float vStrength;
+flat varying float vSeed;
+varying vec2 vLL;
+varying vec2 vNrm;
+varying vec3 vWorld;
+
+// Core half-width: FIXED in km (a slim thread ~0.3–0.7 km wide), with a minimum on-screen width so it still reads at the Atlas.
+float veioCoreKm(float s) { return mix(0.16, 0.36, s); }
+float veioCorePx(float s, float kpp) { return max(veioCoreKm(s) / max(kpp, 1e-5), mix(0.45, 0.7, s)); }
+
+// Travelling motes: one stream at a screen-stable spacing (two octaves cross-faded so zooming never swims).
+float motes(float s, float dpx, float spacingKm, float rate, float seed, float rPx) {
+  float ph = s / spacingKm - uAnimTime * rate;
+  float cell = floor(ph);
+  float h = lumeHash(cell * 1.731 + seed * 91.7);
+  float present = step(0.42, h);
+  float local = fract(ph) - (0.3 + 0.4 * lumeHash(cell * 3.17 + seed));
+  float dl = local * spacingKm / max(vKpp, 1e-4);
+  float r = rPx * (0.7 + 0.6 * h);
+  return present * exp(-(dl * dl * 0.35 + dpx * dpx) / (r * r));
+}
+
+void main() {
+  float dpx = abs(vAcross) * vPx;
+  float core = veioCorePx(vStrength, vKpp);
+  float aa = 0.7;
+  float coreM = 1.0 - smoothstep(core - aa, core + aa, dpx);
+  // thin coverage when the thread is narrower than a pixel: keep it continuous but faint
+  float thin = clamp(core / 0.9, 0.35, 1.0);
+  float hw = max(core * 0.8, 1.2);                // the glow keeps a readable width even when the thread is sub-pixel
+  float halo = exp(-dpx * dpx / (hw * hw * 2.2)) * 0.28 + exp(-dpx / (hw * 1.3)) * 0.1;
+  halo *= 1.0 - smoothstep(vPx * 0.7, vPx, dpx);
+
+  float pulse = lumePulse(vStrength, vSeed);
+  float day = daylightAt(vLL);              // honours uDayLock (speeds 4–5 = daytime look)
+  float nightK = 1.0 - day;
+  // flowing shimmer along the thread (octave-blended on screen spacing)
+  float target = 90.0 * uKmPerPixel;
+  float lo = exp2(floor(log2(target)));
+  float fo = fract(log2(target));
+  float flowA = 0.5 + 0.5 * sin(6.2831853 * (vS / lo - uAnimTime * 0.35) + vSeed * 10.0);
+  float flowB = 0.5 + 0.5 * sin(6.2831853 * (vS / (2.0 * lo) - uAnimTime * 0.175) + vSeed * 10.0);
+  float flow = mix(flowA, flowB, fo);
+
+  // travelling motes, two octaves (screen-stable spacing), each a small bead riding the thread
+  float mTarget = 70.0 * uKmPerPixel;
+  float mlo = exp2(floor(log2(mTarget)));
+  float mf = fract(log2(mTarget));
+  float rPx = core * 1.5 + 1.0;
+  float m = mix(motes(vS, dpx, mlo, 0.9, vSeed, rPx), motes(vS, dpx, 2.0 * mlo, 0.45, vSeed, rPx), mf);
+  m += 0.6 * mix(motes(vS, dpx, mlo * 1.37, -0.5, vSeed + 3.0, rPx * 0.8), motes(vS, dpx, 2.74 * mlo, -0.25, vSeed + 3.0, rPx * 0.8), mf);
+
+  // tubular gold leaf with a shading normal across the thread
+  float across = clamp(vAcross * vPx / max(core, 0.5), -1.0, 1.0);
+  vec3 N = normalize(vec3(vNrm.x * across * 0.8, 1.0, vNrm.y * across * 0.8));
+  vec3 V = normalize(uCameraPos - vWorld);
+  vec3 gold = lumeGoldLeaf(N, V, vLL, 0.35, vSeed);
+  // by day: softer, less saturated old gold; by night: bright living Lume
+  gold = mix(gold, vec3(tkLuma(gold)) * vec3(1.05, 0.92, 0.7), 0.35 * day) * 0.72;
+  gold = mix(gold, LUME_GOLD * 1.15 + LUME_GOLD_HOT * 0.25, 0.7 * nightK);   // molten gold at night
+  float str = 0.55 + 0.45 * vStrength;
+
+  vec3 col = gold * coreM * (0.72 + 0.28 * flow) * str;
+  col += LUME_GOLD * halo * (0.5 + 0.3 * flow + 0.25 * pulse) * str * mix(0.3, 1.1, nightK);
+  col += LUME_GOLD_HOT * m * mix(0.5, 1.4, nightK);
+  // embossed ink shadow just outside the gold (contrast on bright sand and snow), mostly by day
+  float shadow = (1.0 - coreM) * (1.0 - smoothstep(core * 1.2, core * 2.4 + 0.8, dpx)) * 0.3 * mix(1.0, 0.4, nightK);
+  float a = (coreM * 0.9 + shadow) * thin;
+  gl_FragColor = vec4(col * thin, a);
+  ${LUME_TAIL}
+}
+`;
+
+export class VeiosMesh {
+  readonly mesh: THREE.Mesh;
+  private geo: THREE.InstancedBufferGeometry;
+  private mat: THREE.ShaderMaterial;
+
+  constructor(veios: Veio[], uniforms: Record<string, THREE.IUniform>, quality: Quality) {
+    const step = SPACING_KM[quality];
+    const pos: number[] = [];
+    const dir: number[] = [];
+    const side: number[] = [];
+    const arc: number[] = [];
+    const info: number[] = [];
+    const idx: number[] = [];
+    veios.forEach((v, vi) => {
+      if (v.points.length < 2) return;
+      // project (unwrapped lon → continuous x) and densify
+      const raw = v.points.map(([lon, lat]) => project(lon, lat));
+      const pts: { x: number; z: number }[] = [raw[0]];
+      for (let i = 1; i < raw.length; i++) {
+        const a = raw[i - 1];
+        const b = raw[i];
+        const d = Math.hypot(b.x - a.x, b.z - a.z);
+        const n = Math.max(1, Math.ceil(d / step));
+        for (let k = 1; k <= n; k++) pts.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n });
+      }
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (const p of pts) {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+      }
+      let cx = (minX + maxX) / 2;
+      const shift = -W * Math.floor((cx + HALF_W) / W);
+      cx += shift;
+      const half = (maxX - minX) / 2;
+      const seed = ((vi * 0.618034) % 1) + 0.01;
+      const base = pos.length / 3;
+      let s = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (i > 0) s += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[Math.min(pts.length - 1, i + 1)];
+        let tx = b.x - a.x;
+        let tz = b.z - a.z;
+        const tl = Math.hypot(tx, tz) || 1;
+        tx /= tl;
+        tz /= tl;
+        for (const sd of [-1, 1]) {
+          pos.push(p.x + shift, 0, p.z);
+          dir.push(tx, tz);
+          side.push(sd);
+          arc.push(s);
+          info.push(cx, half, v.strength, seed);
+        }
+        if (i > 0) {
+          const o = base + (i - 1) * 2;
+          idx.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
+        }
+      }
+    });
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("aDir", new THREE.Float32BufferAttribute(dir, 2));
+    g.setAttribute("aSide", new THREE.Float32BufferAttribute(side, 1));
+    g.setAttribute("aS", new THREE.Float32BufferAttribute(arc, 1));
+    g.setAttribute("aVeio", new THREE.Float32BufferAttribute(info, 4));
+    g.setAttribute("iOff", new THREE.InstancedBufferAttribute(new Float32Array([-W, 0, W]), 1));
+    g.setIndex(pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+    g.instanceCount = 3;
+    this.geo = g;
+    this.mat = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: VERT,
+      fragmentShader: FRAG,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+      side: THREE.DoubleSide,
+    });
+    this.mesh = new THREE.Mesh(g, this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = RENDER_ORDER.veios;
+    this.mesh.name = "lume.veios";
+  }
+
+  get vertexCount(): number {
+    return this.geo.getAttribute("position").count;
+  }
+
+  dispose(): void {
+    this.geo.dispose();
+    this.mat.dispose();
+  }
+}

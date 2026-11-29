@@ -1,6 +1,32 @@
-// STUB — replaced by the renderer module. Keep the public API.
+/**
+ * The map renderer — "Maquete Iluminada" (M0-SPEC Renderer). render-core owns this file.
+ *
+ * Public API (kept from the stub): constructor(canvas, world, opts), update(dt, time),
+ * flyTo(lon, lat, widthKm?), getSceneStats(), resize(), dispose(); plus requestGyro().
+ *
+ * Owns the three.js renderer/scene/camera, the shared uniforms, the terrain, the layer registry
+ * (src/game/render/layers.ts) and the optional post pipeline. GameRoot drives update() once per frame.
+ */
+import * as THREE from "three";
 import type { CameraState, SceneStats, TimeState, ZoomBand } from "../core/types";
 import type { WorldData } from "../world/WorldData";
+import type { FrameInfo, LayerContext, PostPipeline, Quality, RenderLayer, SharedUniforms } from "./core/contract";
+import {
+  DAY_SECONDS,
+  LOCK_SUN_DIR,
+  bandValueForWidth,
+  cycleRateForSpeed,
+  dayLockForSpeed,
+  exaggerationForWidth,
+  skyFadeForWidth,
+  zoomForWidth,
+} from "./core/contract";
+import { HALF_W, W, project, unproject, wrapLon } from "./core/projection";
+import { CameraRig } from "./core/camera";
+import { createSharedUniforms } from "./core/uniforms";
+import { DPR_CAP, DynamicResolution, detectQuality } from "./core/quality";
+import { IOMAR_SRGB, TerrainLayer } from "./terrain/TerrainLayer";
+import { LAYER_FACTORIES, POST_FACTORY } from "./layers";
 
 export interface WorldRendererOptions {
   onTwoFingerTap?: () => void;
@@ -9,28 +35,667 @@ export interface WorldRendererOptions {
   reducedMotion?: boolean;
 }
 
-export class WorldRenderer {
-  private camera: CameraState = { lon: 30, lat: 25, widthKm: 12000, band: "campanha", bandBlend: 0 };
+interface DevParams {
+  cam?: [number, number, number];
+  day?: number;
+  hour?: number;
+  paused: boolean;
+  layers?: Set<string>;
+  quality?: Quality;
+  freeze?: number;
+  /** Dev: cosmetic speed 1..5 for the renderer's day clock / day lock (does not touch the sim). */
+  speed?: number;
+}
 
-  constructor(private canvas: HTMLCanvasElement, private world: WorldData, private opts: WorldRendererOptions = {}) {
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.fillStyle = "#d9c193";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+function readParams(): DevParams {
+  const p: DevParams = { paused: false };
+  if (typeof window === "undefined") return p;
+  const q = new URLSearchParams(window.location.search);
+  const nums = (s: string | null) => (s ? s.split(",").map(Number) : null);
+  const cam = nums(q.get("cam"));
+  if (cam && cam.length >= 2 && cam.every(Number.isFinite)) p.cam = [cam[0], cam[1], cam[2] ?? 6000];
+  const num = (k: string) => {
+    const v = q.get(k);
+    return v !== null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : undefined;
+  };
+  p.day = num("day");
+  p.hour = num("hour");
+  p.freeze = num("freeze");
+  const sp = num("speed");
+  if (sp !== undefined) p.speed = Math.max(1, Math.min(5, Math.round(sp)));
+  p.paused = q.get("paused") === "1";
+  const layers = q.get("layers");
+  if (layers) p.layers = new Set(layers.split(",").map((s) => s.trim()));
+  const ql = q.get("quality");
+  if (ql === "low" || ql === "mid" || ql === "high") p.quality = ql;
+  return p;
+}
+
+const DEG = Math.PI / 180;
+const LOCK_SUN = new THREE.Vector3(...LOCK_SUN_DIR);
+
+/**
+ * CPU mirror of GLSL sunDirAt(ll): local sun direction (x east, y up, z south), blended toward the
+ * fixed afternoon sun LOCK_SUN_DIR by dayLock (speeds 4–5: always day).
+ */
+function sunDirAt(lon: number, lat: number, subLon: number, subLat: number, dayLock: number, out: THREE.Vector3): THREE.Vector3 {
+  const lam = lon * DEG;
+  const phi = lat * DEG;
+  const dl = subLon - lam;
+  const cd = Math.cos(subLat);
+  const sd = Math.sin(subLat);
+  const cp = Math.cos(phi);
+  const sp = Math.sin(phi);
+  const cl = Math.cos(dl);
+  out.set(cd * Math.sin(dl), sd * sp + cd * cp * cl, -(sd * cp - cd * sp * cl));
+  if (dayLock <= 0) return out;
+  out.lerp(LOCK_SUN, dayLock);
+  const l = out.length();
+  return l > 1e-4 ? out.multiplyScalar(1 / l) : out.copy(LOCK_SUN);
+}
+/** CPU mirror of GLSL daylightAt (raw elevation → 0 night … 1 day, lifted to 1 by dayLock). */
+function daylight(rawSunY: number, dayLock: number): number {
+  const d = smoothstep(-0.105, 0.07, rawSunY);
+  return d + (1 - d) * dayLock;
+}
+const smoothstep = (a: number, b: number, v: number) => {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+export class WorldRenderer {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly uniforms: SharedUniforms;
+  readonly rig: CameraRig;
+  readonly quality: Quality;
+  private terrain: TerrainLayer;
+  private layers: RenderLayer[] = [];
+  private post: PostPipeline | null = null;
+  private ctx: LayerContext;
+  private params: DevParams;
+  private reducedMotion: boolean;
+  private dyn = new DynamicResolution();
+  private disposed = false;
+  private contextLost = false;
+
+  private cameraState: CameraState = { lon: 30, lat: 25, widthKm: 12000, band: "atlas", bandBlend: 0 };
+  private lastBand: ZoomBand;
+  private lastCamEmit = 0;
+  private lastCamSig = "";
+  private frame: FrameInfo;
+  private time: TimeState = {
+    day: 0,
+    speed: 1,
+    paused: false,
+    yearAS: 4000,
+    dayOfYear: 0,
+    yearFrac: 0,
+    effectiveDaysPerSecond: 0,
+  };
+  private dayOffset: number | null = null;
+  /** Cosmetic clock phase: UTC hours, unwrapped (advanced by animDt · 24/DAY_SECONDS · eased cycle rate). */
+  private utcPhase: number | null = null;
+  private cycleRate = 1;
+  private dayLock = 0;
+  private cloudAmount = 1;
+  private clockPrimed = false;
+  private seasonDayUnwrapped: number | null = null;
+  private pauseEased = 0;
+  private animTime = 0;
+  private realTime = 0;
+  private pendingDt = 0;
+  private frameParity = 0;
+  private fpsAcc = 0;
+  private fpsFrames = 0;
+  private fps = 60;
+  private lastRenderT = 0;
+  private statsT = 0;
+  private stats = { sea: 0.6, night: 0, mountain: 0.1 };
+  private gyro = new THREE.Vector2();
+  private gyroTarget = new THREE.Vector2();
+  private gyroActive = false;
+  private gyroBase: number | null = null;
+  private cssW = 1;
+  private cssH = 1;
+  private v3 = new THREE.Vector3();
+  private ll = { lon: 0, lat: 0 };
+  private corner = new THREE.Vector3();
+  private disposers: (() => void)[] = [];
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private world: WorldData,
+    private opts: WorldRendererOptions = {},
+  ) {
+    this.params = readParams();
+    this.reducedMotion = !!opts.reducedMotion;
+    this.quality = this.params.quality ?? detectQuality();
+    this.dyn.enabled = this.params.quality === undefined && this.params.freeze === undefined;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      // The post pipeline does its own AA (4x MSAA scene target on "high", FXAA in the composite
+      // otherwise) and draws the canvas with one fullscreen triangle, so a multisampled default
+      // framebuffer would only cost memory/bandwidth. Keep it only when post is disabled
+      // (?layers= without "post"); if post fails at runtime the map renders un-antialiased.
+      antialias: this.quality !== "low" && !this.layerAllowed("post"),
+      alpha: false,
+      powerPreference: "high-performance",
+      stencil: false,
+      preserveDrawingBuffer: false,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.setClearColor(new THREE.Color(IOMAR_SRGB), 1);
+    this.renderer.info.autoReset = true;
+
+    this.uniforms = createSharedUniforms(world.textures, this.reducedMotion);
+    this.rig = new CameraRig(canvas, {
+      onTwoFingerTap: () => opts.onTwoFingerTap?.(),
+      reducedMotion: this.reducedMotion,
+      groundY: (x, z) => this.groundYAt(x, z),
+    });
+    this.ctx = {
+      assets: world,
+      uniforms: this.uniforms,
+      three: { renderer: this.renderer, scene: this.scene, camera: this.rig.camera },
+      quality: this.quality,
+      reducedMotion: this.reducedMotion,
+    };
+    this.terrain = new TerrainLayer(this.ctx);
+    if (this.layerAllowed("terrain")) this.scene.add(this.terrain.object);
+
+    this.frame = {
+      dt: 0,
+      animDt: 0,
+      time: this.time,
+      camera: this.cameraState,
+      view: {
+        centerX: 0,
+        centerZ: 0,
+        centerLon: 0,
+        centerLat: 0,
+        widthKm: 1,
+        heightKm: 1,
+        tilt: 0,
+        visibleBoundsXZ: { minX: 0, maxX: 0, minZ: 0, maxZ: 0 },
+        wrapOffsets: [0],
+        kmPerPixel: 1,
+        viewportWidth: 1,
+        viewportHeight: 1,
+      },
+      uniforms: this.uniforms,
+      renderer: this.renderer,
+      camera3: this.rig.camera,
+      quality: this.quality,
+    };
+
+    this.resize();
+    const [lon, lat, w] = this.params.cam ?? [20, 30, 24000];
+    this.rig.setView(lon, lat, w);
+    this.lastBand = this.rig.band;
+    if (this.params.freeze !== undefined) this.animTime = this.params.freeze;
+
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    const onRestored = () => {
+      this.contextLost = false;
+      this.resize();
+    };
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", onRestored);
+    this.disposers.push(() => {
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
+    });
+    const onHover = (e: PointerEvent) => {
+      if (this.gyroActive || e.pointerType !== "mouse") return;
+      this.gyroTarget.set((e.clientX / Math.max(1, window.innerWidth)) * 2 - 1, (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+    };
+    window.addEventListener("pointermove", onHover);
+    this.disposers.push(() => window.removeEventListener("pointermove", onHover));
+
+    void this.loadLayers();
+    this.installDevHooks();
+  }
+
+  // ------------------------------------------------------------------ public API
+
+  /** Advance animations and draw one frame. */
+  update(dt: number, time: TimeState): void {
+    if (this.disposed) return;
+    this.time = time;
+    this.frame.time = time;
+    this.pendingDt += dt;
+    const paused = time.paused || this.params.paused;
+    const capped = (paused || this.rig.idleSeconds > 20) && this.rig.idleSeconds > 0.6 && !this.rig.flying;
+    this.frameParity ^= 1;
+    if (capped && this.frameParity === 1) return;
+    const fdt = Math.min(0.1, this.pendingDt);
+    this.pendingDt = 0;
+    if (this.contextLost) return;
+
+    // fps
+    const now = performance.now();
+    if (this.lastRenderT) {
+      const iv = (now - this.lastRenderT) / 1000;
+      this.fpsAcc += iv;
+      this.fpsFrames++;
+      if (this.fpsAcc >= 0.5) {
+        this.fps = this.fpsFrames / this.fpsAcc;
+        this.fpsAcc = 0;
+        this.fpsFrames = 0;
+      }
+      if (this.dyn.sample(iv, capped)) this.applyPixelRatio();
+    }
+    this.lastRenderT = now;
+
+    this.rig.update(fdt);
+    this.writeUniforms(fdt, time, paused);
+    this.writeView();
+
+    for (const l of this.layers) {
+      try {
+        l.update(this.frame);
+      } catch (err) {
+        console.error(`[render] layer ${l.name} update failed`, err);
+      }
+    }
+    this.terrain.update(this.frame);
+    this.post?.update?.(this.frame);
+    if (this.post) this.post.render(this.scene, this.rig.camera);
+    else this.renderer.render(this.scene, this.rig.camera);
+
+    this.emitEvents(now);
+    this.statsT += fdt;
+    if (this.statsT > 0.25) {
+      this.statsT = 0;
+      this.computeStats();
     }
   }
 
-  /** Advance animations and draw one frame. */
-  update(_dt: number, _time: TimeState): void {}
-
   flyTo(lon: number, lat: number, widthKm?: number): void {
-    this.camera = { ...this.camera, lon, lat, widthKm: widthKm ?? this.camera.widthKm };
+    this.rig.flyTo(lon, lat, widthKm);
   }
 
   getSceneStats(): SceneStats {
-    return { camera: this.camera, seaFraction: 0.6, nightFraction: 0, mountainFraction: 0.1, fps: 60 };
+    return {
+      camera: this.cameraState,
+      seaFraction: this.stats.sea,
+      nightFraction: this.stats.night,
+      mountainFraction: this.stats.mountain,
+      fps: Math.round(this.fps),
+    };
   }
 
-  resize(): void {}
-  dispose(): void {}
+  resize(): void {
+    const r = this.canvas.getBoundingClientRect();
+    this.cssW = Math.max(1, Math.round(r.width || window.innerWidth));
+    this.cssH = Math.max(1, Math.round(r.height || window.innerHeight));
+    this.rig.setViewport(this.cssW, this.cssH);
+    this.applyPixelRatio();
+  }
+
+  /**
+   * Ask for device-orientation access (iOS needs a user gesture) so gold specular follows the
+   * phone's tilt. Safe to call anywhere; resolves true when gyro data will flow.
+   */
+  async requestGyro(): Promise<boolean> {
+    if (typeof window === "undefined" || typeof DeviceOrientationEvent === "undefined") return false;
+    const DOE = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+    try {
+      if (typeof DOE.requestPermission === "function") {
+        const res = await DOE.requestPermission();
+        if (res !== "granted") return false;
+      }
+    } catch {
+      return false;
+    }
+    const onOrient = (e: DeviceOrientationEvent) => {
+      if (e.gamma === null || e.beta === null) return;
+      if (this.gyroBase === null) this.gyroBase = e.beta;
+      this.gyroActive = true;
+      const landscape = window.innerWidth > window.innerHeight;
+      const a = landscape ? e.beta - this.gyroBase : e.gamma;
+      const b = landscape ? e.gamma : e.beta - this.gyroBase;
+      this.gyroTarget.set(Math.max(-1, Math.min(1, a / 30)), Math.max(-1, Math.min(1, b / 30)));
+    };
+    window.addEventListener("deviceorientation", onOrient);
+    this.disposers.push(() => window.removeEventListener("deviceorientation", onOrient));
+    return true;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const d of this.disposers) d();
+    this.disposers = [];
+    this.rig.dispose();
+    for (const l of this.layers) {
+      try {
+        l.dispose();
+      } catch (err) {
+        console.error(`[render] layer ${l.name} dispose failed`, err);
+      }
+    }
+    this.layers = [];
+    this.post?.dispose();
+    this.post = null;
+    this.terrain.dispose();
+    const t = this.world.textures;
+    for (const tex of [t.elevation, t.surface, t.aux, t.snow, t.climate, t.koppen, t.ocean]) tex.dispose();
+    this.uniforms.uCloudShadow.value.dispose();
+    this.renderer.dispose();
+    if (typeof window !== "undefined") {
+      const w = window as unknown as { __topkingsRender?: { renderer: WorldRenderer } };
+      if (w.__topkingsRender?.renderer === this) delete w.__topkingsRender;
+    }
+  }
+
+  // ------------------------------------------------------------------ internals
+
+  private layerAllowed(name: string): boolean {
+    return !this.params.layers || this.params.layers.has(name);
+  }
+
+  private async loadLayers(): Promise<void> {
+    for (const entry of LAYER_FACTORIES) {
+      if (!this.layerAllowed(entry.name)) continue;
+      try {
+        const layer = await entry.factory(this.ctx);
+        if (this.disposed) {
+          layer?.dispose();
+          return;
+        }
+        if (!layer) continue;
+        this.scene.add(layer.object);
+        this.layers.push(layer);
+        layer.resize?.(this.renderer.domElement.width, this.renderer.domElement.height, this.renderer.getPixelRatio());
+        if (entry.name === "water") this.uniforms.uWaterLayer.value = 1;
+      } catch (err) {
+        console.error(`[render] layer factory "${entry.name}" failed; continuing without it`, err);
+      }
+    }
+    if (!this.layerAllowed("post")) return;
+    try {
+      const post = await POST_FACTORY(this.ctx);
+      if (this.disposed) {
+        post?.dispose();
+        return;
+      }
+      if (post) {
+        this.post = post;
+        post.resize(this.renderer.domElement.width, this.renderer.domElement.height, this.renderer.getPixelRatio());
+      }
+    } catch (err) {
+      console.error("[render] post factory failed; rendering directly", err);
+    }
+  }
+
+  private applyPixelRatio(): void {
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const pr = Math.min(dpr, DPR_CAP[this.quality]) * this.dyn.scale;
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(this.cssW, this.cssH, false);
+    const w = this.renderer.domElement.width;
+    const h = this.renderer.domElement.height;
+    this.uniforms.uResolution.value.set(w, h);
+    this.uniforms.uPixelRatio.value = pr;
+    for (const l of this.layers) l.resize?.(w, h, pr);
+    this.post?.resize(w, h, pr);
+  }
+
+  /** Scene y of the ground (CPU mirror) for the orbit target. */
+  private groundYAt(x: number, z: number): number {
+    unproject(x, z, this.ll);
+    const w = this.rig ? this.rig.width : 12000;
+    return Math.max(0, this.world.groundKmAt(this.ll.lon, this.ll.lat, w, this.uniforms.uSeabedScale.value)) * exaggerationForWidth(w);
+  }
+
+  private writeUniforms(dt: number, time: TimeState, paused: boolean): void {
+    const u = this.uniforms;
+    const rig = this.rig;
+    this.realTime += dt;
+    // pause easing (~0.6 s)
+    const target = paused ? 1 : 0;
+    this.pauseEased += (target - this.pauseEased) * (1 - Math.exp(-dt * 5));
+    if (Math.abs(target - this.pauseEased) < 1e-3) this.pauseEased = target;
+    const motion = this.reducedMotion ? 0.5 : 1;
+    const animDt = this.params.freeze !== undefined ? 0 : dt * (1 - this.pauseEased) * motion;
+    this.animTime += animDt;
+    this.frame.dt = dt;
+    this.frame.animDt = animDt;
+
+    // calendar
+    if (this.dayOffset === null) this.dayOffset = this.params.day !== undefined ? this.params.day - time.day : 0;
+    const dayAbs = time.day + this.dayOffset;
+    if (this.seasonDayUnwrapped === null) this.seasonDayUnwrapped = dayAbs;
+    const fastSeasons = !time.paused && time.speed >= 4;
+    if (fastSeasons) this.seasonDayUnwrapped += (dayAbs - this.seasonDayUnwrapped) * (1 - Math.exp(-dt / 2));
+    else this.seasonDayUnwrapped = dayAbs;
+    const doy = ((dayAbs % 365) + 365) % 365;
+    const sdoy = ((this.seasonDayUnwrapped % 365) + 365) % 365;
+    u.uDayOfYear.value = doy;
+    u.uSeasonDay.value = sdoy;
+    u.uYearFrac.value = sdoy / 365;
+    u.uMonth.value = (sdoy * 12) / 365;
+
+    // cosmetic clock (GDD §3 rule 4): a phase accumulator so speed changes never make the sun jump.
+    // Rate eases toward 1/2/3 cycles per DAY_SECONDS (speeds 1/2/3; 4–5 keep 3 under the day lock);
+    // animDt is already 0 while paused, so the clock freezes. ?hour= = local solar time at the centre.
+    unproject(rig.cx, rig.cz, this.ll);
+    const speed = this.params.speed ?? time.speed;
+    const rateTarget = cycleRateForSpeed(speed);
+    const lockTarget = dayLockForSpeed(speed);
+    const cloudTarget = 1 - lockTarget;
+    if (!this.clockPrimed || this.params.freeze !== undefined) {
+      // first frame (and frozen screenshots): start settled, no easing from defaults
+      this.clockPrimed = true;
+      this.cycleRate = rateTarget;
+      this.dayLock = lockTarget;
+      this.cloudAmount = cloudTarget;
+    } else {
+      // ~1.5 s eases on real time (a speed change while paused still settles)
+      const k = 1 - Math.exp(-dt * 2); // 95 % in 1.5 s
+      this.cycleRate += (rateTarget - this.cycleRate) * k;
+      this.dayLock += (lockTarget - this.dayLock) * k;
+      this.cloudAmount += (cloudTarget - this.cloudAmount) * k;
+      if (Math.abs(lockTarget - this.dayLock) < 1e-3) this.dayLock = lockTarget;
+      if (Math.abs(cloudTarget - this.cloudAmount) < 1e-3) this.cloudAmount = cloudTarget;
+    }
+    if (this.utcPhase === null) this.utcPhase = (this.params.hour ?? 14) - this.ll.lon / 15;
+    this.utcPhase += (animDt * 24 * this.cycleRate) / DAY_SECONDS;
+    this.utcPhase = ((this.utcPhase % 24) + 24) % 24;
+    const utc = this.utcPhase;
+    u.uUtcHours.value = utc;
+    u.uDayLock.value = this.dayLock;
+    u.uCloudAmount.value = this.cloudAmount;
+    const subLon = wrapLon((12 - utc) * 15) * DEG;
+    const subLat = 23.44 * Math.sin((2 * Math.PI * sdoy) / 365) * DEG;
+    u.uSubsolar.value.set(subLon, subLat);
+    sunDirAt(this.ll.lon, this.ll.lat, subLon, subLat, 0, this.v3);
+    const rawY = this.v3.y;
+    sunDirAt(this.ll.lon, this.ll.lat, subLon, subLat, this.dayLock, u.uSunDir.value);
+    u.uNight.value = 1 - daylight(rawY, this.dayLock);
+
+    u.uAnimTime.value = this.animTime;
+    u.uRealTime.value = this.realTime;
+    u.uPause.value = this.pauseEased;
+
+    const w = rig.width;
+    u.uWidthKm.value = w;
+    u.uSkyFade.value = skyFadeForWidth(w);
+    u.uZoom.value = zoomForWidth(w);
+    u.uBand.value = bandValueForWidth(w);
+    u.uBandBlend.value = this.cameraState.bandBlend;
+    u.uExaggeration.value = exaggerationForWidth(w);
+    u.uCameraPos.value.copy(rig.camera.position);
+    u.uViewCenter.value.set(rig.cx, rig.cz);
+    u.uTilt.value = rig.tilt;
+    const pxAngle = (2 * Math.tan((rig.camera.fov * DEG) / 2)) / this.cssH;
+    u.uPxAngle.value = pxAngle;
+    u.uKmPerPixel.value = w / this.cssW;
+    // prevailing wind: trade winds E→W (|lat| < 30), westerlies W→E (30–60), polar easterlies
+    const lat = this.ll.lat;
+    const wx = -Math.cos((Math.abs(lat) * Math.PI) / 45);
+    const wz = (lat > 0 ? 1 : -1) * 0.25 * Math.sin((Math.abs(lat) * Math.PI) / 45);
+    u.uWind.value.set(wx, wz, 0.55 + 0.45 * Math.abs(wx));
+    // gyro / pointer
+    this.gyro.lerp(this.gyroTarget, 1 - Math.exp(-dt * 4));
+    u.uGyro.value.copy(this.gyro);
+  }
+
+  private writeView(): void {
+    const v = this.frame.view;
+    const rig = this.rig;
+    v.centerX = rig.cx;
+    v.centerZ = rig.cz;
+    unproject(rig.cx, rig.cz, this.ll);
+    v.centerLon = this.ll.lon;
+    v.centerLat = this.ll.lat;
+    v.widthKm = rig.width;
+    v.heightKm = rig.width / rig.camera.aspect;
+    v.tilt = rig.tilt;
+    v.kmPerPixel = rig.width / this.cssW;
+    v.viewportWidth = this.cssW;
+    v.viewportHeight = this.cssH;
+    const b = v.visibleBoundsXZ;
+    b.minX = b.minZ = Infinity;
+    b.maxX = b.maxZ = -Infinity;
+    const far = rig.distance * 4;
+    for (let i = 0; i < 4; i++) {
+      const px = i & 1 ? this.cssW : 0;
+      const py = i & 2 ? this.cssH : 0;
+      if (!rig.screenToGround(px, py, this.corner)) {
+        // above the horizon: clamp to a far point along the view
+        this.corner.set(rig.cx + (px / this.cssW - 0.5) * far, 0, rig.cz - far);
+      }
+      b.minX = Math.min(b.minX, this.corner.x);
+      b.maxX = Math.max(b.maxX, this.corner.x);
+      b.minZ = Math.min(b.minZ, this.corner.z);
+      b.maxZ = Math.max(b.maxZ, this.corner.z);
+    }
+    const mx = (b.maxX - b.minX) * 0.06;
+    const mz = (b.maxZ - b.minZ) * 0.06;
+    b.minX -= mx;
+    b.maxX += mx;
+    b.minZ -= mz;
+    b.maxZ += mz;
+    const wo = v.wrapOffsets;
+    wo.length = 0;
+    for (let k = -1; k <= 1; k++) {
+      const o = k * W;
+      if (o - HALF_W < b.maxX && o + HALF_W > b.minX) wo.push(o);
+    }
+    this.rig.getState(this.cameraState);
+  }
+
+  private emitEvents(now: number): void {
+    const cs = this.cameraState;
+    if (cs.band !== this.lastBand) {
+      const prev = this.lastBand;
+      this.lastBand = cs.band;
+      this.opts.onBandChange?.(cs.band, prev);
+    }
+    if (now - this.lastCamEmit > 100) {
+      const sig = `${cs.lon.toFixed(3)},${cs.lat.toFixed(3)},${cs.widthKm.toFixed(1)}`;
+      if (sig !== this.lastCamSig) {
+        this.lastCamSig = sig;
+        this.lastCamEmit = now;
+        this.opts.onCamera?.({ ...cs });
+      }
+    }
+  }
+
+  private computeStats(): void {
+    const rig = this.rig;
+    const u = this.uniforms;
+    let n = 0;
+    let sea = 0;
+    let night = 0;
+    let mtn = 0;
+    const sub = u.uSubsolar.value;
+    for (let j = 0; j < 6; j++) {
+      for (let i = 0; i < 9; i++) {
+        const px = ((i + 0.5) / 9) * this.cssW;
+        const py = ((j + 0.5) / 6) * this.cssH;
+        if (!rig.screenToGround(px, py, this.corner)) continue;
+        unproject(this.corner.x, this.corner.z, this.ll);
+        if (this.ll.lat > 80 || this.ll.lat < -58) {
+          sea += 1;
+          n++;
+          continue;
+        }
+        n++;
+        const water = this.world.waterFractionAt(this.ll.lon, this.ll.lat);
+        sea += water;
+        sunDirAt(this.ll.lon, this.ll.lat, sub.x, sub.y, 0, this.v3);
+        night += 1 - daylight(this.v3.y, this.dayLock);
+        if (water < 0.5 && this.world.heightKmAt(this.ll.lon, this.ll.lat) > 1.5) mtn++;
+      }
+    }
+    if (n > 0) {
+      this.stats.sea = sea / n;
+      this.stats.night = night / n;
+      this.stats.mountain = mtn / n;
+    }
+  }
+
+  private installDevHooks(): void {
+    if (typeof window === "undefined" || process.env.NODE_ENV === "production") return;
+    (window as unknown as Record<string, unknown>).__topkingsRender = {
+      renderer: this,
+      setView: (lon: number, lat: number, widthKm: number) => {
+        this.rig.setView(lon, lat, widthKm);
+      },
+      setDay: (day: number) => {
+        this.dayOffset = day - this.time.day;
+        this.seasonDayUnwrapped = null;
+      },
+      setHour: (h: number) => {
+        unproject(this.rig.cx, this.rig.cz, this.ll);
+        this.utcPhase = h - this.ll.lon / 15;
+      },
+      /** Cosmetic speed override for the day clock / day lock (1..5), or null to follow the TimeController. */
+      setSpeed: (s: number | null) => {
+        this.params.speed = s === null ? undefined : Math.max(1, Math.min(5, Math.round(s)));
+      },
+      step: (n = 1, dt = 1 / 60) => {
+        for (let i = 0; i < n; i++) {
+          this.frameParity = 0;
+          this.rig.idleSeconds = 0;
+          this.update(dt, this.time);
+        }
+        return this.getSceneStats();
+      },
+      stats: () => {
+        const info = this.renderer.info;
+        return {
+          ...this.getSceneStats(),
+          quality: this.quality,
+          pixelRatio: this.renderer.getPixelRatio(),
+          drawCalls: info.render.calls,
+          triangles: info.render.triangles,
+          terrainNodes: this.terrain.nodes,
+          terrainTriangles: this.terrain.triangles,
+          layers: this.layers.map((l) => l.name),
+          post: !!this.post,
+          textures: info.memory.textures,
+          geometries: info.memory.geometries,
+          exaggeration: this.uniforms.uExaggeration.value,
+          utcHours: this.uniforms.uUtcHours.value,
+          dayLock: this.uniforms.uDayLock.value,
+          cloudAmount: this.uniforms.uCloudAmount.value,
+          skyFade: this.uniforms.uSkyFade.value,
+          dayOfYear: this.uniforms.uDayOfYear.value,
+        };
+      },
+    };
+  }
 }
+
+/** For tests/tools: project helper re-export. */
+export { project };

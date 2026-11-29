@@ -1,0 +1,476 @@
+/**
+ * Lume particles and sprites, fully stateless (position = f(uAnimTime, seed)), so they freeze on pause:
+ * embers + smoke (Fornalha), rising motes (Encontro, Agulha, Véu, Cicatriz), the Agulha sky beam,
+ * Fenda runes, Cicatriz shards and rift sparks. One instanced quad draw call (premultiplied blending:
+ * additive light with alpha 0, smoke with real alpha).
+ * Everything is in FIXED km around the monument (lumeTypeKm), never zoom-scaled; sub-pixel sprites keep a
+ * minimum on-screen size with their energy spread. Particles appear once the monument reads (~10–28 px).
+ * Also the Atlas medallions (one more draw call, no depth test): screen-space UI that fades out as the real
+ * fixed-size monument grows on screen.
+ */
+import * as THREE from "three";
+import type { Nascente } from "../../core/types";
+import { RENDER_ORDER, project } from "../core/contract";
+import { LUME_GLSL, LUME_TAIL } from "./glsl";
+import { TYPE_INDEX, siteSeed } from "./monuments";
+
+const K = { ember: 0, smoke: 1, mote: 2, beam: 3, rune: 4, shard: 5 } as const;
+
+/** Particles per site per type: [kind, count]. */
+const RECIPE: Record<number, [number, number][]> = {
+  0: [
+    [K.ember, 30],
+    [K.smoke, 14],
+  ],
+  1: [[K.mote, 16]],
+  2: [
+    [K.beam, 1],
+    [K.mote, 14],
+  ],
+  3: [
+    [K.rune, 6],
+    [K.ember, 10],
+  ],
+  4: [[K.mote, 14]],
+  5: [
+    [K.shard, 6],
+    [K.mote, 10],
+  ],
+};
+
+const FX_VERT = LUME_GLSL + /* glsl */ `
+attribute vec4 iSite;   // x, z, power, siteSeed
+attribute vec4 iFx;     // kind, seed, type, index
+varying vec2 vQ;
+varying vec4 vCol;      // premultiplied: rgb light, a coverage
+flat varying float vKind;
+flat varying float vSeed;
+varying float vPh;
+
+void main() {
+  vec3 base = lumeBase(iSite.xy);
+  int kind = int(iFx.x + 0.5);
+  int type = int(iFx.z + 0.5);
+  float kpp = kmPerPixelAt(base);
+  // fixed world size: km per model unit for this monument type (never scaled by zoom)
+  vec2 K = lumeTypeKm(type);
+  float S = K.x;
+  float fxFade = lumeFxFadePx(lumeMonScreenPx(base, type));
+  if (fxFade <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  float t = uAnimTime;
+  float sd = iFx.y;
+  float power = iSite.z;
+  float pulse = lumePulse(power, iSite.w);
+  vec2 ll = xzToLonLat(base.xz);
+  float night = lumeNightBoost(ll);
+  vec3 wind = vec3(uWind.x, 0.0, uWind.y) * (0.3 + uWind.z);
+  float rot = iSite.w * 6.2831853;
+
+  vec3 lp = vec3(0.0);      // model units (horizontal × K.x km, vertical × K.y km × exaggeration)
+  float sizeKm = 0.3;
+  vec4 col = vec4(0.0);
+  float ph = 0.0;
+
+  if (kind == 0) {
+    // embers / rift sparks
+    float L = 1.4 + 1.3 * fract(sd * 7.7);
+    ph = fract(t / L + sd * 13.7);
+    float a = sd * 91.0;
+    vec3 o = type == 0 ? vec3(0.0, 0.6, 0.0) : vec3((fract(sd * 7.3) - 0.5) * 1.5, 0.03, 0.0);
+    float r = (type == 0 ? 0.1 + 0.42 * fract(sd * 5.1) : 0.08);
+    float up = type == 0 ? (1.1 * ph - 0.75 * ph * ph) * (0.7 + 0.6 * fract(sd * 3.3)) : 0.9 * ph;
+    lp = o + vec3(cos(a) * r * ph, up, sin(a) * r * ph);
+    lp.xz = lumeRot(rot) * lp.xz;
+    lp += wind * ph * ph * 0.25;
+    float fade = smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.6, 1.0, ph));
+    sizeKm = mix(0.55, 0.22, ph) * (type == 0 ? 1.0 : 0.7);
+    vec3 c = mix(LUME_GOLD_HOT * 3.0, LUME_EMBER * 1.6, smoothstep(0.1, 0.8, ph));
+    col = vec4(c * fade * (0.7 + 0.5 * pulse) * night, 0.0);
+  } else if (kind == 1) {
+    // smoke from the crater, drifting with the prevailing wind
+    float L = 7.0 + 3.0 * fract(sd * 3.7);
+    ph = fract(t / L + sd * 5.3);
+    // soft plume: rises, widens and bends downwind
+    lp = vec3(0.0, 0.66, 0.0);
+    lp.y += 1.3 * ph - 0.35 * ph * ph;
+    lp.x += sin(t * 0.4 + sd * 20.0) * 0.08 * ph;
+    lp.z += cos(t * 0.3 + sd * 11.0) * 0.08 * ph;
+    lp += wind * (0.25 * ph + 1.1 * ph * ph);
+    sizeKm = (0.1 + 0.42 * ph) * S;
+    float fade = smoothstep(0.0, 0.14, ph) * (1.0 - smoothstep(0.4, 1.0, ph));
+    float day = daylightAt(ll);
+    vec3 smoke = mix(vec3(0.06, 0.05, 0.09), vec3(0.5, 0.46, 0.52), day);
+    vec3 c = mix(LUME_EMBER * 0.8, smoke, smoothstep(0.0, 0.3, ph));
+    float a = 0.42 * fade;
+    col = vec4(c * a, a);
+  } else if (kind == 2) {
+    float L, r, ang;
+    if (type == 1) {        // Encontro: motes spiralling up out of the lotus
+      L = 4.5; ph = fract(t / L + sd * 9.1);
+      ang = sd * 6.2831853 + ph * 5.0;
+      r = mix(0.95, 0.1, ph);
+      lp = vec3(cos(ang) * r, 0.1 + 1.5 * ph, sin(ang) * r);
+      col.rgb = mix(LUME_GOLD_HOT * 2.2, vec3(1.6, 1.5, 1.2), ph);
+    } else if (type == 2) { // Agulha: sparks climbing the beam
+      L = 3.0; ph = fract(t / L + sd * 9.1);
+      ang = sd * 6.2831853 + ph * 4.0;
+      r = 0.06 + 0.12 * fract(sd * 3.0);
+      lp = vec3(cos(ang) * r, 0.4 + 4.8 * ph, sin(ang) * r);
+      col.rgb = mix(LUME_GOLD_HOT * 2.4, vec3(1.3, 1.6, 2.0), ph);
+    } else if (type == 4) { // Véu: green-gold sparkles drifting up under the curtains
+      L = 6.0; ph = fract(t / L + sd * 9.1);
+      lp = vec3((fract(sd * 7.7) - 0.5) * 2.6, 0.2 + 1.4 * ph, (fract(sd * 3.1) - 0.5) * 1.2);
+      col.rgb = mix(LUME_AURORA * 2.0, LUME_GOLD_HOT * 1.6, fract(sd * 4.3)) * (0.4 + 0.8 * lumeWinter(ll.y));
+    } else {                // Cicatriz: silver-violet motes orbiting the crater
+      L = 5.0; ph = fract(t / L + sd * 9.1);
+      ang = sd * 6.2831853 + t * 0.6;
+      r = 0.5 + 0.4 * fract(sd * 5.0);
+      lp = vec3(cos(ang) * r, 0.1 + 1.1 * ph, sin(ang) * r);
+      col.rgb = mix(LUME_VIOLET * 2.4, LUME_SILVER * 2.2, fract(sd * 2.7));
+    }
+    lp.xz = lumeRot(rot) * lp.xz;
+    float fade = smoothstep(0.0, 0.15, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
+    sizeKm = (0.05 + 0.04 * fract(sd * 6.1)) * S;
+    col.rgb *= fade * (0.7 + 0.5 * pulse) * night;
+    col.a = 0.0;
+  } else if (kind == 3) {
+    // Agulha beam to the sky: a camera-facing column (handled below)
+    lp = vec3(0.0, 2.1, 0.0);
+    sizeKm = 0.12 * S;
+    float flick = 0.85 + 0.15 * sin(t * 7.0 + sd * 30.0);
+    col = vec4(LUME_GOLD_HOT * (0.9 + 0.6 * pulse) * flick * night, 0.0);
+  } else if (kind == 4) {
+    // Fenda runes floating above the rift, fading in and out
+    float k = iFx.w;
+    ph = fract(t / 9.0 + sd * 3.7);
+    lp = vec3((k / 5.0 - 0.5) * 1.5, 0.42 + 0.1 * sin(t * 1.1 + sd * 9.0) + 0.12 * fract(sd * 7.0), 0.0);
+    lp.xz = lumeRot(rot) * lp.xz;
+    sizeKm = 0.16 * S;
+    float fade = smoothstep(0.0, 0.18, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
+    col = vec4(LUME_GOLD_HOT * 2.4 * fade * (0.7 + 0.5 * pulse) * night, 0.0);
+  } else {
+    // Cicatriz shards orbiting
+    float ang = sd * 6.2831853 + t * 0.4;
+    lp = vec3(cos(ang) * 1.0, 0.38 + 0.12 * sin(t * 1.1 + sd * 8.0), sin(ang) * 1.0);
+    sizeKm = 0.12 * S;
+    col = vec4(mix(LUME_VIOLET, LUME_SILVER, 0.4) * 1.6 * (0.7 + 0.5 * pulse) * night, 0.0);
+    ph = fract(sd * 3.3 + t * 0.2);
+  }
+  // sub-pixel sprites keep a minimum on-screen size with their energy spread (never grow with zoom)
+  float minKm = 1.3 * kpp;
+  float drawKm = max(sizeKm, minKm);
+  float spread = sizeKm / drawKm;
+  if (kind != 3) col *= spread * spread;
+  col *= fxFade;
+  sizeKm = drawKm;
+
+  vec3 center = base + vec3(lp.x * K.x, lp.y * K.y * uExaggeration, lp.z * K.x);
+  vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  vec3 upv = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+  vec3 w;
+  if (kind == 3) {
+    // cylindrical billboard around world up, from the spire tip into the sky
+    vec3 toCam = normalize(uCameraPos - center);
+    vec3 side = cross(vec3(0.0, 1.0, 0.0), toCam);
+    side = length(side) < 1e-3 ? right : normalize(side);
+    float h = 7.0 * K.y * uExaggeration;
+    w = center + side * position.x * sizeKm + vec3(0.0, 1.0, 0.0) * (position.y * 0.5 + 0.5) * h;
+    vQ = vec2(position.x, position.y * 0.5 + 0.5);
+  } else {
+    w = center + (right * position.x + upv * position.y) * sizeKm;
+    vQ = position.xy;
+  }
+  vCol = col;
+  vKind = float(kind);
+  vSeed = sd;
+  vPh = ph;
+  gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+}
+`;
+
+const FX_FRAG = LUME_GLSL + /* glsl */ `
+varying vec2 vQ;
+varying vec4 vCol;
+flat varying float vKind;
+flat varying float vSeed;
+varying float vPh;
+
+float segD(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+// Procedural rune: strokes on a 3x3 lattice picked by the seed bits, inside a ring.
+float rune(vec2 p, float seed) {
+  float d = 9.0;
+  float bits = floor(seed * 4096.0);
+  vec2 n[6];
+  n[0] = vec2(-0.4, 0.55); n[1] = vec2(0.4, 0.55); n[2] = vec2(0.0, 0.0);
+  n[3] = vec2(-0.4, -0.55); n[4] = vec2(0.4, -0.55); n[5] = vec2(0.0, 0.7);
+  d = min(d, segD(p, vec2(0.0, -0.7), vec2(0.0, 0.7)));   // stem
+  for (int i = 0; i < 6; i++) {
+    float b = mod(floor(bits / exp2(float(i))), 2.0);
+    if (b > 0.5) d = min(d, segD(p, n[i], n[(i + 2) % 6]));
+  }
+  return d;
+}
+
+void main() {
+  int kind = int(vKind + 0.5);
+  float r2 = dot(vQ, vQ);
+  vec4 c = vCol;
+  if (kind == 0 || kind == 2) {
+    float m = exp(-r2 * 9.0) + 0.35 * exp(-r2 * 2.6);
+    if (r2 > 1.0) discard;
+    c *= m;
+  } else if (kind == 1) {
+    float a = atan(vQ.y, vQ.x);
+    float d = sqrt(r2) * (1.0 + 0.12 * sin(a * 5.0 + vSeed * 40.0) + 0.08 * sin(a * 9.0 - vSeed * 13.0));
+    float m = (1.0 - smoothstep(0.2, 0.85, d)) * (1.0 - smoothstep(0.75, 1.0, sqrt(r2)));
+    // lit from above (painted puff)
+    c.rgb *= m * (0.8 + 0.35 * vQ.y);
+    c.a *= m;
+  } else if (kind == 3) {
+    float x = vQ.x;
+    float y = vQ.y;
+    float core = exp(-x * x * 14.0) + 0.4 * exp(-x * x * 3.0);
+    float along = smoothstep(0.0, 0.04, y) * pow(1.0 - y, 1.6);
+    float waves = 0.75 + 0.25 * sin(y * 26.0 - uAnimTime * 4.0 + vSeed * 9.0);
+    c.rgb *= core * along * waves * 1.6;
+    c.rgb += vec3(0.8, 0.9, 1.0) * exp(-x * x * 60.0) * along * 0.8 * c.rgb.r;
+  } else if (kind == 4) {
+    float d = rune(vQ * 1.15, vSeed);
+    float ring = abs(length(vQ) - 0.92);
+    float m = (1.0 - smoothstep(0.05, 0.11, d)) + 0.5 * (1.0 - smoothstep(0.02, 0.06, ring));
+    float glow = exp(-d * d * 30.0) * 0.4 + exp(-r2 * 1.5) * 0.15;
+    c.rgb *= m + glow;
+    if (r2 > 1.0) discard;
+  } else {
+    // shard: faceted diamond
+    vec2 q = vQ;
+    float dd = abs(q.x) * 1.8 + abs(q.y);
+    float m = 1.0 - smoothstep(0.92, 1.0, dd);
+    float facet = q.x < 0.0 ? 1.0 : 0.55;
+    facet *= q.y > 0.0 ? 1.0 : 0.75;
+    float glow = exp(-r2 * 3.0) * 0.5;
+    c.rgb = c.rgb * (m * facet + glow) + LUME_SILVER * m * smoothstep(0.85, 0.0, abs(q.x) * 6.0) * 0.6 * step(0.0, q.y);
+    if (r2 > 1.0 && m <= 0.0) discard;
+  }
+  gl_FragColor = c;
+  ${LUME_TAIL}
+}
+`;
+
+const MARK_VERT = LUME_GLSL + /* glsl */ `
+attribute vec4 iSite;   // x, z, power, seed
+attribute float iType;
+varying vec2 vQ;
+flat varying float vType;
+flat varying float vPower;
+flat varying float vSeed;
+varying vec2 vLL;
+varying float vFade;
+void main() {
+  vec3 base = lumeBase(iSite.xy);
+  int type = int(iType + 0.5);
+  // screen-space UI marker: constant px, fades out once the real fixed-size monument reads on screen
+  float fade = lumeMarkerFadePx(lumeMonScreenPx(base, type));
+  vFade = fade;
+  if (fade <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  float kpp = kmPerPixelAt(base);
+  float px = (15.0 + 9.0 * iSite.z) * mix(0.85, 1.0, lumeViewScale());
+  float s = px * kpp * 0.5 * mix(0.6, 1.0, fade);
+  vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  vec3 upv = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+  float topY = lumeTypeKm(type).y * uExaggeration * (type == 2 ? 2.2 : 0.8);
+  vec3 w = base + vec3(0.0, topY + kpp * 6.0, 0.0) + (right * position.x + upv * position.y) * s * 1.6;
+  vQ = position.xy * 1.6;
+  vType = iType;
+  vPower = iSite.z;
+  vSeed = iSite.w;
+  vLL = xzToLonLat(base.xz);
+  gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+}
+`;
+
+const MARK_FRAG = LUME_GLSL + /* glsl */ `
+varying vec2 vQ;
+flat varying float vType;
+flat varying float vPower;
+flat varying float vSeed;
+varying vec2 vLL;
+varying float vFade;
+
+float segD(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+// Glyph distance (glyph space ≈ radius 0.5) per Nascente type.
+float glyph(vec2 p, int type) {
+  if (type == 0) {        // Fornalha: volcano with a flame
+    float d = min(segD(p, vec2(-0.42, -0.3), vec2(-0.1, 0.18)), segD(p, vec2(0.42, -0.3), vec2(0.1, 0.18)));
+    d = min(d, segD(p, vec2(-0.1, 0.18), vec2(0.1, 0.18)));
+    d = min(d, length(p - vec2(0.0, 0.38)) - 0.07);
+    return d;
+  } else if (type == 1) { // Encontro: three-petal lotus
+    float d = 9.0;
+    for (int i = 0; i < 3; i++) {
+      float a = (float(i) - 1.0) * 0.75;
+      vec2 q = lumeRot(a) * (p - vec2(0.0, -0.3));
+      q.y -= 0.32;
+      d = min(d, abs(length(q * vec2(2.6, 1.0)) - 0.3) / 2.0);
+    }
+    return d;
+  } else if (type == 2) { // Agulha: spire
+    float d = abs(abs(p.x) * 3.2 + abs(p.y) - 0.48) / 3.0;
+    d = min(d, segD(p, vec2(-0.25, -0.05), vec2(0.25, -0.05)));
+    return d;
+  } else if (type == 3) { // Fenda: lightning rift
+    float d = segD(p, vec2(-0.05, 0.45), vec2(0.12, 0.12));
+    d = min(d, segD(p, vec2(0.12, 0.12), vec2(-0.12, -0.08)));
+    d = min(d, segD(p, vec2(-0.12, -0.08), vec2(0.06, -0.45)));
+    return d;
+  } else if (type == 4) { // Véu: three waves
+    float d = 9.0;
+    for (int i = 0; i < 3; i++) {
+      float y = (float(i) - 1.0) * 0.24;
+      d = min(d, abs(p.y - y - 0.07 * sin(p.x * 11.0)) + max(abs(p.x) - 0.4, 0.0));
+    }
+    return d;
+  }
+  // Cicatriz: ring + star point
+  return min(abs(length(p) - 0.3), length(p) - 0.08);
+}
+
+void main() {
+  int type = int(vType + 0.5);
+  float fade = vFade;
+  float r = length(vQ);
+  float pulse = lumePulse(vPower, vSeed);
+  float night = lumeNightBoost(vLL);
+  bool alien = type == 5;
+  vec3 hue = alien ? mix(LUME_VIOLET, LUME_SILVER, 0.45) : LUME_GOLD;
+  vec3 hot = alien ? LUME_SILVER : LUME_GOLD_HOT;
+  // enamel disc + gold leaf ring (with a rolling highlight that follows the gyro / pointer)
+  float disc = 1.0 - smoothstep(0.6, 0.64, r);
+  float ring = smoothstep(0.58, 0.62, r) * (1.0 - smoothstep(0.76, 0.8, r));
+  vec3 N = normalize(vec3(vQ * 1.3 * smoothstep(0.5, 0.8, r), 1.0));
+  vec3 V = vec3(0.0, 1.0, 0.0);
+  vec3 Ng = vec3(N.x, N.z, -N.y);
+  vec3 leaf = lumeGoldLeaf(Ng, V, vLL, 0.25, vSeed);
+  if (alien) leaf = vec3(tkLuma(leaf)) * mix(LUME_VIOLET, LUME_SILVER, 0.6) * 1.3;
+  float g = glyph(vQ * 0.9, type);
+  float gm = 1.0 - smoothstep(0.035, 0.075, g);
+  float gg = exp(-g * g * 160.0) * 0.6;
+  vec3 enamel = alien ? vec3(0.04, 0.02, 0.09) : vec3(0.015, 0.03, 0.1);
+  float halo = exp(-r * r * 2.2) * (0.35 + 0.3 * pulse) * (1.0 - disc);
+  vec3 rgb = enamel * disc * (1.0 - ring);
+  rgb += leaf * ring * 1.2;
+  rgb += hot * (gm * 2.0 + gg) * disc * (0.75 + 0.35 * pulse);
+  rgb += hue * halo * night;
+  float a = max(disc, ring) * 0.9;
+  if (r > 1.6) discard;
+  gl_FragColor = vec4(rgb, a) * fade;
+  ${LUME_TAIL}
+}
+`;
+
+function premulMaterial(uniforms: Record<string, THREE.IUniform>, vs: string, fs: string, depthTest: boolean): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: vs,
+    fragmentShader: fs,
+    transparent: true,
+    depthWrite: false,
+    depthTest,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    side: THREE.DoubleSide,
+  });
+}
+
+function quad(): THREE.InstancedBufferGeometry {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0], 3));
+  g.setIndex([0, 1, 2, 2, 1, 3]);
+  return g;
+}
+
+export class LumeFx {
+  readonly mesh = new THREE.Group();
+  private geos: THREE.BufferGeometry[] = [];
+  private mats: THREE.ShaderMaterial[] = [];
+  readonly count: number;
+
+  constructor(nascentes: Nascente[], uniforms: Record<string, THREE.IUniform>) {
+    this.mesh.name = "lume.fx";
+    // particles
+    const site: number[] = [];
+    const fx: number[] = [];
+    let n = 0;
+    for (const s of nascentes) {
+      const ti = TYPE_INDEX[s.type];
+      const p = project(s.lon, s.lat);
+      const ss = siteSeed(s.id);
+      for (const [kind, count] of RECIPE[ti]) {
+        for (let k = 0; k < count; k++) {
+          const sd = (Math.sin((s.id * 31 + kind * 7 + k * 13.37) * 12.9898) * 43758.5453) % 1;
+          site.push(p.x, p.z, s.power, ss);
+          fx.push(kind, Math.abs(sd), ti, k);
+          n++;
+        }
+      }
+    }
+    this.count = n;
+    // Smoke (alpha) first, then light; ordering inside one draw follows instance order.
+    const order = [...Array(n).keys()].sort((a, b) => (fx[b * 4] === K.smoke ? 1 : 0) - (fx[a * 4] === K.smoke ? 1 : 0));
+    const siteA = new Float32Array(n * 4);
+    const fxA = new Float32Array(n * 4);
+    order.forEach((src, dst) => {
+      siteA.set(site.slice(src * 4, src * 4 + 4), dst * 4);
+      fxA.set(fx.slice(src * 4, src * 4 + 4), dst * 4);
+    });
+    const g = quad();
+    g.setAttribute("iSite", new THREE.InstancedBufferAttribute(siteA, 4));
+    g.setAttribute("iFx", new THREE.InstancedBufferAttribute(fxA, 4));
+    g.instanceCount = n;
+    const mat = premulMaterial(uniforms, FX_VERT, FX_FRAG, true);
+    const m = new THREE.Mesh(g, mat);
+    m.frustumCulled = false;
+    m.renderOrder = RENDER_ORDER.monuments + 2;
+    m.name = "lume.particles";
+    this.mesh.add(m);
+    this.geos.push(g);
+    this.mats.push(mat);
+
+    // Atlas medallions
+    const mg = quad();
+    const ms = new Float32Array(nascentes.length * 4);
+    const mt = new Float32Array(nascentes.length);
+    nascentes.forEach((s, i) => {
+      const p = project(s.lon, s.lat);
+      ms.set([p.x, p.z, s.power, siteSeed(s.id)], i * 4);
+      mt[i] = TYPE_INDEX[s.type];
+    });
+    mg.setAttribute("iSite", new THREE.InstancedBufferAttribute(ms, 4));
+    mg.setAttribute("iType", new THREE.InstancedBufferAttribute(mt, 1));
+    mg.instanceCount = nascentes.length;
+    const mm = premulMaterial(uniforms, MARK_VERT, MARK_FRAG, false);
+    const mk = new THREE.Mesh(mg, mm);
+    mk.frustumCulled = false;
+    mk.renderOrder = RENDER_ORDER.monuments + 3;
+    mk.name = "lume.medallions";
+    this.mesh.add(mk);
+    this.geos.push(mg);
+    this.mats.push(mm);
+  }
+
+  dispose(): void {
+    for (const g of this.geos) g.dispose();
+    for (const m of this.mats) m.dispose();
+  }
+}

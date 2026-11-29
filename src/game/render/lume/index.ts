@@ -1,0 +1,42 @@
+/**
+ * Lume layer (M0-SPEC "Look requirements → Lume", GDD §8/§9): the living gold of the Era do Lume.
+ *  - Veios: slim flowing gold threads (fixed km width) draped on the terrain with travelling motes (veios.ts)
+ *  - Nascentes: six procedural monument types at FIXED world size, particles, Atlas medallions (monuments.ts, fx.ts)
+ * All motion runs on uAnimTime (freezes on pause, slows under reduced motion); emissive values exceed 1 for bloom.
+ */
+import * as THREE from "three";
+import type { FrameInfo, LayerContext, LayerFactory, RenderLayer } from "../core/contract";
+import { LumeFx } from "./fx";
+import { Monuments } from "./monuments";
+import { VeiosMesh } from "./veios";
+
+class LumeLayer implements RenderLayer {
+  readonly name = "lume";
+  readonly object = new THREE.Group();
+  private parts: { mesh: THREE.Object3D; dispose(): void }[] = [];
+
+  constructor(ctx: LayerContext) {
+    this.object.name = "lume";
+    const uniforms = { ...ctx.uniforms } as unknown as Record<string, THREE.IUniform>;
+    const veios = new VeiosMesh(ctx.assets.veios, uniforms, ctx.quality);
+    this.add(veios);
+    this.add(new Monuments(ctx.assets, uniforms));
+    this.add(new LumeFx(ctx.assets.nascentes, uniforms));
+  }
+
+  private add(p: { mesh: THREE.Object3D; dispose(): void }): void {
+    this.parts.push(p);
+    this.object.add(p.mesh);
+  }
+
+  update(f: FrameInfo): void {
+    void f;
+  }
+
+  dispose(): void {
+    for (const p of this.parts) p.dispose();
+    this.parts = [];
+  }
+}
+
+export const createLumeLayer: LayerFactory = (ctx) => new LumeLayer(ctx);
