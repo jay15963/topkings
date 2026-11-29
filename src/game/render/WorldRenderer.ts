@@ -569,7 +569,10 @@ export class WorldRenderer {
     for (let i = 0; i < 4; i++) {
       const px = i & 1 ? this.cssW : 0;
       const py = i & 2 ? this.cssH : 0;
-      if (!rig.screenToGround(px, py, this.corner)) {
+      // Sea level (y = 0), not the orbit target's height: over high ground (Etna, Himalaya) the
+      // target plane sits km above the sea, so its footprint ends short of where the top-edge rays
+      // really reach the water — the sea quad stopped there and left a dark strip under the HUD.
+      if (!rig.screenToGround(px, py, this.corner, 0)) {
         // above the horizon: clamp to a far point along the view
         this.corner.set(rig.cx + (px / this.cssW - 0.5) * far, 0, rig.cz - far);
       }

@@ -29,9 +29,9 @@ float lumeViewScale() {
 vec2 lumeTypeKm(int type) {
   if (type == 0) return vec2(16.0, 3.6);   // Fornalha: ~38 km cone at the ground, ~2.6 km above it
   if (type == 1) return vec2(8.0, 2.2);    // Encontro: ~16 km lotus
-  if (type == 2) return vec2(3.2, 1.25);   // Agulha: ~4 km pedestal, ~2.6 km spire
+  if (type == 2) return vec2(5.0, 1.8);    // Agulha: ~6 km pedestal, ~3.8 km spire
   if (type == 3) return vec2(13.0, 2.4);   // Fenda: ~24 km rift
-  if (type == 4) return vec2(9.0, 2.0);    // Véu: ~11 km stone ring
+  if (type == 4) return vec2(12.0, 2.2);   // Véu: ~15 km stone ring
   return vec2(12.0, 1.8);                  // Cicatriz: ~30 km crater
 }
 // Footprint diameter in km (for screen-size LOD and the medallion hand-over).
@@ -98,6 +98,21 @@ float lumeWinter(float lat) {
 `;
 
 export const LUME_GLSL = WORLD_GLSL + LUME_COMMON;
+
+/** CPU twin of GLSL lumeTypeKm(): [horizontal km per unit, vertical km per unit] by type index. Keep in sync. */
+export const LUME_TYPE_KM: readonly [number, number][] = [
+  [16.0, 3.6],
+  [8.0, 2.2],
+  [5.0, 1.8],
+  [13.0, 2.4],
+  [12.0, 2.2],
+  [12.0, 1.8],
+];
+const FOOT_MUL = [2.4, 2.0, 1.3, 1.9, 1.4, 2.0];
+/** CPU twin of GLSL lumeFootprintKm(): footprint diameter in km by type index. */
+export function lumeFootprintKm(type: number): number {
+  return LUME_TYPE_KM[type][0] * FOOT_MUL[type];
+}
 
 /** Shared fragment tail: linear colour → canvas. */
 export const LUME_TAIL = /* glsl */ `

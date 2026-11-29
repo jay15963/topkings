@@ -353,3 +353,13 @@
     display: none;
   }
 }
+
+/* Short landscape phones: the date plate is read-only (pointer-events: none), so it can shrink
+   further without touching any touch target; the menu button keeps its 48 px. */
+@media (max-height: 430px) and (orientation: landscape) {
+  .plateWrap {
+    top: calc(var(--safe-top) + 6px);
+    scale: 0.86;
+    transform-origin: 50% 0;
+  }
+}

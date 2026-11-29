@@ -238,11 +238,14 @@ export class CameraRig {
     return out;
   }
 
-  /** Ground point (y = targetY plane) under a CSS pixel; returns false if the ray misses. */
-  screenToGround(px: number, py: number, out: THREE.Vector3): boolean {
+  /**
+   * Ground point under a CSS pixel on the horizontal plane y = planeY (default: the orbit target's
+   * height); returns false if the ray misses.
+   */
+  screenToGround(px: number, py: number, out: THREE.Vector3, planeY = this.targetY): boolean {
     this.ndc.set((px / this.viewW) * 2 - 1, -(py / this.viewH) * 2 + 1);
     this.ray.setFromCamera(this.ndc, this.camera);
-    this.plane.constant = -this.targetY;
+    this.plane.constant = -planeY;
     return this.ray.ray.intersectPlane(this.plane, out) !== null;
   }
 

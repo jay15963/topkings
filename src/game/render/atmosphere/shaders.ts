@@ -89,28 +89,41 @@ float cloudCover(vec2 ll) {
   c += 0.06 * smoothstep(-40.0, -52.0, lat);
   c += (1.0 - land) * 0.09;
   // land stays mostly clear so the continents read (only the wet tropics keep their towers)
+  // storm bands thin out near coasts (Newfoundland, Iceland, the British Isles stay legible)
+  float nearLand = textureLod(tAux, uv, 5.0).r;
+  c -= 0.1 * st * smoothstep(0.05, 0.4, nearLand) * (1.0 - land);
   c += land * ((moist - 0.45) * 0.45 - 0.15 - 0.2 * st - 0.06 * (1.0 - trop));
   return c;
 }
 
+// km per screen pixel at the sample (set by each pass before evaluating the field). Mip levels are
+// chosen explicitly from it: the band/quality branches below are non-uniform control flow, where
+// implicit-derivative texture() picks garbage mips (blocky squares and specks along band edges).
+float gKmPx = 1.0;
+float cn(vec2 q, float period, vec2 off, int ch) {
+  vec4 t = textureLod(tCloudNoise, q / period + off, max(0.0, log2(gKmPx * 256.0 / period)));
+  return ch == 0 ? t.r : ch == 1 ? t.g : t.b;
+}
+
 // x = full density, y = its mass part (for the speck gate).
 vec2 hiRaw(vec2 q, float st, float tr, float hn) {
-  float mass = texture(tCloudNoise, q / T_MASS + vec2(0.37, 0.11)).r - uNoiseMean.r;
+  float mass = cn(q, T_MASS, vec2(0.37, 0.11), 0) - uNoiseMean.r;
   if (st > 0.01) {
     // frontal bands: squashed across, sheared SW–NE (north) / NW–SE (south)
     vec2 fq = vec2(q.x, (q.y + hn * FRONT_K * q.x) * FRONT_SQ);
-    float front = texture(tCloudNoise, fq / T_MASS + vec2(0.21, 0.63)).r - uNoiseMean.r;
+    // squashed across by FRONT_SQ: pick the mip of the compressed axis
+    float front = textureLod(tCloudNoise, fq / T_MASS + vec2(0.21, 0.63), max(0.0, log2(gKmPx * 256.0 * FRONT_SQ / T_MASS))).r - uNoiseMean.r;
     mass = mix(mass, front, st * 0.85);
   }
   if (tr > 0.01) {
-    float chain = texture(tCloudNoise, q / T_TROP + vec2(0.53, 0.29)).r - uNoiseMean.r;
+    float chain = cn(q, T_TROP, vec2(0.53, 0.29), 0) - uNoiseMean.r;
     mass = mix(mass, chain * 1.6, tr * 0.85);
   }
   mass *= 1.5;
-  float body = texture(tCloudNoise, q / T_BODY).g - uNoiseMean.g;
-  float lobe = texture(tCloudNoise, q / T_LOBE + vec2(0.71, 0.43)).b - uNoiseMean.b;
+  float body = cn(q, T_BODY, vec2(0.0), 1) - uNoiseMean.g;
+  float lobe = cn(q, T_LOBE, vec2(0.71, 0.43), 2) - uNoiseMean.b;
   // fine cauliflower curls on the edges, only on mid/high quality
-  float curl = uQualityHi > 0.5 ? texture(tCloudNoise, q / T_CURL + vec2(0.17, 0.89)).b - uNoiseMean.b : 0.0;
+  float curl = uQualityHi > 0.5 ? cn(q, T_CURL, vec2(0.17, 0.89), 2) - uNoiseMean.b : 0.0;
   return vec2(mass + body * (0.55 + 0.2 * tr) + lobe * 0.1 + curl * 0.08, mass);
 }
 
@@ -217,6 +230,7 @@ void main() {
   // fading out (zoom / fast speeds): clouds shrink and dissolve rather than only going transparent
   float th = uHiTh + 0.22 * (1.0 - uHiFade);
   if (cov < th - 1.0) discard;
+  gKmPx = kmPerPixelAt(P) / max(uPixelRatio, 1.0);
   float d = hiDensity(cov, hiField(P.xz, ll.y), th);
   float fw = max(fwidth(d), 1e-4);
   if (d < th - fw) discard;
@@ -245,6 +259,7 @@ void main() {
   float th = uHiTh + 0.22 * (1.0 - uHiFade);
   float s = 0.0;
   if (cov > th - 1.0) {
+    gKmPx = TK_W / uRTSize.x;
     float d = hiDensity(cov, hiField(p, ll.y), th);
     s = smoothstep(th - 0.02, th + 0.22, d) * 0.85 * tkCropFade(ll.y);
   }

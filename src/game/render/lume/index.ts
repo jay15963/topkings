@@ -18,7 +18,7 @@ class LumeLayer implements RenderLayer {
   constructor(ctx: LayerContext) {
     this.object.name = "lume";
     const uniforms = { ...ctx.uniforms } as unknown as Record<string, THREE.IUniform>;
-    const veios = new VeiosMesh(ctx.assets.veios, uniforms, ctx.quality);
+    const veios = new VeiosMesh(ctx.assets.veios, ctx.assets.nascentes, uniforms, ctx.quality);
     this.add(veios);
     this.add(new Monuments(ctx.assets, uniforms));
     this.add(new LumeFx(ctx.assets.nascentes, uniforms));

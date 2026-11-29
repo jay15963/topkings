@@ -19,9 +19,34 @@
   left: calc(var(--safe-left) + 74px - 160px);
 }
 
-@media (max-height: 360px) {
+/* Short landscape phones (844x390 and alike): the instrument shrinks ~20 % around its own centre
+   (the 320 px box is centred on it) and tucks 10 px further into the corner, so the moons stop
+   covering the map. Touch targets stay large: the face hit zone is (54 + 24) px · 0.8 ≈ 62 px in
+   radius; each moon's wedge (taps snap to the nearest moon) spans 22.5° from r 84 to r 151 in
+   instrument px when scaled (regionAt() widens the band by the scale), i.e. ~35 px wide at the disc, 47 px at the outer edge, and
+   ~54 px deep on screen. Pointer maths divide by the rendered scale (locate()), so drags and taps
+   stay exact. */
+@media (max-height: 430px) and (orientation: landscape) {
   .root {
-    transform: scale(0.86);
+    transform: scale(0.8);
+    right: calc(var(--safe-right) + 64px - 160px);
+    bottom: calc(var(--safe-bottom) + 64px - 160px);
+  }
+  .root[data-left] {
+    right: auto;
+    left: calc(var(--safe-left) + 64px - 160px);
+  }
+}
+
+@media (max-height: 340px) and (orientation: landscape) {
+  .root {
+    transform: scale(0.74);
+    right: calc(var(--safe-right) + 60px - 160px);
+    bottom: calc(var(--safe-bottom) + 60px - 160px);
+  }
+  .root[data-left] {
+    right: auto;
+    left: calc(var(--safe-left) + 60px - 160px);
   }
 }
 

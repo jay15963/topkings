@@ -67,8 +67,8 @@ const SPACING: [number, number][] = [
  * are already a few px.
  */
 const CAP_KM: [number, number][] = [
-  [150, 3.8],
-  [900, 4.0],
+  [150, 4.2],
+  [900, 4.4],
   [1500, 6],
   [2500, 14],
   [5000, 60],
@@ -245,7 +245,8 @@ export class VegetationLayer implements RenderLayer {
     this.shared.uCellPx.value = cellPx;
     const zf = smooth(9800, 5600, w);
     this.shared.uZoomFade.value = zf;
-    this.shadowMat.uniforms.uShadowStrength.value = 0.5;
+    // tiny miniatures: a lighter drop shadow, so far-out trees don't read as dark holes
+    this.shadowMat.uniforms.uShadowStrength.value = 0.5 * (0.4 + 0.6 * smooth(6, 14, treePx));
 
     if (zf <= 0) {
       for (const p of this.pools) p.mesh.visible = false;

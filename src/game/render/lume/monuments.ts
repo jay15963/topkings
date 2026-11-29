@@ -239,7 +239,7 @@ void main() {
     col = base * (amb + lightC * lam);
     col += LUME_AURORA * rim * 0.35 * night;
   }
-  vec3 outC = col + emit * night;
+  vec3 outC = col + emit * (type == 0 ? night : mix(1.9, 0.8, day));
   gl_FragColor = vec4(outC, 1.0);
   ${LUME_TAIL}
 }

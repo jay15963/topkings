@@ -50,17 +50,19 @@ void main() {
   float bathy = dot(nb, uKeyLightDir) / max(uKeyLightDir.y, 0.1);   // ≈1 flat; >1 slopes toward the light
 
   // ---- colour ramp: turquoise → teal → azure → lapis ----
-  vec3 cTurq = WC(38., 212., 204.);
-  vec3 cTeal = WC(14., 160., 186.);
+  // cold seas get steel-teal shallows instead of tropical turquoise
+  vec3 ocean = oceanAt(ll);
+  float warmSea = smoothstep(2.0, 16.0, ocean.x);
+  vec3 cTurq = mix(WC(64., 156., 178.), WC(38., 212., 204.), warmSea);
+  vec3 cTeal = mix(WC(30., 112., 160.), WC(14., 160., 186.), warmSea);
   vec3 cAzure = WC(30., 112., 196.);
   vec3 cLapis = WC(26., 60., 160.);
   vec3 cAbyss = WC(20., 38., 118.);
-  vec3 col = mix(cTurq, cTeal, smoothstep(0.0, 0.11, depth));
-  col = mix(col, cAzure, smoothstep(0.05, 0.5, depth));
+  vec3 col = mix(cTurq, cTeal, smoothstep(0.0, 0.075, depth));
+  col = mix(col, cAzure, smoothstep(0.04, 0.42, depth));
   col = mix(col, cLapis, smoothstep(0.4, 2.6, depth));
   col = mix(col, cAbyss, smoothstep(3.0, 6.0, depth));
   // warm & cold seas (SST): tropical water a touch greener-turquoise, polar water steel
-  vec3 ocean = oceanAt(ll);
   col *= mix(vec3(0.86, 0.95, 1.06), vec3(1.0, 1.04, 0.98), smoothstep(4.0, 24.0, ocean.x));
   // ridges, trenches & seamounts: hand-tinted relief of the sea floor (fades with depth only a little)
   col *= mix(1.0, clamp(0.78 + 0.26 * bathy, 0.65, 1.3), 0.85);
@@ -134,15 +136,15 @@ void main() {
       vec3 io = wOctave(kmpp, 70.0);
       float cellKm = 22.0 * exp2(-io.x);
       vec4 c = wCellsEdge(wp.xz + warp * cellKm * 0.55, wCellCount(io.x), 451);
-      float edgeK = 1.0 - smoothstep(0.32, 0.62, fld);          // 1 at the ragged edge of the pack
-      float gap = mix(0.035, 0.2, edgeK);
-      float fwE = clamp(fwidth(c.y) * 1.2, 0.01, 0.12);
+      float edgeK = 1.0 - smoothstep(0.18, 0.5, fld);          // 1 at the ragged edge of the pack
+      float gap = mix(0.006, 0.1, edgeK * edgeK);
+      float fwE = clamp(fwidth(c.y) * 1.2, 0.01, 0.12) + mix(0.012, 0.05, edgeK);     // soft painted edge, rounded corners
       float floe = smoothstep(gap, gap + fwE, c.y) * step(c.z, smoothstep(0.08, 0.5, fld) * 1.05);
       // small breakup pieces only at the very edge
       if (edgeK > 0.01) {
         vec4 f = wCellsEdge(wp.xz + warp * cellKm * 0.3, wCellCount(io.x + 2.0), 457);
         float fwF = clamp(fwidth(f.y) * 1.2, 0.01, 0.15);
-        float bits = smoothstep(0.16, 0.16 + fwF, f.y) * step(f.z, smoothstep(0.02, 0.45, fld));
+        float bits = smoothstep(0.1, 0.16 + fwF, f.y) * step(f.z, smoothstep(0.02, 0.45, fld));
         floe = mix(floe, bits, smoothstep(0.35, 0.85, edgeK));
         c.w = mix(c.w, f.w, step(0.6, edgeK));
       }

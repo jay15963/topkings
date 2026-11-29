@@ -190,8 +190,9 @@ void main() {
   vec3 shadowTint = C(110., 130., 196.);
   float lit = mix(0.42, 1.22, k) * mix(0.92, 1.08, sat01(sunL * 1.3));
   vec3 dayLight = mix(shadowTint * 0.8, sunTint * 1.08, sat01(lit - 0.4)) * lit * 1.12;
-  vec3 nightLight = C(70., 84., 150.) * mix(0.35, 1.25, k * k);
-  vec3 light = mix(nightLight, dayLight, vDay);
+  vec3 nightLight = C(70., 84., 150.) * mix(0.5, 1.3, k * k);
+  // moonlit snow keeps a soft glow at night so snowy woods stay pale, not dark holes
+  vec3 light = mix(nightLight * (1.0 + 1.1 * snow), dayLight, vDay);
   float term = smoothstep(-0.07, 0.0, sunElev) * smoothstep(0.09, 0.0, sunElev);
   light += C(255., 128., 70.) * term * 0.2;
   float cs = texture(uCloudShadow, vCs).r * uCloudShadowStrength;
@@ -246,7 +247,7 @@ varying float vS;
 uniform float uShadowStrength;
 void main() {
   float r = length(vUv);
-  float a = smoothstep(1.0, 0.35, r) * uShadowStrength * mix(0.35, 1.0, vDay) * clamp(vS * 1.5, 0.0, 1.0);
+  float a = smoothstep(1.0, 0.35, r) * uShadowStrength * mix(0.22, 1.0, vDay) * clamp(vS * 1.5, 0.0, 1.0);
   // multiplicative, tinted toward blue-violet (MultiplyBlending: dst × src)
   vec3 tint = vec3(0.52, 0.56, 0.78);
   gl_FragColor = vec4(mix(vec3(1.0), tint, a), 1.0);

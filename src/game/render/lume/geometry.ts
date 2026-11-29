@@ -369,7 +369,7 @@ export function buildFenda(): THREE.BufferGeometry {
   for (let i = -4; i <= 4; i++) {
     for (const sd of [-1, 1]) {
       const r = h1(i * 3.3 + sd * 1.7);
-      const hgt = 0.22 + 0.32 * r * (1 - Math.abs(i) / 6);
+      const hgt = 0.3 + 0.44 * r * (1 - Math.abs(i) / 7);
       const f = b.slab(0.2 + 0.06 * r, 0.14, hgt, 0.62, PART.rock, PART.rock);
       const x = i * 0.19 + (r - 0.5) * 0.06;
       const z = sd * (0.2 + 0.05 * h1(i * 7.1 + sd));

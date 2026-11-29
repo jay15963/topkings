@@ -14,13 +14,17 @@ import { RENDER_ORDER, project } from "../core/contract";
 import { LUME_GLSL, LUME_TAIL } from "./glsl";
 import { TYPE_INDEX, siteSeed } from "./monuments";
 
-const K = { ember: 0, smoke: 1, mote: 2, beam: 3, rune: 4, shard: 5 } as const;
+const K = { ember: 0, smoke: 1, mote: 2, beam: 3, rune: 4, shard: 5, aurora: 6 } as const;
+
+/** Véu aurora: curtains per site × segments per curtain (each instance is one vertical sheet segment). */
+const AURORA_CURTAINS = 3;
+const AURORA_SEGS = 12;
 
 /** Particles per site per type: [kind, count]. */
 const RECIPE: Record<number, [number, number][]> = {
   0: [
-    [K.ember, 30],
-    [K.smoke, 14],
+    [K.ember, 26],
+    [K.smoke, 22],
   ],
   1: [[K.mote, 16]],
   2: [
@@ -31,7 +35,10 @@ const RECIPE: Record<number, [number, number][]> = {
     [K.rune, 6],
     [K.ember, 10],
   ],
-  4: [[K.mote, 14]],
+  4: [
+    [K.mote, 14],
+    [K.aurora, AURORA_CURTAINS * AURORA_SEGS],
+  ],
   5: [
     [K.shard, 6],
     [K.mote, 10],
@@ -39,6 +46,8 @@ const RECIPE: Record<number, [number, number][]> = {
 };
 
 const FX_VERT = LUME_GLSL + /* glsl */ `
+const float AURORA_SEGS = ${AURORA_SEGS.toFixed(1)};
+const float AURORA_CURTAINS = ${AURORA_CURTAINS.toFixed(1)};
 attribute vec4 iSite;   // x, z, power, siteSeed
 attribute vec4 iFx;     // kind, seed, type, index
 varying vec2 vQ;
@@ -46,6 +55,7 @@ varying vec4 vCol;      // premultiplied: rgb light, a coverage
 flat varying float vKind;
 flat varying float vSeed;
 varying float vPh;
+varying vec3 vAux;      // smoke: screen-space light dir (x, y), daylight; aurora: winter
 
 void main() {
   vec3 base = lumeBase(iSite.xy);
@@ -63,6 +73,9 @@ void main() {
   float pulse = lumePulse(power, iSite.w);
   vec2 ll = xzToLonLat(base.xz);
   float night = lumeNightBoost(ll);
+  float day = daylightAt(ll);
+  float dayDim = mix(1.0, 0.35, day);            // additive Lume sparks: restrained by day, full at night
+  vAux = vec3(0.0, 1.0, day);
   vec3 wind = vec3(uWind.x, 0.0, uWind.y) * (0.3 + uWind.z);
   float rot = iSite.w * 6.2831853;
 
@@ -85,24 +98,30 @@ void main() {
     float fade = smoothstep(0.0, 0.06, ph) * (1.0 - smoothstep(0.6, 1.0, ph));
     sizeKm = mix(0.55, 0.22, ph) * (type == 0 ? 1.0 : 0.7);
     vec3 c = mix(LUME_GOLD_HOT * 3.0, LUME_EMBER * 1.6, smoothstep(0.1, 0.8, ph));
-    col = vec4(c * fade * (0.7 + 0.5 * pulse) * night, 0.0);
+    col = vec4(c * fade * (0.7 + 0.5 * pulse) * night * dayDim, 0.0);
   } else if (kind == 1) {
-    // smoke from the crater, drifting with the prevailing wind
-    float L = 7.0 + 3.0 * fract(sd * 3.7);
+    // painted ash-and-steam plume from the crater: lit by the lava from below, drifting downwind.
+    // Smaller and lower by day (a quiet steaming summit), taller and glowing at night.
+    float L = 8.0 + 3.0 * fract(sd * 3.7);
     ph = fract(t / L + sd * 5.3);
-    // soft plume: rises, widens and bends downwind
-    lp = vec3(0.0, 0.66, 0.0);
-    lp.y += 1.3 * ph - 0.35 * ph * ph;
-    lp.x += sin(t * 0.4 + sd * 20.0) * 0.08 * ph;
-    lp.z += cos(t * 0.3 + sd * 11.0) * 0.08 * ph;
-    lp += wind * (0.25 * ph + 1.1 * ph * ph);
-    sizeKm = (0.1 + 0.42 * ph) * S;
-    float fade = smoothstep(0.0, 0.14, ph) * (1.0 - smoothstep(0.4, 1.0, ph));
-    float day = daylightAt(ll);
-    vec3 smoke = mix(vec3(0.06, 0.05, 0.09), vec3(0.5, 0.46, 0.52), day);
-    vec3 c = mix(LUME_EMBER * 0.8, smoke, smoothstep(0.0, 0.3, ph));
-    float a = 0.42 * fade;
-    col = vec4(c * a, a);
+    float big = mix(1.0, 0.62, day);
+    lp = vec3(0.0, 0.64, 0.0);
+    lp.y += (1.15 * ph - 0.3 * ph * ph) * big;
+    float sway = 0.07 + 0.05 * fract(sd * 2.9);
+    lp.x += sin(t * 0.35 + sd * 20.0) * sway * ph + (fract(sd * 6.1) - 0.5) * 0.12 * ph;
+    lp.z += cos(t * 0.27 + sd * 11.0) * sway * ph + (fract(sd * 4.3) - 0.5) * 0.12 * ph;
+    lp += wind * (0.3 * ph + 1.25 * ph * ph) * mix(1.0, 0.8, day);
+    sizeKm = (0.08 + 0.34 * sqrt(ph)) * S * big;
+    float fade = smoothstep(0.0, 0.1, ph) * (1.0 - smoothstep(0.45, 1.0, ph));
+    float a = mix(0.62, 0.8, day) * fade;
+    // ember underlight strength (young puffs right above the lava) in r, age in g
+    float glow = (1.0 - smoothstep(0.0, 0.4, ph)) * (0.7 + 0.5 * pulse) * mix(2.2, 0.12, day);
+    col = vec4(glow, ph, 0.0, a);
+    // light direction in screen space (sun by day, a cool high moon by night)
+    vec3 Ld = lumeLightDir(ll);
+    vec3 rgt = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+    vec3 upw = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+    vAux = vec3(dot(Ld, rgt), dot(Ld, upw), day);
   } else if (kind == 2) {
     float L, r, ang;
     if (type == 1) {        // Encontro: motes spiralling up out of the lotus
@@ -131,7 +150,7 @@ void main() {
     lp.xz = lumeRot(rot) * lp.xz;
     float fade = smoothstep(0.0, 0.15, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
     sizeKm = (0.05 + 0.04 * fract(sd * 6.1)) * S;
-    col.rgb *= fade * (0.7 + 0.5 * pulse) * night;
+    col.rgb *= fade * (0.7 + 0.5 * pulse) * night * dayDim;
     col.a = 0.0;
   } else if (kind == 3) {
     // Agulha beam to the sky: a camera-facing column (handled below)
@@ -145,9 +164,37 @@ void main() {
     ph = fract(t / 9.0 + sd * 3.7);
     lp = vec3((k / 5.0 - 0.5) * 1.5, 0.42 + 0.1 * sin(t * 1.1 + sd * 9.0) + 0.12 * fract(sd * 7.0), 0.0);
     lp.xz = lumeRot(rot) * lp.xz;
-    sizeKm = 0.16 * S;
+    sizeKm = 0.11 * S;
     float fade = smoothstep(0.0, 0.18, ph) * (1.0 - smoothstep(0.7, 1.0, ph));
-    col = vec4(LUME_GOLD_HOT * 2.4 * fade * (0.7 + 0.5 * pulse) * night, 0.0);
+    col = vec4((LUME_GOLD * 1.5 + LUME_GOLD_HOT * 0.7) * fade * (0.7 + 0.5 * pulse) * night * dayDim, 0.0);
+  } else if (kind == 6) {
+    // Véu aurora: curtains of green-violet light hanging over the stone ring, rippling slowly.
+    // Night only (daylightAt honours uDayLock), strongest in the local winter; fixed km like the monument.
+    float winter = lumeWinter(ll.y);
+    float k = iFx.w;
+    float cIdx = floor(k / AURORA_SEGS);
+    float sIdx = k - cIdx * AURORA_SEGS;
+    float cs = fract(iSite.w * 7.31 + cIdx * 0.377);
+    float u = (sIdx + (position.x * 0.5 + 0.5)) / AURORA_SEGS;       // 0..1 along the curtain
+    float th = rot + cIdx * 2.1 + cs * 1.2 + (u - 0.5) * (2.0 + 0.6 * cs);
+    float R = 1.05 + 0.35 * cIdx / AURORA_CURTAINS + 0.16 * sin(u * 9.0 + t * 0.22 + cs * 6.0) + 0.06 * sin(u * 23.0 - t * 0.41);
+    vec2 cxz = vec2(cos(th), sin(th)) * R;
+    float hgt = (0.95 + 0.4 * cs) * (0.85 + 0.15 * sin(u * 7.0 + t * 0.3 + cs * 4.0));
+    float y0 = 0.5 + 0.2 * cs + 0.08 * sin(u * 5.0 + t * 0.18);
+    float v = position.y * 0.5 + 0.5;
+    vec3 lp6 = vec3(cxz.x, y0 + v * hgt, cxz.y);
+    float edge = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.88, 1.0, u));
+    float I = (1.0 - day) * mix(0.25, 1.0, winter) * edge * (0.75 + 0.35 * pulse) * fxFade;
+    if (I <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    vec3 w6 = base + vec3(lp6.x * K.x, lp6.y * K.y * uExaggeration, lp6.z * K.x);
+    vQ = vec2(u, v);
+    vCol = vec4(vec3(I), 0.0);
+    vKind = 6.0;
+    vSeed = cs;
+    vPh = cIdx;
+    vAux = vec3(winter, 0.0, 0.0);
+    gl_Position = projectionMatrix * viewMatrix * vec4(w6, 1.0);
+    return;
   } else {
     // Cicatriz shards orbiting
     float ang = sd * 6.2831853 + t * 0.4;
@@ -160,8 +207,9 @@ void main() {
   float minKm = 1.3 * kpp;
   float drawKm = max(sizeKm, minKm);
   float spread = sizeKm / drawKm;
-  if (kind != 3) col *= spread * spread;
-  col *= fxFade;
+  if (kind == 1) col.a *= spread * spread;
+  else if (kind != 3) col *= spread * spread;
+  if (kind == 1) col.a *= fxFade; else col *= fxFade;
   sizeKm = drawKm;
 
   vec3 center = base + vec3(lp.x * K.x, lp.y * K.y * uExaggeration, lp.z * K.x);
@@ -194,6 +242,7 @@ varying vec4 vCol;
 flat varying float vKind;
 flat varying float vSeed;
 varying float vPh;
+varying vec3 vAux;
 
 float segD(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
@@ -224,12 +273,29 @@ void main() {
     if (r2 > 1.0) discard;
     c *= m;
   } else if (kind == 1) {
+    // painted puff: soft lobed silhouette, banded light from the sun side, lava glow from below
     float a = atan(vQ.y, vQ.x);
-    float d = sqrt(r2) * (1.0 + 0.12 * sin(a * 5.0 + vSeed * 40.0) + 0.08 * sin(a * 9.0 - vSeed * 13.0));
-    float m = (1.0 - smoothstep(0.2, 0.85, d)) * (1.0 - smoothstep(0.75, 1.0, sqrt(r2)));
-    // lit from above (painted puff)
-    c.rgb *= m * (0.8 + 0.35 * vQ.y);
-    c.a *= m;
+    float r = sqrt(r2);
+    float d = r * (1.0 + 0.1 * sin(a * 5.0 + vSeed * 40.0) + 0.07 * sin(a * 8.0 - vSeed * 13.0));
+    float m = 1.0 - smoothstep(0.35, 0.95, d);
+    if (m <= 0.002) discard;
+    float ph = vCol.g;
+    float day = vAux.z;
+    vec3 n = vec3(vQ, sqrt(max(1.0 - r2, 0.0)));
+    vec3 Ld = normalize(vec3(vAux.xy, 0.75));
+    float lam = clamp(dot(n, Ld) * 0.55 + 0.5, 0.0, 1.0);
+    lam = mix(lam, floor(lam * 3.0 + 0.5) / 3.0, 0.35);           // soft painted bands
+    vec3 lit = mix(hex2lin(104., 80., 70.), hex2lin(212., 188., 150.), day);   // cream by day, lava-warmed ash by night
+    vec3 mid = mix(hex2lin(62., 45., 44.), hex2lin(166., 122., 86.), day);    // ochre
+    vec3 shd = mix(hex2lin(28., 20., 24.), hex2lin(98., 68., 64.), day);      // warm umber shadow
+    vec3 body = lam < 0.5 ? mix(shd, mid, lam * 2.0) : mix(mid, lit, lam * 2.0 - 1.0);
+    // young puffs: darker, greyer ash; old puffs thin to pale steam
+    body = mix(body * vec3(0.78, 0.72, 0.7), body, smoothstep(0.05, 0.45, ph));
+    // lava underlight on the lower side of young puffs
+    float under = smoothstep(0.35, -0.85, vQ.y) * (0.6 + 0.4 * (1.0 - r));
+    vec3 emberC = mix(LUME_EMBER * 0.9, LUME_GOLD * 1.1, 0.35);
+    float alpha = vCol.a * m;
+    c = vec4(body * alpha + emberC * vCol.r * under * alpha * 1.3, alpha);
   } else if (kind == 3) {
     float x = vQ.x;
     float y = vQ.y;
@@ -245,6 +311,21 @@ void main() {
     float glow = exp(-d * d * 30.0) * 0.4 + exp(-r2 * 1.5) * 0.15;
     c.rgb *= m + glow;
     if (r2 > 1.0) discard;
+  } else if (kind == 6) {
+    // aurora curtain: bright green hem, rays climbing, violet crown
+    float u = vQ.x;
+    float v = vQ.y;
+    float r1 = 0.5 + 0.5 * sin(u * 95.0 + uAnimTime * 1.3 + vSeed * 20.0);
+    float r2 = 0.5 + 0.5 * sin(u * 230.0 - uAnimTime * 2.1);
+    float rays = 0.2 + 0.8 * r1 * r1 * (0.55 + 0.45 * r2);
+    float hem = exp(-v * 10.0) * 0.8;
+    float body = smoothstep(0.0, 0.05, v) * pow(1.0 - v, 2.2);
+    body *= 1.0 - smoothstep(0.25 + 0.6 * r1 * r2, 0.95, v);        // ragged, ray-tipped top edge
+    vec3 crown = mix(LUME_VIOLET, vec3(0.9, 0.25, 0.7), 0.35);
+    vec3 hue = mix(LUME_AURORA * vec3(0.7, 1.0, 0.6), crown, smoothstep(0.5, 1.0, v));
+    float shimmer = 0.8 + 0.2 * sin(uAnimTime * 0.9 + u * 14.0 + vPh * 2.0);
+    c.rgb = hue * (body * rays + hem * smoothstep(0.0, 0.03, v)) * vCol.r * shimmer * 0.13;
+    c.a = 0.0;
   } else {
     // shard: faceted diamond
     vec2 q = vQ;

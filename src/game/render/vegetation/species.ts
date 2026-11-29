@@ -303,7 +303,7 @@ function cactus(): SpeciesGeometry {
   prism(b, 0.24, 0.36, 0, 0.25, 0.66, 0, 0.06, 0.05, 6, c0, c1, PART_EVERGREEN, true);
   prism(b, -0.07, 0.46, 0, -0.2, 0.5, 0.02, 0.05, 0.05, 6, c0, c0, PART_EVERGREEN);
   prism(b, -0.2, 0.48, 0.02, -0.21, 0.7, 0.02, 0.05, 0.045, 6, c0, c1, PART_EVERGREEN, true);
-  lump(b, 0, 0.93, 0, 0.06, 0.04, 0.06, [220, 90, 120], [250, 150, 170], PART_ACCENT, 71, 0.05);
+  lump(b, 0, 0.93, 0, 0.06, 0.04, 0.06, [184, 118, 128], [214, 164, 168], PART_ACCENT, 71, 0.05);
   return b.build();
 }
 
@@ -384,7 +384,7 @@ export function buildSpecies(): SpeciesDef[] {
     d(Sp.Conifer, "conifer", conifer(), 1.12, 0.32, 0.4, { conifer: 1, windMul: 0.7 }),
     d(Sp.Palm, "palm", palm(), 1.1, 0.4, 0.75, { windMul: 1.6 }),
     d(Sp.Acacia, "acacia", acacia(), 0.88, 0.5, 0.64, { savanna: 1, windMul: 0.8 }),
-    d(Sp.Mega, "mega", mega(), 1.4, 0.44, 0.78, { flowers: 1, windMul: 0.6 }),
+    d(Sp.Mega, "mega", mega(), 1.25, 0.44, 0.78, { flowers: 1, windMul: 0.6 }),
     d(Sp.Birch, "birch", birch(), 1.0, 0.24, 0.62, { deciduous: 1, windMul: 1.4 }),
     d(Sp.Cactus, "cactus", cactus(), 0.62, 0.2, 0.5, { flowers: 1, windMul: 0.08 }),
     d(Sp.Shrub, "shrub", shrub(), 0.5, 0.42, 0.35, { deciduous: 0.5, savanna: 0.6, windMul: 0.7 }),

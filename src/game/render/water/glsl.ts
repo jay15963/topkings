@@ -92,18 +92,19 @@ vec2 wSwellOct(vec2 xz, float lambdaKm, int seed, vec2 dir, float coastD, float 
   vec2 perp = vec2(-dir.y, dir.x);
   float u = dot(xz, dir) / lambdaKm, v = dot(xz, perp) / lambdaKm;
   // crest bending + breakup, stretched along the crests so they read as long painted strokes
-  float bend = tkValueNoise(vec2(u * 0.33, v * 0.22), 1 << 20, seed) - 0.5;
-  float brk = tkValueNoise(vec2(u * 0.45, v * 0.16) + vec2(t * 0.02, 0.0), 1 << 20, seed + 3);
-  float amp = smoothstep(0.28, 0.78, brk);
+  float bend = tkValueNoise(vec2(u * 0.3, v * 0.3), 1 << 20, seed) - 0.5;
+  float brk = tkValueNoise(vec2(u * 0.7, v * 0.45) + vec2(t * 0.02, 0.0), 1 << 20, seed + 3);
+  float amp = smoothstep(0.42, 0.85, brk);
   float sOpen = sin(6.2831853 * (u + bend * 1.3 - t * 0.045));
   float sCoast = sin(6.2831853 * (coastD / lambdaKm + bend * 0.6 + t * 0.07));
   float s = mix(sOpen, sCoast, coastK);
-  float light = smoothstep(0.35, 1.0, s);
-  float shade = smoothstep(0.45, 1.0, -s);
+  float light = smoothstep(0.1, 1.0, s);
+  light *= light;
+  float shade = smoothstep(0.2, 1.0, -s);
   return vec2(light, shade) * amp;
 }
 vec2 wSwell(vec2 xz, float kmpp, vec2 dir, float coastD, float coastK, float t) {
-  const float PX = 46.0;                                     // ~46 px between crests
+  const float PX = 64.0;                                     // ~64 px between crests
   vec3 o = wOctave(kmpp, PX);
   float l0 = 22.0 * exp2(-o.x);
   vec2 acc = vec2(0.0);
@@ -124,8 +125,8 @@ float wGlintOct(vec2 xz, float cells, int seed, float t, float pxPerCell, vec2 a
   if (tw < 0.01) return 0.0;
   vec2 q = -c.xy * pxPerCell;                               // px from the feature point
   float a = dot(q, axis), b = dot(q, vec2(-axis.y, axis.x));
-  float len = 0.9 + 1.5 * tw;                               // half-length, px
-  float e = length(vec2(a / len, b / 0.5));
+  float len = 0.7 + 0.9 * tw;                               // half-length, px (a twinkle, not a dash)
+  float e = length(vec2(a / len, b / 0.6));
   return smoothstep(1.0, 0.15, e) * tw;
 }
 float wGlints(vec2 xz, float kmpp, float t, int seed, vec2 axis, float density) {
@@ -173,8 +174,8 @@ vec3 wFinish(vec3 col, vec3 wp, vec2 ll, float kmpp, vec2 dir, float waveAmt, fl
   // painted swell bands (low contrast)
   vec2 wv = wSwell(wp.xz, kmpp, dir, coastD, coastK, t) * waveAmt;
   vec3 crestC = mix(WC(150., 200., 230.) * 0.55, WC(215., 245., 250.), day) * light / max(tkLuma(light), 0.2);
-  col *= 1.0 - wv.y * 0.07;
-  col = mix(col, crestC, wv.x * 0.09);
+  col *= 1.0 - wv.y * 0.05;
+  col = mix(col, crestC, wv.x * 0.07);
   // glossy sheen toward the sky at grazing angles (tilted views)
   float fres = pow(1.0 - wSat(V.y), 4.0);
   vec3 sky = mix(WC(40., 50., 110.), WC(170., 210., 240.), day);
@@ -183,15 +184,15 @@ vec3 wFinish(vec3 col, vec3 wp, vec2 ll, float kmpp, vec2 dir, float waveAmt, fl
   // blotchy white blobs) with a gentle shimmer, + sparse warm glitter inside it
   float rs = max(dot(reflect(-V, vec3(0.0, 1.0, 0.0)), sunD), 0.0);
   float shimmer = wFlowNoise(wp.xz, kmpp, 60.0, 301, dir * 0.12, t);
-  float atlasK = wAtlasK();
+  float farK = smoothstep(1500.0, 8000.0, uWidthKm);         // mid/far zoom: calm hotspot & sparse glitter
   vec3 glintC = mix(WC(255., 176., 96.), WC(255., 226., 178.), smoothstep(0.05, 0.4, sunD.y));
   float lockK = mix(1.0, 0.2, uDayLock);
   float specK = smoothstep(2000.0, 12000.0, uWidthKm);
-  float spec = (pow(rs, 6.0) * 0.022 + mix(pow(rs, 48.0) * 0.26, pow(rs, 20.0) * 0.045, specK)) * mix(1.0, 0.45, atlasK);
-  col += glintC * spec * (0.8 + 0.4 * shimmer) * day * lockK;
-  float gate = wGlitterGate(rs, day) * mix(1.0, 0.45, atlasK);
+  float spec = (pow(rs, 6.0) * 0.022 + mix(pow(rs, 48.0) * 0.26, pow(rs, 20.0) * 0.045, specK)) * mix(1.0, 0.1, farK);
+  col += mix(glintC, WC(205., 228., 255.), farK * 0.6) * spec * (0.8 + 0.4 * shimmer) * day * lockK;
+  float gate = wGlitterGate(rs, day) * mix(1.0, 0.22, farK);
   float sp = 0.0;
-  if (gate > 0.02) sp = wGlints(wp.xz, kmpp, t, 331, wGlintAxis(sunD), mix(1.0, 0.3, atlasK));
+  if (gate > 0.02) sp = wGlints(wp.xz, kmpp, t, 331, wGlintAxis(sunD), mix(1.0, 0.25, farK));
   col += glintC * sp * gate * 1.6;
   // night: faint gold Lume sparkles and a warm glow on the water near Nascentes and Veios only
   float lume = wLumeAt(ll);

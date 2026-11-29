@@ -220,9 +220,12 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
     return { dx, dy, dist, ang, nearest, inArc, cx, cy, scale };
   };
 
-  const regionAt = (dist: number, inArc: boolean): Region => {
+  // On short landscape screens the instrument is CSS-scaled (~0.8): the moon band grows outward in
+  // instrument px so each moon's touch wedge stays ≥ 44 px on screen (CLEAR zone still bounds it).
+  const regionAt = (dist: number, inArc: boolean, scale = 1): Region => {
     if (dist <= R_RIM + 6) return "disc";
-    if (inArc && Math.abs(dist - R_MOONS) <= BAND) return "moon";
+    const outer = BAND + Math.max(0, 1 / Math.max(scale, 0.5) - 1) * 60;
+    if (inArc && dist - R_MOONS >= -BAND && dist - R_MOONS <= outer) return "moon";
     return "clear";
   };
 
@@ -234,7 +237,7 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
   const onPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     const l = locate(e.clientX, e.clientY);
-    const region = regionAt(l.dist, l.inArc);
+    const region = regionAt(l.dist, l.inArc, l.scale);
     if (region === "clear") return;
     e.preventDefault();
     try {
@@ -273,7 +276,7 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
     if (!g || g.id !== e.pointerId) {
       // Mouse hover over the moons (desktop): glow + quill tick.
       if (e.pointerType === "mouse") {
-        const h = regionAt(l.dist, l.inArc) === "moon" ? l.nearest : null;
+        const h = regionAt(l.dist, l.inArc, l.scale) === "moon" ? l.nearest : null;
         if (h !== hoverRef.current) {
           hoverRef.current = h;
           setHover(h);
@@ -315,7 +318,7 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
         if (target) tick();
       }
     } else if (g.region === "moon") {
-      const still = regionAt(l.dist, l.inArc) === "moon" ? l.nearest : null;
+      const still = regionAt(l.dist, l.inArc, l.scale) === "moon" ? l.nearest : null;
       g.moon = still;
       setPressed(still);
     }

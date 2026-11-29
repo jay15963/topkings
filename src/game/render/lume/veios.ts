@@ -3,11 +3,15 @@
  * One static mesh (3 instances = wrap copies −W/0/+W, culled per Veio in the vertex shader), one draw call.
  * Width is FIXED in km (slim thread, never zoom-scaled) with a minimum px width so it reads at the Atlas;
  * height follows GLSL groundY every frame (detail relief). Pale by day, bright at night (uDayLock → day).
+ * A Veio never draws over a monument: each vertex carries its distance to the nearest Nascente in units of
+ * that monument's footprint radius (aMon), and the thread tapers out just outside the footprint.
  */
 import * as THREE from "three";
+import type { Nascente } from "../../core/types";
 import type { Quality, Veio } from "../core/contract";
 import { HALF_W, RENDER_ORDER, W, project } from "../core/contract";
-import { LUME_GLSL, LUME_TAIL } from "./glsl";
+import { LUME_GLSL, LUME_TAIL, lumeFootprintKm } from "./glsl";
+import { TYPE_INDEX } from "./monuments";
 
 const SPACING_KM: Record<Quality, number> = { low: 16, mid: 10, high: 7 };
 
@@ -17,7 +21,9 @@ attribute float aSide;   // −1 / +1
 attribute float aS;      // arc length from Nascente a, km
 attribute vec4 aVeio;    // centre x, half extent x, strength, seed
 attribute float iOff;    // wrap copy offset (instanced)
+attribute float aMon;    // distance to the nearest monument / its footprint radius
 varying float vAcross;
+varying float vMon;
 varying float vS;
 varying float vPx;
 varying float vKpp;
@@ -60,6 +66,7 @@ void main() {
   vLL = ll;
   vNrm = nrm;
   vWorld = w;
+  vMon = aMon;
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }
 `;
@@ -74,6 +81,7 @@ flat varying float vSeed;
 varying vec2 vLL;
 varying vec2 vNrm;
 varying vec3 vWorld;
+varying float vMon;
 
 // Core half-width: FIXED in km (a slim thread ~0.3–0.7 km wide), with a minimum on-screen width so it still reads at the Atlas.
 float veioCoreKm(float s) { return mix(0.16, 0.36, s); }
@@ -137,7 +145,11 @@ void main() {
   // embossed ink shadow just outside the gold (contrast on bright sand and snow), mostly by day
   float shadow = (1.0 - coreM) * (1.0 - smoothstep(core * 1.2, core * 2.4 + 0.8, dpx)) * 0.3 * mix(1.0, 0.4, nightK);
   float a = (coreM * 0.9 + shadow) * thin;
-  gl_FragColor = vec4(col * thin, a);
+  // taper out just outside a monument's footprint (the Veio flows INTO the Nascente, never over it)
+  float mon = smoothstep(1.02, 1.45, vMon);
+  col += LUME_GOLD_HOT * coreM * (1.0 - smoothstep(1.45, 2.0, vMon)) * mon * 0.35 * thin; // brightening as it arrives
+  if (mon <= 0.0) discard;
+  gl_FragColor = vec4(col * thin, a) * mon;
   ${LUME_TAIL}
 }
 `;
@@ -147,8 +159,23 @@ export class VeiosMesh {
   private geo: THREE.InstancedBufferGeometry;
   private mat: THREE.ShaderMaterial;
 
-  constructor(veios: Veio[], uniforms: Record<string, THREE.IUniform>, quality: Quality) {
+  constructor(veios: Veio[], nascentes: Nascente[], uniforms: Record<string, THREE.IUniform>, quality: Quality) {
     const step = SPACING_KM[quality];
+    // monument footprints (centre x, z, radius km) for the taper
+    const mons = nascentes.map((n) => {
+      const p = project(n.lon, n.lat);
+      return { x: p.x, z: p.z, r: lumeFootprintKm(TYPE_INDEX[n.type]) * 0.5 };
+    });
+    const monDist = (x: number, z: number): number => {
+      let q = 9;
+      for (const m of mons) {
+        const dx = Math.abs(x - m.x) % W;
+        const d = Math.hypot(Math.min(dx, W - dx), z - m.z);
+        if (d < m.r * 9) q = Math.min(q, d / m.r);
+      }
+      return q;
+    };
+    const mon: number[] = [];
     const pos: number[] = [];
     const dir: number[] = [];
     const side: number[] = [];
@@ -190,8 +217,10 @@ export class VeiosMesh {
         const tl = Math.hypot(tx, tz) || 1;
         tx /= tl;
         tz /= tl;
+        const q = monDist(p.x, p.z);
         for (const sd of [-1, 1]) {
           pos.push(p.x + shift, 0, p.z);
+          mon.push(q);
           dir.push(tx, tz);
           side.push(sd);
           arc.push(s);
@@ -209,6 +238,7 @@ export class VeiosMesh {
     g.setAttribute("aSide", new THREE.Float32BufferAttribute(side, 1));
     g.setAttribute("aS", new THREE.Float32BufferAttribute(arc, 1));
     g.setAttribute("aVeio", new THREE.Float32BufferAttribute(info, 4));
+    g.setAttribute("aMon", new THREE.Float32BufferAttribute(mon, 1));
     g.setAttribute("iOff", new THREE.InstancedBufferAttribute(new Float32Array([-W, 0, W]), 1));
     g.setIndex(pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
     g.instanceCount = 3;
