@@ -12,6 +12,12 @@ uniform mat4 uInvViewProj;
 uniform float uVeilAlt;
 varying vec2 vNdc;
 float lHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float lNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(lHash(i), lHash(i + vec2(1.0, 0.0)), f.x), mix(lHash(i + vec2(0.0, 1.0)), lHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float lFbm(vec2 p) { return 0.55 * lNoise(p) + 0.3 * lNoise(p * 2.1 + 7.3) + 0.15 * lNoise(p * 4.3 + 1.7); }
 void main() {
   vec3 ro = uCameraPos;
   vec4 fp = uInvViewProj * vec4(vNdc, 1.0, 1.0);
@@ -35,16 +41,33 @@ void main() {
   float r = dist / R - wob;
   if (r > 1.9) discard;
   vec4 acc = vec4(0.0);
-  // void: velvet black with the faintest violet depth
-  float voidA = (1.0 - smoothstep(0.86, 1.0, r)) * mix(0.34, 0.5, smoothstep(0.9, 0.2, r));
-  vec3 voidC = mix(vec3(0.004, 0.002, 0.012), vec3(0.02, 0.008, 0.04), smoothstep(0.0, 0.9, r));
-  acc = vec4(voidC * voidA, voidA);
-  // rim: thin violet ink line (≈ 2.5 px) with a soft outer bloom
   float rimPx = (r - 1.0) * R / kmpp;
-  float rim = exp(-rimPx * rimPx / 2.0);
-  float halo = exp(-max(rimPx, 0.0) / 28.0) * step(-2.0, rimPx) * 0.18;
+  // void: a hole in the sky — velvet black, darkest just inside the rim (the lip falls away), with
+  // the faintest violet depth toward the middle
+  float inside = 1.0 - smoothstep(-1.5, 1.0, rimPx);
+  float voidA = inside * mix(0.62, 0.84, smoothstep(0.35, 0.97, r));
+  vec3 voidC = mix(vec3(0.016, 0.008, 0.04), vec3(0.002, 0.001, 0.006), smoothstep(0.2, 0.95, r));
+  acc = vec4(voidC * voidA, voidA);
+  // dust: slow violet-grey veils spiralling inward, and a few dim motes adrift in the dark
+  float ca = cos(t * 0.006 + (1.0 - r) * 1.4), sa = sin(t * 0.006 + (1.0 - r) * 1.4);
+  vec2 q = mat2(ca, -sa, sa, ca) * (d / R);
+  float dust = lFbm(q * 3.2 + 11.0);
+  dust = smoothstep(0.48, 0.85, dust) * smoothstep(0.05, 0.55, r) * (1.0 - smoothstep(0.86, 0.99, r));
+  acc.rgb += vec3(0.075, 0.055, 0.13) * dust * inside;
+  vec2 mg = (d / R) * 38.0;
+  vec2 mc = floor(mg);
+  float mh = lHash(mc + 3.1);
+  vec2 mp = mc + 0.5 + (vec2(lHash(mc + 9.7), lHash(mc + 5.3)) - 0.5) * 0.7;
+  float mpx = length(mg - mp) * (R / 38.0) / kmpp;
+  float mote = step(0.93, mh) * exp(-mpx * mpx / 1.2) * (0.5 + 0.5 * sin(t * 0.4 + mh * 50.0));
+  acc.rgb += vec3(0.5, 0.45, 0.75) * mote * 0.35 * inside;
+  // rim: a clear violet-ink line (≈ 3 px, a pale hot core) with a soft outer bloom and a dark inner lip
+  float rim = exp(-rimPx * rimPx / 3.2);
+  float core = exp(-rimPx * rimPx / 0.7);
+  float halo = exp(-max(rimPx, 0.0) / 30.0) * step(-1.0, rimPx) * 0.24;
   float shimmer = 0.75 + 0.25 * sin(ang * 21.0 + t * 0.6);
-  acc.rgb += (vec3(0.5, 0.3, 1.0) * rim * 0.75 * shimmer + vec3(0.3, 0.16, 0.66) * halo * 0.5);
+  acc.rgb += vec3(0.55, 0.34, 1.0) * rim * 0.9 * shimmer + vec3(0.85, 0.78, 1.0) * core * 0.35 + vec3(0.3, 0.16, 0.66) * halo * 0.55;
+  acc.a = max(acc.a, rim * 0.5);
   // stars being drawn in: each sector holds one star sliding inward, spiralling, stretched, swallowed
   for (int layer = 0; layer < 2; layer++) {
     float N = layer == 0 ? 44.0 : 71.0;

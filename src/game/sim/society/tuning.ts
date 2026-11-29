@@ -14,12 +14,17 @@ export const SEED_MIN_FERTILITY = 0.18;
 export const SEED_POP: readonly [number, number] = [320, 820];
 /**
  * Cradles of the great valleys: before the fertility-weighted darts, up to this many bands are seeded
- * on great-river flood plains (river level ≥ CRADLE_RIVER, fertility ≥ CRADLE_FERT), spaced apart.
+ * on great-river flood plains (river level ≥ CRADLE_RIVER, fertility ≥ CRADLE_FERT; or one level
+ * lower when the valley is an oasis CRADLE_OASIS more fertile than the land beside it). First one per
+ * flood plain of ≥ CRADLE_MIN_PLAIN cells (Nile, Tigris–Euphrates, Indus, Ganges, Huang He,
+ * Yangtze…), then Poisson-spaced along the long ones.
  */
-export const CRADLE_BANDS = 14;
+export const CRADLE_BANDS = 56;
 export const CRADLE_RIVER = 9;
 export const CRADLE_FERT = 0.5;
-export const CRADLE_SPACING_KM = 420;
+export const CRADLE_OASIS = 0.15;
+export const CRADLE_MIN_PLAIN = 10;
+export const CRADLE_SPACING_KM = 250;
 
 // ---- Demography (GDD §6) ----
 /** People fed by one fully fertile cell (3×3 food sum × this = carrying capacity before stage/era). */
@@ -30,6 +35,15 @@ export const CAPITAL_CAP_MULT = 1.9;
 /** Capital capacity × (1 + min(TRIBUTE_MAX, settlements / TRIBUTE_PER)). */
 export const TRIBUTE_PER = 26;
 export const TRIBUTE_MAX = 0.5;
+/**
+ * Capital primacy (GDD §6, Grande Cidade 80k): the seat of an empire draws the trade of the whole
+ * realm on top of the tribute, and a capital at a river mouth on the coast is a port of both worlds.
+ * Without it the late-era capitals level off just under 80k and no Grande Cidade ever appears.
+ */
+export const EMPIRE_SEAT_BONUS = 0.3;
+export const PORT_RIVER_MIN = 6;
+export const PORT_COAST_KM = 40;
+export const PORT_CAPITAL_MULT = 1.08;
 /** Ordinary settlements share their land with neighbours (only capitals draw tribute). */
 export const TOWN_CAP_MULT = 0.32;
 /** Bands (hunter-gatherers) live on far less. */

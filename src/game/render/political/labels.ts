@@ -5,8 +5,11 @@
  * kingdoms and empires; at night the ink turns moon-pale on a deep halo. Baselines tilt at most ±35°,
  * letters are capped in km and fitted to the spine, tracking is capped. When a realm's letters would grow
  * past ~40 px the name leaves its spine and is pinned, screen-sized, to the visible part of the realm
- * (down to ~300 km). Bands get a small italic "Bando de X" above their camp (screen-sized). Overlapping
- * names are resolved by priority (followed > selected > pinned > stage > area): the loser fades out.
+ * (down to ~300 km). Bands get a small italic "Bando de X" above their camp (screen-sized) from Campanha
+ * on (in the Atlas a band is only its camp icon, unless followed/selected). Overlapping names are culled in
+ * SCREEN space with priority (followed > selected > pinned realm > stage > population, with hysteresis
+ * for names already shown): a band that does not fit tries its bare name ("ZULETH"), else it fades out.
+ * Names under the unexplored cloud sea never show (CPU cull + per-letter fade, drawn below the clouds).
  * A newborn's name is written letter by letter (ink blooms in), names that die fade, spines ease.
  */
 import * as THREE from "three";
@@ -14,7 +17,7 @@ import type { FrameInfo, SharedUniforms } from "../core/contract";
 import { RENDER_ORDER, kmPerPixelAt } from "../core/contract";
 import { WORLD_GLSL } from "../core/glsl";
 import { HALF_W, W, project } from "../core/projection";
-import { POLITY_STAGE_LABEL, type LabelSpec, type PolityStage } from "../../sim/types";
+import { POLITY_STAGE_LABEL, SETTLEMENT_FLAG, type LabelSpec, type PolityStage, type SettlementBlock } from "../../sim/types";
 import { COLS, GlyphAtlas, ROWS } from "./glyphs";
 import type { PolityLite } from "./input";
 
@@ -55,7 +58,14 @@ void main() {
   // world labels: Atlas/Campanha; screen-sized names stay (fainter) down to ~300 km
   float bandFade = mix(1.0 - smoothstep(1.55, 2.0, uBand), smoothstep(260.0, 420.0, uWidthKm) * mix(1.0, 0.8, smoothstep(1.4, 2.0, uBand)), screenSized);
   vec2 ll = xzToLonLat(c);
-  vA = iGlyph.w * appear * sizeFade * bandFade * uVis * (1.0 - gessoAt(ll));
+  // the cloud sea's bank billows past the explored mask: fade on the worst of 5 probes around the letter
+  float em = iPos.w;
+  float g = gessoAt(ll);
+  g = max(g, gessoAt(xzToLonLat(c + vec2(em, 0.0))));
+  g = max(g, gessoAt(xzToLonLat(c - vec2(em, 0.0))));
+  g = max(g, gessoAt(xzToLonLat(c + vec2(0.0, em))));
+  g = max(g, gessoAt(xzToLonLat(c - vec2(0.0, em))));
+  vA = iGlyph.w * appear * sizeFade * bandFade * uVis * (1.0 - smoothstep(0.08, 0.3, g));
   vStyle = style;
   vTint = iTint.rgb;
   vDay = daylightAt(ll);
@@ -82,17 +92,21 @@ void main() {
   bool gilded = vStyle >= 0.5 && vStyle < 2.5;
   float olW = vStyle >= 1.5 ? 0.14 : 0.105;
   float outline = gilded ? smoothstep(0.5 - olW - w, 0.5 - olW + w, d) : 0.0;
-  float halo = smoothstep(0.5 - 0.36, 0.5 - 0.1, d);
   float day = smoothstep(0.12, 0.7, vDay);
+  bool bandStyle = vStyle > 2.5;
+  // paper halo: wider and denser for the small band names (they sit on busy terrain) and at night
+  // (city candles and Veio glow around them); spread runs out at d = 0 (7 atlas px outside the ink)
+  float haloIn = mix(0.03, bandStyle ? 0.07 : 0.14, day);
+  float halo = smoothstep(haloIn, 0.5 - 0.1, d);
   vec3 ink = mix(srgb2lin(vec3(0.12, 0.085, 0.065)), vTint * 0.3, 0.3);
-  if (vStyle > 2.5) ink = mix(ink, vTint * 0.22, 0.45);    // bands: softer, tinted ink
+  if (bandStyle) ink = mix(ink, vTint * 0.22, 0.22);    // bands: a touch tinted, still dark enough to read
   // night: moon-pale ink, bright enough to read on a dark realm, on a deep halo
   ink = mix(srgb2lin(vec3(1.0, 0.97, 0.9)) * 1.25, ink, day);
   vec3 paper = mix(srgb2lin(vec3(0.05, 0.055, 0.12)), srgb2lin(vec3(0.97, 0.92, 0.79)), day);
   float glint = 0.5 + 0.5 * sin(uRealTime * 1.6 + vUv.x * 90.0 + uGyro.x * 3.0 - uGyro.y * 2.0);
   vec3 gold = srgb2lin(vec3(0.98, 0.82, 0.47)) * (0.9 + 0.3 * glint * glint);
   vec3 col = paper;
-  float a = halo * mix(0.62, gilded ? 0.32 : 0.42, day);
+  float a = halo * mix(0.8, gilded ? 0.34 : bandStyle ? 0.66 : 0.44, day);
   col = mix(col, gold, outline);
   a = max(a, outline);
   // freshly written ink is glossy and a touch darker
@@ -109,7 +123,16 @@ const MAX_CAP_KM = 240;
 const PIN_CAP_PX = 40;
 /** Cap height of a pinned realm name / a band's name, px. */
 const PIN_CAP_TARGET_PX = 17;
-const BAND_CAP_PX = 9.5;
+const BAND_CAP_PX = 10.5;
+/** Band names show from this view width down (km); wider (Atlas) a band is only its camp icon. */
+const BAND_NAME_MAX_W = 7000;
+const BAND_NAME_FADE_W = 1200;
+/** Gap kept between two names on screen (px). */
+const LABEL_GAP_PX = 6;
+/** Perpendicular nudges tried (in line heights) when a name sits on a map mark or under the HUD. */
+const NUDGES = [0, 1, -1, 2, -2];
+/** Re-read the HUD's on-screen rects this often (s). */
+const HUD_POLL_S = 0.5;
 /** Steepest baseline allowed (rad): names read horizontal-ish. */
 const MAX_TILT = (35 * Math.PI) / 180;
 
@@ -127,12 +150,31 @@ interface Label {
   size: number;
   sizeTgt: number;
   area: number;
+  pop: number;
+  /** Bands: bare name ("ZULETH") used when the full "BANDO DE ZULETH" does not fit. */
+  short: string;
+  useShort: boolean;
   /** Collision visibility, eased toward showT. */
   show: number;
   showT: number;
   /** 0 world (on the spine), 1 pinned (screen-sized near the view) — the label fades through a switch. */
   mode: number;
   modeFade: number;
+  /** Perpendicular nudge (line heights) the name sits at, to clear map marks / the HUD. */
+  nudge: number;
+}
+
+/** A Nascente for label avoidance (its Atlas medallion / monument is a map mark names must not cover). */
+export interface MarkSite {
+  lon: number;
+  lat: number;
+  power: number;
+}
+
+/** A soft obstacle on screen (CSS px box + weight; Infinity weight = hard for normal names). */
+interface Obstacle {
+  b: Box;
+  w: number;
 }
 
 const srgbToLin = (c: number) => {
@@ -227,6 +269,8 @@ function styleOf(stage: PolityStage): number {
 
 /** Owner of the sim cell under a scene point (0 none). */
 export type OwnerAt = (x: number, z: number) => number;
+/** True when the scene point is explored by the followed lineage (not under the cloud sea). */
+export type ExploredAt = (x: number, z: number) => boolean;
 
 export interface LabelView {
   /** km per CSS px at the view centre. */
@@ -239,16 +283,27 @@ export interface LabelView {
   selected: number;
 }
 
+type Box = [number, number, number, number];
+
+/** One candidate layout of a label (letters in `tmp` order) and its screen box (CSS px). */
+interface Variant {
+  letters: Float32Array;
+  n: number;
+  screen: boolean;
+  box: Box | null;
+  /** Fraction of the letters under the cloud sea. */
+  fogged: number;
+  /** Perpendicular nudge applied (line heights). */
+  nudge: number;
+}
+
 interface Placed {
   l: Label;
-  n0: number;
-  n1: number;
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
+  v: Variant[];
   prio: number;
 }
+
+const V3 = new THREE.Vector3();
 
 export class Labels {
   readonly object = new THREE.Group();
@@ -264,9 +319,24 @@ export class Labels {
   private pending: PolityLite[] | null = null;
   private vis = { value: 1 };
   private ownerAt: OwnerAt = () => 0;
+  private exploredAt: ExploredAt = () => true;
+  private fogOn = false;
+  private bandK = 1;
+  private cam: THREE.PerspectiveCamera | null = null;
+  private vpW = 1;
+  private vpH = 1;
   private lastView: LabelView = { kmpp: 0, cx: 0, cz: 0, widthKm: 0, heightKm: 0, follow: 0, selected: 0 };
   // scratch letters for one label before collision
   private tmp = new Float32Array(256 * 8);
+  /** Nascentes (scene xz + power) whose medallions / monuments names keep clear of. */
+  private sites: { x: number; z: number; power: number }[] = [];
+  private getSettlements: () => SettlementBlock | null = () => null;
+  /** HUD element rects (CSS px, canvas space), polled from the DOM. */
+  private hud: Box[] = [];
+  private hudKey = "";
+  private hudT = 1e9;
+  /** Obstacles of the current layout. */
+  private obstacles: Obstacle[] = [];
 
   constructor(u: SharedUniforms) {
     this.object.name = "political-labels";
@@ -301,7 +371,8 @@ export class Labels {
       });
       const mesh = new THREE.Mesh(this.geo, m);
       mesh.frustumCulled = false;
-      mesh.renderOrder = RENDER_ORDER.labels;
+      // drawn BELOW the unexplored cloud sea (fog layer, politicalFx + 2): no name ever shows through it
+      mesh.renderOrder = RENDER_ORDER.politicalFx + 1;
       mesh.name = `political-labels-${i}`;
       this.mats.push(m);
       this.meshes.push(mesh);
@@ -311,6 +382,25 @@ export class Labels {
 
   setOwnerLookup(fn: OwnerAt): void {
     this.ownerAt = fn;
+  }
+
+  setExploredLookup(fn: ExploredAt): void {
+    this.exploredAt = fn;
+  }
+
+  /** Map marks names avoid: Nascentes (static) and the settlement block (latest snapshot). */
+  setMarks(sites: MarkSite[], settlements: () => SettlementBlock | null): void {
+    this.sites = sites.map((s) => {
+      project(s.lon, s.lat, XZ);
+      return { x: XZ.x, z: XZ.z, power: s.power };
+    });
+    this.getSettlements = settlements;
+    this.dirty = true;
+  }
+
+  /** Re-run the layout on the next frame (e.g. the explored mask changed). */
+  invalidate(): void {
+    this.dirty = true;
   }
 
   setPolities(list: PolityLite[], animTime: number): void {
@@ -357,10 +447,14 @@ export class Labels {
           size,
           sizeTgt: size,
           area: p.area ?? 0,
-          show: 1,
+          pop: p.pop ?? 0,
+          short: band ? p.shortName.toLocaleUpperCase("pt-BR") : text,
+          useShort: false,
+          show: 0,
           showT: 1,
           mode: 0,
           modeFade: 1,
+          nudge: 0,
         };
         this.labels.set(p.id, l);
       } else {
@@ -378,6 +472,8 @@ export class Labels {
         l.style = styleOf(p.stage);
         l.tint = tint;
         l.area = p.area ?? l.area;
+        l.pop = p.pop ?? l.pop;
+        l.short = band ? p.shortName.toLocaleUpperCase("pt-BR") : text;
         l.alive = true;
       }
     }
@@ -428,6 +524,25 @@ export class Labels {
     }
     const v = f.view;
     const kmpp = kmPerPixelAt(f, v.centerX, 0, v.centerZ);
+    const fogOn = u.uGesso.value > 0.3;
+    if (fogOn !== this.fogOn) {
+      this.fogOn = fogOn;
+      this.dirty = true;
+    }
+    // band names: none in the Atlas (the camp icon is enough), fading in through early Campanha
+    const bandK = 1 - Math.min(1, Math.max(0, (v.widthKm - (BAND_NAME_MAX_W - BAND_NAME_FADE_W)) / BAND_NAME_FADE_W));
+    if (Math.abs(bandK - this.bandK) > 0.02 || (bandK !== this.bandK && (bandK === 0 || bandK === 1))) {
+      this.bandK = bandK;
+      this.dirty = true;
+    }
+    this.cam = f.camera3;
+    this.vpW = v.viewportWidth;
+    this.vpH = v.viewportHeight;
+    this.hudT += f.dt;
+    if (this.hudT >= HUD_POLL_S) {
+      this.hudT = 0;
+      this.pollHud(f.renderer.domElement);
+    }
     const lv = this.lastView;
     if (
       Math.abs(kmpp / Math.max(lv.kmpp, 1e-9) - 1) > 0.03 ||
@@ -453,8 +568,8 @@ export class Labels {
    * Lay one label's letters into this.tmp (x, z, angle, em, col, row, letter index, 0).
    * Returns the letter count and the label's placement mode.
    */
-  private place(l: Label, view: LabelView): { n: number; screen: boolean } {
-    const chars = Array.from(l.text);
+  private place(l: Label, view: LabelView, text: string = l.text): { n: number; screen: boolean } {
+    const chars = Array.from(text);
     if (!chars.length) return { n: 0, screen: false };
     const cap = this.atlas.capRatio;
     const glyphs = chars.map((c) => this.atlas.get(c));
@@ -578,70 +693,295 @@ export class Labels {
     return { n, screen };
   }
 
+  /** Screen box (CSS px) of laid letters + the fraction under the cloud sea; box null when off screen. */
+  private measure(tmp: Float32Array, n: number, view: LabelView): { box: Box | null; fogged: number } {
+    const cam = this.cam;
+    let fog = 0;
+    if (this.fogOn) {
+      for (let i = 0; i < n; i++) if (!this.exploredAt(tmp[i * 8], tmp[i * 8 + 1])) fog++;
+    }
+    const fogged = n ? fog / n : 0;
+    if (!cam || !n) return { box: null, fogged };
+    const shift = Math.round((view.cx - tmp[0]) / W) * W;
+    const cp = cam.position;
+    // km per px per km of distance (kmpp at the view centre / its distance to the camera)
+    const pxA = view.kmpp / Math.max(1e-6, Math.hypot(view.cx - cp.x, cp.y, view.cz - cp.z));
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const x = tmp[i * 8] + shift;
+      const z = tmp[i * 8 + 1];
+      V3.set(x, 0, z).project(cam);
+      if (V3.z > 1) continue; // behind the camera
+      const sx = (V3.x * 0.5 + 0.5) * this.vpW;
+      const sy = (0.5 - V3.y * 0.5) * this.vpH;
+      // half extent of the letter in px at its own distance (tilted view: far letters are smaller)
+      const kpp = Math.max(1e-6, Math.hypot(x - cp.x, cp.y, z - cp.z) * pxA);
+      const r = (tmp[i * 8 + 3] * 0.55) / kpp;
+      minX = Math.min(minX, sx - r);
+      maxX = Math.max(maxX, sx + r);
+      minY = Math.min(minY, sy - r);
+      maxY = Math.max(maxY, sy + r);
+    }
+    if (!(minX < maxX)) return { box: null, fogged };
+    const m = 40;
+    if (maxX < -m || minX > this.vpW + m || maxY < -m || minY > this.vpH + m) return { box: null, fogged };
+    return { box: [minX, minY, maxX, maxY], fogged };
+  }
+
+  /**
+   * Screen rects of the HUD (top cartouche, corner buttons, notices...): the canvas' sibling overlays,
+   * walked down to their visible, not-screen-sized pieces. Names never sit under them.
+   */
+  private pollHud(canvas: HTMLCanvasElement): void {
+    const root = canvas.parentElement;
+    if (!root) return;
+    const cr = canvas.getBoundingClientRect();
+    const vw = cr.width;
+    const vh = cr.height;
+    const out: Box[] = [];
+    const walk = (el: Element, depth: number) => {
+      for (const c of Array.from(el.children)) {
+        if (c === canvas || out.length > 80) continue;
+        const r = c.getBoundingClientRect();
+        const small = r.width < vw * 0.5 && r.height < vh * 0.55;
+        if (small) {
+          if (r.width < 2 || r.height < 2) continue;
+          const cs = getComputedStyle(c);
+          if (cs.visibility === "hidden" || cs.display === "none" || parseFloat(cs.opacity) < 0.05) continue;
+          // off the canvas entirely
+          if (r.right < cr.left || r.left > cr.right || r.bottom < cr.top || r.top > cr.bottom) continue;
+          out.push([r.left - cr.left, r.top - cr.top, r.right - cr.left, r.bottom - cr.top]);
+        } else if (depth < 4) walk(c, depth + 1);
+      }
+    };
+    walk(root, 0);
+    const key = out.map((b) => b.map((x) => Math.round(x / 4)).join(",")).join(";");
+    if (key !== this.hudKey) {
+      this.hudKey = key;
+      this.hud = out;
+      this.dirty = true;
+    }
+  }
+
+  /** Screen point of a scene point (CSS px) on the world copy nearest the view; false when off screen. */
+  private toScreen(x: number, z: number, view: LabelView, out: [number, number]): boolean {
+    const cam = this.cam;
+    if (!cam) return false;
+    x += Math.round((view.cx - x) / W) * W;
+    V3.set(x, 0, z).project(cam);
+    if (V3.z > 1) return false;
+    out[0] = (V3.x * 0.5 + 0.5) * this.vpW;
+    out[1] = (0.5 - V3.y * 0.5) * this.vpH;
+    return out[0] > -60 && out[0] < this.vpW + 60 && out[1] > -60 && out[1] < this.vpH + 60;
+  }
+
+  /** Map marks on screen this layout: the HUD, Nascente medallions / monuments, town and capital standards. */
+  private buildObstacles(view: LabelView): void {
+    const obs: Obstacle[] = [];
+    for (const b of this.hud) obs.push({ b, w: Infinity });
+    const sp: [number, number] = [0, 0];
+    const kmpp = Math.max(view.kmpp, 1e-6);
+    // lume/fx.ts: medallion px = (15 + 9 power) * mix(0.85, 1, lumeViewScale()), quad half-size 0.8 of it
+    const viewScale = Math.min(1.15, Math.max(0.62, this.vpH / 720));
+    const medScale = 0.85 + 0.15 * viewScale;
+    for (const s of this.sites) {
+      if (this.fogOn && !this.exploredAt(s.x, s.z)) continue;
+      if (!this.toScreen(s.x, s.z, view, sp)) continue;
+      // the visible disc is ~3/4 of the quad, floating a few px above the site; up close the fixed-size
+      // monument itself (~30 km across) is what must stay readable
+      const med = (15 + 9 * s.power) * medScale * 0.8 * 0.75;
+      const mon = 15 / kmpp;
+      const r = Math.max(med, mon);
+      const cy = sp[1] - (med >= mon ? 8 : 0);
+      obs.push({ b: [sp[0] - r, cy - r, sp[0] + r, cy + r], w: 3 });
+    }
+    const st = this.getSettlements();
+    if (st) {
+      const foot = [3, 5, 8, 12, 18];
+      for (let i = 0; i < st.count; i++) {
+        const stage = st.stage[i];
+        const cap = (st.flags[i] & SETTLEMENT_FLAG.capital) !== 0;
+        if (stage < 2 && !cap) continue;
+        // the standard only stands while the miniature is too small to read (cities/marks.ts)
+        if (foot[Math.min(4, stage)] / kmpp >= 44) continue;
+        project(st.lon[i], st.lat[i], XZ);
+        if (this.fogOn && !this.exploredAt(XZ.x, XZ.z)) continue;
+        if (!this.toScreen(XZ.x, XZ.z, view, sp)) continue;
+        // gonfalon: centred 1.05 half-heights above the town (cities/marks.ts)
+        const px = 4.2 + stage * 1.6 + (cap ? 2 : 0);
+        const cy = sp[1] - 1.05 * px;
+        obs.push({ b: [sp[0] - px * 0.85, cy - px * 1.35, sp[0] + px * 0.85, cy + px * 1.2], w: cap ? 2 : 1 + 0.25 * stage });
+      }
+    }
+    this.obstacles = obs;
+  }
+
+  /** Cost of a name box over the map marks (overlap share x weight); Infinity under the HUD (VIPs: high). */
+  private obstacleCost(b: Box, vip: boolean, screen: boolean): number {
+    let c = 0;
+    // a screen-sized name (band, pinned realm) is never cut by the viewport edge
+    if (screen && (b[0] < 2 || b[1] < 2 || b[2] > this.vpW - 2 || b[3] > this.vpH - 2)) {
+      if (!vip) return Infinity;
+      c += 40;
+    }
+    for (const o of this.obstacles) {
+      const q = o.b;
+      const ox = Math.min(b[2], q[2]) - Math.max(b[0], q[0]);
+      const oy = Math.min(b[3], q[3]) - Math.max(b[1], q[1]);
+      if (ox <= 0 || oy <= 0) continue;
+      if (o.w === Infinity) {
+        if (!vip) return Infinity;
+        c += 40;
+        continue;
+      }
+      c += o.w * (0.25 + Math.min(1, (ox * oy) / Math.max(1, (q[2] - q[0]) * (q[3] - q[1]))));
+    }
+    return c;
+  }
+
+  /** First, middle and last letters of a laid name all over its own realm. */
+  private insideOwn(v: Variant, id: number): boolean {
+    for (const i of [0, v.n >> 1, v.n - 1]) {
+      if (this.ownerAt(v.letters[i * 8], v.letters[i * 8 + 1]) !== id) return false;
+    }
+    return true;
+  }
+
+  /** The variant moved `k` line heights across its baseline (down on screen for k > 0). */
+  private nudged(base: Variant, k: number, view: LabelView): Variant {
+    if (k === 0 || base.n === 0) return base;
+    const src = base.letters;
+    const letters = src.slice();
+    const line = src[3] * this.atlas.capRatio * 1.45 * k;
+    // one rigid shift across the name's chord (per-letter normals would fan a curved name apart)
+    const last = (base.n - 1) * 8;
+    const a = base.n > 1 ? Math.atan2(src[last + 1] - src[1], src[last] - src[0]) : src[2];
+    const dx = -Math.sin(a) * line;
+    const dz = Math.cos(a) * line;
+    for (let i = 0; i < base.n; i++) {
+      letters[i * 8] += dx;
+      letters[i * 8 + 1] += dz;
+    }
+    const { box, fogged } = this.measure(letters, base.n, view);
+    return { letters, n: base.n, screen: base.screen, box, fogged, nudge: k };
+  }
+
   private layout(view: LabelView): void {
     this.dirty = false;
     const P = this.aPos.array as Float32Array;
     const G = this.aGlyph.array as Float32Array;
     const T = this.aTint.array as Float32Array;
     const placed: Placed[] = [];
-    const store: Float32Array[] = [];
-    const screenOf: boolean[] = [];
     for (const l of this.labels.values()) {
-      const { n, screen } = this.place(l, view);
-      if (!n) continue;
-      const tmp = this.tmp.slice(0, n * 8);
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
-      for (let i = 0; i < n; i++) {
-        const r = tmp[i * 8 + 3] * 0.55;
-        minX = Math.min(minX, tmp[i * 8] - r);
-        maxX = Math.max(maxX, tmp[i * 8] + r);
-        minZ = Math.min(minZ, tmp[i * 8 + 1] - r);
-        maxZ = Math.max(maxZ, tmp[i * 8 + 1] + r);
+      const vars: Variant[] = [];
+      const texts = l.band && l.short && l.short !== l.text ? [l.text, l.short] : [l.text];
+      for (const text of texts) {
+        const { n, screen } = this.place(l, view, text);
+        if (!n) continue;
+        const letters = this.tmp.slice(0, n * 8);
+        const { box, fogged } = this.measure(letters, n, view);
+        vars.push({ letters, n, screen, box, fogged, nudge: 0 });
       }
+      if (!vars.length) continue;
+      const tier = l.band ? 0 : 1e8 * (l.style + 1);
+      // population first (area for data without it); names already shown keep their place (hysteresis)
+      const weight = (l.pop > 0 ? l.pop : l.area * 200) * (l.showT === 1 ? 1.35 : 1);
       const prio =
         (l.id === view.follow ? 4e9 : 0) +
         (l.id === view.selected ? 2e9 : 0) +
-        (screen && !l.band ? 1e9 : 0) +
-        (l.band ? 0 : 1e8 * (l.style + 1)) +
-        l.area;
-      placed.push({ l, n0: store.length, n1: n, minX, maxX, minZ, maxZ, prio });
-      store.push(tmp);
-      screenOf.push(screen);
+        (vars[0].screen && !l.band ? 1e9 : 0) +
+        tier +
+        Math.min(weight, 9e7);
+      placed.push({ l, v: vars, prio });
     }
-    // collisions: higher priority wins, the loser fades out (a gap of ~0.15 em keeps names apart)
-    const order = placed.map((_, i) => i).sort((a, b) => placed[b].prio - placed[a].prio);
-    const kept: Placed[] = [];
-    for (const i of order) {
-      const p = placed[i];
-      const pad = 0.15 * (store[p.n0][3] || 0);
-      let hit = false;
-      if (p.l.alive) {
-        for (const q of kept) {
-          if (p.minX - pad < q.maxX && p.maxX + pad > q.minX && p.minZ - pad < q.maxZ && p.maxZ + pad > q.minZ) {
-            hit = true;
-            break;
+    // collisions in screen space: higher priority wins; a band tries its bare name; losers fade out
+    placed.sort((a, b) => b.prio - a.prio);
+    const kept: Box[] = [];
+    const g = LABEL_GAP_PX;
+    const hits = (b: Box) => {
+      for (const q of kept) if (b[0] - g < q[2] && b[2] + g > q[0] && b[1] - g < q[3] && b[3] + g > q[1]) return true;
+      return false;
+    };
+    const chosen = new Map<Label, Variant>();
+    this.buildObstacles(view);
+    for (const p of placed) {
+      const l = p.l;
+      const vip = l.id === view.follow || l.id === view.selected;
+      let want = l.alive;
+      // bands are only their camp icon in the Atlas (the followed / selected one keeps its name)
+      if (l.band && !vip && this.bandK <= 0.01) want = false;
+      let pick: Variant | null = null;
+      let pickVi = 0;
+      if (want) {
+        // names keep clear of each other (hard), of the HUD (hard) and of map marks - Nascente medallions,
+        // town standards - (soft): nudged a line or two across the baseline; the nudge it sits at goes first
+        const order = l.nudge === 0 ? NUDGES : [l.nudge, ...NUDGES.filter((k) => k !== l.nudge)];
+        let bestScore = Infinity;
+        search: for (let vi = 0; vi < p.v.length; vi++) {
+          const base = p.v[vi];
+          // nothing is written over the unexplored cloud sea
+          if (base.fogged > 0.12) continue;
+          for (const k of order) {
+            const vr = this.nudged(base, k, view);
+            if (vr.fogged > 0.12) continue;
+            // a name written on the land stays inside its own realm when nudged
+            if (k !== 0 && !vr.screen && !this.insideOwn(vr, l.id)) continue;
+            if (!vr.box) {
+              pick = vr;
+              pickVi = vi;
+              break search;
+            }
+            if (hits(vr.box)) continue;
+            const c = this.obstacleCost(vr.box, vip, vr.screen);
+            if (c === 0) {
+              pick = vr;
+              pickVi = vi;
+              break search;
+            }
+            const score = c + vi * 0.8 + Math.abs(k) * 0.2 + (k === l.nudge ? 0 : 0.15);
+            if (score < bestScore) {
+              bestScore = score;
+              pick = vr;
+              pickVi = vi;
+            }
           }
         }
       }
-      const showT = hit ? 0 : 1;
-      if (p.l.showT !== showT) {
-        p.l.showT = showT;
+      if (pick) {
+        if (pick.box) kept.push(pick.box);
+        const short = pickVi > 0;
+        if (short !== l.useShort || pick.nudge !== l.nudge) {
+          // switching between the full and the bare name, or moving off a mark: written in anew (no pop)
+          l.useShort = short;
+          l.nudge = pick.nudge;
+          l.show = 0;
+          this.dirty = true;
+        }
+        chosen.set(l, pick);
+      } else {
+        // fading out: keep drawing the variant it showed last
+        chosen.set(l, this.nudged((l.useShort && p.v[1]) || p.v[0], l.nudge, view));
+      }
+      const showT = pick ? 1 : 0;
+      if (l.showT !== showT) {
+        l.showT = showT;
         this.dirty = true;
       }
-      if (!hit && p.l.alive) kept.push(p);
     }
     let n = 0;
-    for (let pi = 0; pi < placed.length; pi++) {
-      const p = placed[pi];
+    for (const p of placed) {
       const l = p.l;
-      const a = l.alpha * l.show * (l.modeFade * l.modeFade);
+      const vr = chosen.get(l);
+      if (!vr) continue;
+      const bandA = l.band && l.id !== view.follow && l.id !== view.selected ? this.bandK : 1;
+      const a = l.alpha * l.show * (l.modeFade * l.modeFade) * bandA;
       if (a <= 0.002) continue;
-      const tmp = store[p.n0];
-      const styleCode = l.style + (screenOf[pi] ? 10 : 0);
-      for (let i = 0; i < p.n1 && n < MAX_LETTERS; i++) {
+      const tmp = vr.letters;
+      const styleCode = l.style + (vr.screen ? 10 : 0);
+      for (let i = 0; i < vr.n && n < MAX_LETTERS; i++) {
         P[n * 4] = tmp[i * 8];
         P[n * 4 + 1] = tmp[i * 8 + 1];
         P[n * 4 + 2] = tmp[i * 8 + 2];
@@ -661,6 +1001,11 @@ export class Labels {
     this.aPos.needsUpdate = true;
     this.aGlyph.needsUpdate = true;
     this.aTint.needsUpdate = true;
+  }
+
+  /** Debug: HUD rects and map-mark obstacle count of the last layout. */
+  debugInfo(): Record<string, unknown> {
+    return { hud: this.hud.map((b) => b.map(Math.round)), obstacles: this.obstacles.length };
   }
 
   /** First glyph of a name (for the stamp's embossed initial). */

@@ -8,6 +8,13 @@ void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   wp.y = 0.0;
   vWorld = wp.xyz;
+  // Scale the plane toward the camera by a few px worth of depth (same screen position: a uniform
+  // scaling about the eye maps the plane to a plane). Coarse terrain triangles that straddle the
+  // coast (phones, dynamic resolution) poke a little above y = 0 where the SDF already says sea; the
+  // sea now covers them, so the coastline is always the SDF's smooth line instead of a staircase of
+  // mesh facets. Over land the sea fragment discards, so nothing on land is ever covered.
+  float k = uPxAngle * mix(3.0, 1.5, smoothstep(700.0, 250.0, uWidthKm));
+  wp.xyz = uCameraPos + (wp.xyz - uCameraPos) * (1.0 - k);
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;

@@ -13,6 +13,9 @@ const boxes: [string, number, number, number, number][] = [
   ["Nilo (vale+delta)", 29.5, 33.5, 22, 31.6],
   ["Mesopotâmia", 42, 48.5, 29.5, 37],
   ["Indo", 66, 74, 23.5, 33],
+  ["Ganges", 77, 89, 22, 30],
+  ["Huang He", 108, 119, 33, 38],
+  ["Yangtzé", 111, 122, 28, 32.5],
   ["Amu Dária", 58, 62, 37, 43.5],
   ["Bacia de Paris", 0, 5, 47, 50],
 ];

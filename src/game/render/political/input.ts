@@ -5,7 +5,7 @@ export type PolityLite = Pick<
   PolityInfo,
   "id" | "name" | "shortName" | "color" | "stage" | "cultureId" | "lume" | "unrest" | "label"
 > &
-  Partial<Pick<PolityInfo, "capitalLon" | "capitalLat" | "area">>;
+  Partial<Pick<PolityInfo, "capitalLon" | "capitalLat" | "area" | "pop">>;
 
 export interface PoliticalInput {
   /** Changes whenever new data arrives. */

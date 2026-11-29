@@ -15,7 +15,7 @@ import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
 import { noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
 import { SimClient } from "@/game/sim/SimClient";
-import { BIRTH_EVENT_TYPES, SILENCE_DAY } from "@/game/sim/types";
+import { BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W } from "@/game/sim/types";
 import { BASE_PATH } from "@/game/core/paths";
 import { registerServiceWorker } from "@/game/pwa/registerSW";
 import TitleScreen from "./TitleScreen";
@@ -46,6 +46,67 @@ interface Core {
 const SILENCE_SWEEP_SECONDS = 30;
 /** Real ms the clock waits for the worker's first snapshot before running free (a broken worker must not freeze the game). */
 const SIM_READY_HOLD_MS = 10 * 60 * 1000;
+
+/** Real seconds between two "reveal" sounds (the cloud sea opening, GDD §9 "com som de vento e papel"). */
+const REVEAL_GAP_S = 2;
+/** Newly explored area (in equator-cell equivalents) below which an opening stays silent… */
+const REVEAL_MIN_CELLS = 4;
+/** …and at which the sound reaches its fullest gust (~a whole region opening at once). */
+const REVEAL_FULL_CELLS = 3000;
+
+/**
+ * Watches SimSnapshot.fog (explored mask, sent only when it changed) and measures how much of the
+ * cloud sea just opened: Σ max(0, new − old)/255 weighted by cos(lat) (cells shrink toward the poles).
+ * Only openings count — a follow change or leaving "Revelar o mundo" shrinks the mask silently.
+ */
+class RevealMeter {
+  private prev: Uint8Array | null = null;
+  private pending = 0;
+  private lastAt = -Infinity;
+  private readonly rowW = new Float32Array(SIM_H);
+
+  constructor() {
+    for (let y = 0; y < SIM_H; y++) this.rowW[y] = Math.cos((((y + 0.5) / SIM_H) * 2 - 1) * (Math.PI / 2));
+  }
+
+  /** Fold a new mask in (copied: the buffer goes back to the worker's pool). */
+  feed(fog: Uint8Array): void {
+    if (fog.length !== SIM_CELLS) return;
+    const prev = this.prev;
+    if (!prev) {
+      // First mask seen: everything already explored counts as opening (the follow just began).
+      this.prev = fog.slice();
+      let sum = 0;
+      for (let y = 0; y < SIM_H; y++) {
+        let row = 0;
+        for (let i = y * SIM_W, e = i + SIM_W; i < e; i++) row += fog[i];
+        sum += row * this.rowW[y];
+      }
+      this.pending += sum / 255;
+      return;
+    }
+    let sum = 0;
+    for (let y = 0; y < SIM_H; y++) {
+      let row = 0;
+      for (let i = y * SIM_W, e = i + SIM_W; i < e; i++) {
+        const d = fog[i] - prev[i];
+        if (d > 0) row += d;
+      }
+      sum += row * this.rowW[y];
+    }
+    prev.set(fog);
+    this.pending += sum / 255;
+  }
+
+  /** Returns the sound's amount 0..1 when one is due now, else null. */
+  take(nowS: number): number | null {
+    if (nowS - this.lastAt < REVEAL_GAP_S || this.pending < REVEAL_MIN_CELLS) return null;
+    const a = Math.log(this.pending / REVEAL_MIN_CELLS) / Math.log(REVEAL_FULL_CELLS / REVEAL_MIN_CELLS);
+    this.pending = 0;
+    this.lastAt = nowS;
+    return Math.max(0, Math.min(1, a));
+  }
+}
 
 /** World seed: ?seed=A7F3, else a fresh 4-hex seed (main-thread randomness is fine: the sim only sees the text). */
 function readSeed(q: URLSearchParams | null): string {
@@ -144,6 +205,7 @@ export default function GameRoot() {
     const follow = { lineage: 0, capitals: [] as { lon: number; lat: number }[] };
     const followCtx: FollowContext = follow;
     const sfxGate = new SfxGate();
+    const revealMeter = new RevealMeter();
     let silenceT = -1;
     // Dev/screenshots: ?silencehold=0.45 freezes the Silêncio sweep at that point (never reaches the end).
     const holdRaw = Number(new URLSearchParams(window.location.search).get("silencehold") ?? "");
@@ -180,6 +242,7 @@ export default function GameRoot() {
           // into s, and those were already routed when that snapshot arrived.
           const events = s.events;
           const transfers = s.transfers;
+          if (s.fog) revealMeter.feed(s.fog);
           renderer?.pushSimSnapshot(s);
           if (s.follow.polityId !== followPolity || s.follow.lineageId !== followLineage) {
             followPolity = s.follow.polityId;
@@ -207,6 +270,9 @@ export default function GameRoot() {
             if (n) time.report(n);
           }
           for (const t of transfers) bus.emit("transfer", t);
+          // The cloud sea opening: wind and paper, at most every REVEAL_GAP_S, sized by the opening.
+          const reveal = revealMeter.take(nowS);
+          if (reveal !== null && silenceT === -1) audio.play("reveal", { amount: reveal });
         }),
         sim.onLag(({ lagDays }) =>
           bus.emit("simLag", { lagDays, effectiveDaysPerSecond: time.state.effectiveDaysPerSecond }),

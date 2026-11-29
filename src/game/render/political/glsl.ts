@@ -138,7 +138,28 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     wt[k] = sea ? 0.0 : bw[k];
   }
   float sumW = wt[0] + wt[1] + wt[2] + wt[3];
-  if (sumW < 1e-4) return col;
+  if (sumW < 1e-4) {
+    // a land pixel whose 4 nearest cells are all sea (islands, capes, ragged coasts): borrow the owner of
+    // the nearest land cell in the 4x4 ring so the coloured land follows the real coastline, never the
+    // sim-cell staircase. Each of the 4 slots takes one candidate (no border is drawn: same owner).
+    float bestD = 1e9; float bestO = 0.0; vec4 bestF = vec4(0.0); vec4 bestB = vec4(0.0);
+    for (int j = 0; j < 16; j++) {
+      ivec2 o = ivec2(j & 3, j >> 2) - ivec2(1);
+      ivec2 c = plWrapCell(i0 + o);
+      vec4 pb = texelFetch(tPoliticalB, c, 0);
+      vec4 fv = texelFetch(tSimField, c, 0);
+      float id = floor(fv.r * 255.0 + 0.5) + 256.0 * floor(fv.g * 255.0 + 0.5);
+      if (id == 0.0 && pb.a < 0.5) continue;
+      float d = length(vec2(o) - f);
+      if (d < bestD) { bestD = d; bestO = id; bestF = fv; bestB = pb; }
+    }
+    if (bestD > 2.2) return col;
+    for (int k = 0; k < 4; k++) {
+      ow[k] = bestO; ct[k] = bestF.b; fl[k] = int(bestF.a * 255.0 + 0.5); bb[k] = bestB;
+      wt[k] = 0.25; bw[k] = 0.25;
+    }
+    sumW = 1.0;
+  }
 
   // top and second owner by summed weight
   float top = -1.0, topW = -1.0, sec = -1.0, secW = -1.0;
@@ -199,6 +220,13 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
   float colAny = slotAny > 0.0 ? smoothstep(0.0, 1.0, ia.b) : 1.0;
 
   float zoomK = smoothstep(9000.0, 1200.0, uWidthKm);   // 0 Atlas … 1 Campo
+  // GDD §2 (2026-11-29): at close zoom the realm colour recedes to the border — the interior wash fades
+  // out from late Campanha into Campo so the ground shows its real terrain; only the ink line and a soft
+  // pigment band just inside the border remain.
+  float closeK = 1.0 - smoothstep(700.0, 2600.0, uWidthKm);   // 0 Atlas/Campanha … 1 Campo
+  float interior = 1.0 - closeK;
+  // political paint never lies on water: fade it on the shore (land mask + a pixel or so of beach)
+  float shore = smoothstep(0.35, 1.0, land) * smoothstep(-0.2, 0.6, coastSdfKm(ll) / max(kmpp, 1e-4));
   vec3 ink = srgb2lin(vec3(0.17, 0.115, 0.09));
   float sel = uPoliticalParams.x > 0.0 && (top == uPoliticalParams.x || sec == uPoliticalParams.x) ? uPoliticalParams.y : 0.0;
   vec3 gold = srgb2lin(vec3(1.0, 0.80, 0.38));
@@ -213,40 +241,44 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
       C = mix(Cold, C, colP);
     }
     // ---- watercolour wash (OKLab: keep the terrain's luminance/relief, turn its hue toward the realm's) ----
-    float pool = 1.0 - clamp(dPx / 8.0, 0.0, 1.0);
+    float bandPx = mix(8.0, 13.0, closeK);
+    float pool = 1.0 - clamp(dPx / bandPx, 0.0, 1.0);
     pool = pool * pool * (1.6 - 0.6 * pool);
     pool *= smoothstep(0.3, 0.7, ia.a);   // during a transfer, pigment pools only where the crack / ink front has arrived
     float rim = smoothstep(0.6, 1.6, dPx) * (1.0 - smoothstep(2.2, 4.5, dPx)) * smoothstep(0.3, 0.7, ia.a);
     float coastPx = max(coastSdfKm(ll), 0.0) / max(kmpp, 1e-4);
-    float coastPool = (1.0 - smoothstep(0.0, 6.0, coastPx)) * 0.55;
+    float coastPool = (1.0 - smoothstep(0.0, 6.0, coastPx)) * 0.55 * interior * interior;
     float wash = worldFbm(xz, 0.5, 451);
     float grain = plGrain(xz, kmpp, 457);
     float aIn = mix(0.66, 0.4, zoomK) * (uPoliticalParams.w > 0.0 ? uPoliticalParams.w : 1.0);
+    // soft inner band (~40 px) that survives the close-zoom fade, feathered by the wash noise
+    float inner = 1.0 - smoothstep(bandPx * 0.6, bandPx * (3.2 + 1.6 * wash), dPx);
+    aIn *= mix(1.0, 0.55 * inner, closeK);
     float a = aIn * (0.8 + 0.4 * wash) + 0.45 * max(pool, coastPool) + 0.15 * rim;
     a *= mix(0.65, 1.0, smoothstep(0.04, 0.4, ctrlTop));           // the ink thins at the frontier
     a *= 0.85 + 0.3 * grain;
     // the stamp's wet front: darker pigment riding the edge of the spreading ink
     float ring = slot > 0.0 && !crack ? lineP * (1.0 - colP) * 4.0 : 0.0;
     a += 0.35 * clamp(ring, 0.0, 1.0);
-    a = clamp(a, 0.0, 0.95) * vis * oldPaint;
+    a = clamp(a, 0.0, 0.95) * vis * oldPaint * shore;
     float wet = ia.g * ia.g;
     col = plWash(col, C, a, pool, rim * (0.6 + 0.8 * grain), wet);
 
     // ---- contested hatch ----
     float hatch = plHatch(xz + (vec2(worldNoise(xz, 4.0, 461), worldNoise(xz, 4.0, 463)) - 0.5) * 6.0 * kmpp, kmpp);
-    float hc = smoothstep(0.2, 0.55, contested) * hatch * 0.85 * vis;
+    float hc = smoothstep(0.2, 0.55, contested) * hatch * 0.85 * vis * shore * mix(1.0, 0.2 + 0.6 * inner, closeK);
     col = mix(col, mix(ink, C * 0.4, 0.45), hc);
 
     // ---- emissive bits (added after lighting) ----
     float edgeW = 1.0 - smoothstep(0.0, 12.0, dPx);
-    plEmit += (C * 0.7 + vec3(0.10, 0.08, 0.05)) * wet * (0.2 + 0.8 * edgeW) * 0.55 * vis;
+    plEmit += (C * 0.7 + vec3(0.10, 0.08, 0.05)) * wet * (0.2 * interior + 0.8 * edgeW) * 0.55 * vis * shore;
     float pulse = 0.5 + 0.5 * sin(uAnimTime * 2.1 + worldNoise(xz, 1.0, 491) * 6.2832);
-    plEmit += vec3(1.0, 0.30, 0.09) * smoothstep(0.2, 0.7, unrest) * (0.025 + 0.09 * pulse) * (0.35 + 0.65 * pool) * vis;
+    plEmit += vec3(1.0, 0.30, 0.09) * smoothstep(0.2, 0.7, unrest) * (0.025 + 0.09 * pulse) * (0.35 * mix(interior, inner, 0.5) + 0.65 * pool) * vis * shore;
     plEmit += C * clamp(ring, 0.0, 1.0) * 0.35 * vis;
     if (uPoliticalParams.z > 0.0) {
       // Lume mode: gold heat breathes on the land of Lume-rich polities (palette already gold-ramped)
       float heat = smoothstep(0.35, 0.9, tkLuma(C) * 1.6) * uPoliticalParams.z;
-      plEmit += gold * heat * (0.05 + 0.05 * pulse) * (0.4 + 0.6 * pool) * vis;
+      plEmit += gold * heat * (0.05 + 0.05 * pulse) * (0.4 * mix(interior, inner, 0.5) + 0.6 * pool) * vis * shore;
     }
   }
 
@@ -281,8 +313,8 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     lineCol = mix(lineCol, gold, sel);
     float shimmer = 0.75 + 0.25 * sin(uRealTime * 2.4 + dot(xz, vec2(0.002, 0.003)) + uGyro.x * 2.0);
     plEmit += gold * line * sel * 0.55 * shimmer * vis;
-    col = mix(col, lineCol, line * 0.9 * vis * smoothstep(0.0, 0.5, land));
-    plLine = line * vis;
+    col = mix(col, lineCol, line * 0.9 * vis * shore);
+    plLine = line * vis * shore;
   }
   return col;
 }

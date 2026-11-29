@@ -15,6 +15,7 @@ import { HALF_W, RENDER_ORDER, Z_NORTH, Z_SOUTH } from "../core/contract";
 import { BASE_CELL_KM, BASE_CELLS, MAX_LEVEL, STRIDE, TILE, TileCache, type Tile } from "./scatter";
 import { buildSpecies, SPECIES_COUNT, type SpeciesDef } from "./species";
 import { SHADOW_FRAG, SHADOW_VERT, TREE_FRAG, TREE_VERT } from "./shaders";
+import { townUniforms } from "../water/town";
 
 /** Per-tier knobs. */
 const TIER: Record<Quality, { cellMul: number; maxInstances: number; genMs: number; shadows: boolean }> = {
@@ -25,9 +26,10 @@ const TIER: Record<Quality, { cellMul: number; maxInstances: number; genMs: numb
 
 /**
  * Tree height (CSS px, heightMul 1) by visible width: a fine painted texture of small miniatures at
- * Campanha (~6–10 px), growing toward the Campo floor (~22 px at 150 km).
+ * Campanha (~6–10 px), growing through the Campo (~22 px at 150 km, ~25 px at the 50 km floor).
  */
 const TREE_PX: [number, number][] = [
+  [50, 25],
   [150, 22],
   [300, 18],
   [700, 13],
@@ -54,6 +56,7 @@ const treePxForWidth = (w: number) => lerpLog(TREE_PX, w);
  * ~2500 km out so the terrain's painted canopy tint carries the forest and rivers stay readable.
  */
 const SPACING: [number, number][] = [
+  [50, 0.8],
   [150, 0.8],
   [1200, 0.85],
   [2000, 1.35],
@@ -67,6 +70,8 @@ const SPACING: [number, number][] = [
  * are already a few px.
  */
 const CAP_KM: [number, number][] = [
+  [50, 1.0],
+  [90, 2.0],
   [150, 4.2],
   [900, 4.4],
   [1500, 6],
@@ -146,6 +151,7 @@ export class VegetationLayer implements RenderLayer {
     uZoomFade: { value: 1 },
     uLevelOut: { value: LEVEL_OUT },
     uTreeCapKm: { value: 4 },
+    ...townUniforms(),
   };
   /** Stats for the dev overlay / report. */
   stats = { instances: 0, tiles: 0, cached: 0, triangles: 0, genMs: 0 };

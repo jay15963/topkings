@@ -29,11 +29,12 @@ const QUAD = "2.6";
 
 export const MARK_VERT = LUME_GLSL + SLOT_GLSL + /* glsl */ `
 attribute vec4 iA;   // slot, stage, capital, growAt (uAnimTime s; -1e6 = no pop)
-attribute vec4 iB;   // seed, 0, 0, 0
+attribute vec4 iB;   // seed, shownAt, hiddenAt (uAnimTime s: declutter fades), 0
 varying vec2 vQ;
 flat varying vec4 vInfo;   // stage, capital, pop 0..1 (1 = settled), night
 flat varying vec3 vCiv;
 varying float vA;
+varying float vBudget;
 void main() {
   vec4 s0 = markSlot(iA.x, 0);
   vec4 s1 = markSlot(iA.x, 1);
@@ -46,9 +47,12 @@ void main() {
   float foot = stage < 0.5 ? 3.0 : stage < 1.5 ? 5.0 : stage < 2.5 ? 8.0 : stage < 3.5 ? 12.0 : 18.0;
   float footPx = foot / max(kmpp, 1e-5);
   float a = (1.0 - smoothstep(26.0, 44.0, footPx)) * (1.0 - gessoAt(ll));
+  // the screen-space declutter fades standards in and out (no popping while zooming)
+  a *= smoothstep(0.0, 0.45, uAnimTime - iB.y) * (1.0 - smoothstep(0.0, 0.45, uAnimTime - iB.z));
   if (a < 0.01) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
   // half-height in CSS px by stage; capitals a little taller
-  float px = 4.2 + stage * 1.6 + iA.z * 2.0;
+  // smaller toward the whole-world Atlas, where many realms share the screen
+  float px = (4.2 + stage * 1.6 + iA.z * 2.0) * mix(1.0, 0.74, smoothstep(2.5, 12.0, kmpp));
   // stage-up pop: 1.6 → 1 with a damped bounce
   float pop = clamp((uAnimTime - iA.w) / 2.4, 0.0, 1.0);
   float scale = 1.0 + 0.6 * exp(-pop * 5.0) * cos(pop * 14.0) * step(pop, 0.999);
@@ -58,7 +62,11 @@ void main() {
   float s = px * kmpp;
   vec3 world = wp + (right * q.x * scale + up * (q.y * scale + 1.05)) * s;
   vQ = q;
-  vInfo = vec4(stage, iA.z, pop, 1.0 - daylightAt(ll));
+  // night: the candle glow shares the region's light budget (near / wide, by zoom), so crowded
+  // heartlands stay a field of warm points instead of one white-gold mass
+  float budget = mix(s0.w, s1.w, smoothstep(1.5, 8.0, kmpp));
+  vInfo = vec4(stage, iA.z, pop, (1.0 - daylightAt(ll)));
+  vBudget = budget;
   vCiv = srgb2lin(s1.rgb);
   vA = a;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
@@ -70,6 +78,7 @@ varying vec2 vQ;
 flat varying vec4 vInfo;
 flat varying vec3 vCiv;
 varying float vA;
+varying float vBudget;
 vec3 mkC(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 float sdBox(vec2 p, vec2 b) { vec2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
 // The standard's shape (negative inside) and which part: 0 fill, 1 rod/pole (gold), 2 crown.
@@ -138,7 +147,7 @@ void main() {
   float ring = (1.0 - smoothstep(0.0, 0.1 + aa, abs(length(p - vec2(0.0, 0.1)) - ringR))) * (1.0 - pop) * step(pop, 0.999);
   // ---- candle glow at night (additive, at the town's foot) ----
   float r = length((p - vec2(0.0, -1.05)) * vec2(1.0, 1.6));
-  float glow = night * exp(-r * r * 1.6) * (0.35 + 0.22 * stage + 0.3 * cap);
+  float glow = night * exp(-r * r * 1.6) * (0.35 + 0.22 * stage + 0.3 * cap) * vBudget;
   float a = body + shadow;
   vec3 rgb = col * body + vec3(0.02, 0.015, 0.03) * shadow;
   vec3 add = mkC(255., 178., 96.) * glow * 1.6 + gold * ring * 2.0;

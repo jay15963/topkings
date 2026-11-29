@@ -1,9 +1,27 @@
 /** Vegetation shaders: zoom-scaled faceted miniatures with wind, seasons, snow and drop shadows. */
 import { WORLD_GLSL } from "../core/contract";
 import { GESSO_GLSL } from "../fog/glsl";
+import { TOWN_GLSL } from "../water/town";
+
+/**
+ * Near a town the trees shrink to the houses' scale (orchards and copses beside the walls, not giant
+ * crowns): within VEG_TOWN_BLEND_KM beyond the clearing edge a heightMul-1 tree is capped at
+ * VEG_TOWN_TREE_KM (scene km; a house is ~0.5 km wide and ~0.25–0.35 km tall after the relief
+ * exaggeration), easing back to the normal artistic size farther out. Only where houses are visible.
+ */
+const VEG_TOWN_GLSL = /* glsl */ `
+#define VEG_TOWN_TREE_KM 0.28
+#define VEG_TOWN_BLEND_KM 9.0
+float vegTownCap(vec2 ll, float h) {
+  vec2 t = townAt(ll);
+  if (t.y <= 0.0) return h;
+  float k = smoothstep(VEG_TOWN_BLEND_KM, 1.0, t.x - t.y) * smoothstep(700.0, 250.0, uWidthKm) * uSettleClear;
+  return mix(h, min(h, VEG_TOWN_TREE_KM), k);
+}
+`;
 
 /** Per-instance presence: level crossfade (sprouting), global Atlas fade and birth growth. */
-const VEG_COMMON = /* glsl */ `
+const VEG_COMMON = TOWN_GLSL + VEG_TOWN_GLSL + /* glsl */ `
 attribute vec4 iA;   // x, z, cellKm, birth (uRealTime s)
 attribute vec4 iB;   // rnd, size multiplier, (tree) Tmean °C / (shadow) crown radius, (tree) Tamp / (shadow) crown height
 attribute vec4 iC;   // lat, moisture, fx (>0 Ermo, <0 savanna), raw elevation km
@@ -15,6 +33,8 @@ uniform float uTreeCapKm; // world-size cap of a heightMul-1 tree, km
 
 // heightMul-1 tree height (km) at a point of the given km/px
 float vegTreeKm(float kmpp) { return min(uTreePx * kmpp, uTreeCapKm); }
+// ... and capped to the houses' scale near towns
+float vegTreeKmAt(float kmpp, vec2 ll) { return vegTownCap(ll, vegTreeKm(kmpp)); }
 
 float vegEaseBack(float s) {
   float c = 1.9;
@@ -73,7 +93,7 @@ void main() {
   vec2 ll = vec2(degrees(xz.x / TK_R), iC.x);
   vec3 base = vec3(xz.x, groundKmLL(xz, ll) * uExaggeration, xz.y);
   float kmpp = kmPerPixelAt(base);
-  float H = vegTreeKm(kmpp) * iB.y * vegEaseBack(s);
+  float H = vegTreeKmAt(kmpp, ll) * iB.y * vegEaseBack(s);
 
   // ---- local shape: random turn, wind sway ----
   vec3 p = position;
@@ -249,7 +269,7 @@ void main() {
   float kmpp0;
   float s = vegPresence(kmpp0);
   if (s <= 0.002) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
-  float H = vegTreeKm(kmpp0) * iB.y * vegEaseBack(s);
+  float H = vegTreeKmAt(kmpp0, vec2(degrees(iA.x / TK_R), iC.x)) * iB.y * vegEaseBack(s);
   float R = H * iB.z;
   vec2 away = -normalize(uKeyLightDir.xz);
   vec2 perp = vec2(-away.y, away.x);

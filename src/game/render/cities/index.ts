@@ -14,12 +14,13 @@ import * as THREE from "three";
 import type { FrameInfo, LayerContext, RenderLayer } from "../core/contract";
 import { RENDER_ORDER, project, unproject, W } from "../core/contract";
 import type { PolityInfo, SettlementBlock } from "../../sim/types";
-import { SETTLEMENT_FLAG, SETTLEMENT_STYLES } from "../../sim/types";
+import { SETTLEMENT_FLAG, SETTLEMENT_STAGE_POP, SETTLEMENT_STYLES } from "../../sim/types";
 import { buildBoxKit, buildFieldKit, buildPuffKit, buildRoundKit } from "./geometry";
-import { buildTownPlan, GEO_BOX, STAGE_FOOTPRINT_KM, type TownPlan } from "./layout";
-import { BUILD_FRAG, BUILD_VERT, FIELD_FRAG, FIELD_VERT, PUFF_FRAG, PUFF_VERT } from "./shaders";
+import { buildTownPlan, cityClearRadiusKm, GEO_BOX, MAT, STAGE_FOOTPRINT_KM, type TownPlan } from "./layout";
+import { BUILD_FRAG, BUILD_VERT, FIELD_FRAG, FIELD_VERT, GROUND_FRAG, GROUND_VERT, PUFF_FRAG, PUFF_VERT, SHADOW_FRAG, SHADOW_VERT } from "./shaders";
 import { FAKE_COLORS, fakeMode, fakeSettlements } from "./fake";
-import { RiverClearance } from "./rivers";
+import { CANAL_CLEAR_KM, RIVER_FAR, RIVER_NEAR, RiverClearance } from "./rivers";
+import { CLEAR_RADIUS_KM } from "../core/settleClear";
 import { MARK_FRAG, MARK_VERT } from "./marks";
 
 /** Map standards draw above the miniatures and the political fills, below stamps, the cloud sea and labels. */
@@ -28,6 +29,15 @@ const MARK_ORDER = RENDER_ORDER.politicalFx - 1;
 const SLOTS_PER_ROW = 256;
 const NEVER = 1e9;
 const LONG_AGO = -1e6;
+/** Town footprint on screen (px) above which mid / close-up detail is drawn. */
+const LOD1_PX = 26;
+const LOD2_PX = 110;
+/** Night-light budget: neighbourhood radius (km) over which lit towns share their glow. */
+const LIGHT_R_KM = 90;
+/** Same, for the Atlas standards' candle glows (fixed screen size: they crowd over a wider area). */
+const LIGHT_FAR_KM = 420;
+/** Standards fade in / out over this many seconds when the declutter adds or drops them. */
+const MARK_FADE_S = 0.45;
 
 interface Town {
   id: number;
@@ -53,6 +63,34 @@ interface Town {
   visible: boolean;
   /** Its estandarte is drawn (zoomed out: the miniature is too small to read). */
   marked: boolean;
+  /** Level of detail drawn (0 landmarks, 1 houses, 2 close-up). */
+  lod: number;
+  /** Night-light budget 0..1 (dense regions share it, so lights never merge into a white mass). */
+  light: number;
+  /** Night-light budget over a wide area (standards seen from the Atlas). */
+  lightFar: number;
+  /**
+   * The water layer surely narrows rivers to canals around this town (it owns the settlement mask
+   * cells there). Otherwise the plan keeps houses off the full river bed.
+   */
+  canal: boolean;
+  /** On-screen footprint px (draw priority when the instance budget is short). */
+  px: number;
+  /** Population progress inside its stage 0..1 (quantized): lots fill in, suburbs line the roads. */
+  fill: number;
+  prevFill: number;
+  fillAt: number;
+  /** Standard fade: shown since / hidden since (uAnimTime s) after screen-space decluttering. */
+  markOn: number;
+  markOff: number;
+}
+
+/** Population progress inside a stage, quantized to sixths (a plan change every ~10% of growth). */
+function fillOf(stage: number, pop: number): number {
+  const lo = SETTLEMENT_STAGE_POP[stage] ?? 0;
+  const hi = stage >= 4 ? lo * 2.5 : SETTLEMENT_STAGE_POP[stage + 1] ?? lo * 4;
+  const f = Math.max(0, Math.min(1, (pop - lo) / Math.max(1, hi - lo)));
+  return Math.floor(f * 6 + 1e-6) / 6;
 }
 
 /** A growable instanced batch (one InstancedBufferGeometry + named vec4 attributes). */
@@ -137,8 +175,18 @@ class CitiesLayer implements RenderLayer {
   private round: Batch;
   private fields: Batch;
   private puffs: Batch;
+  private grounds: Batch;
+  private shadows: Batch;
   private marks: Batch;
   private marksDirty = true;
+  /** Screen-space decluttering of the standards: last run (time, view) and the next fade-out end. */
+  private declutterAt = -1;
+  private declutterKmpp = 0;
+  private declutterX = 0;
+  private declutterZ = 0;
+  private declutterN = -1;
+  private marksEndAt = NEVER;
+  private v3 = new THREE.Vector3();
   private lastVersion = -1;
   private primed = false;
   private syncNo = 0;
@@ -178,6 +226,26 @@ class CitiesLayer implements RenderLayer {
       blendSrcAlpha: THREE.OneFactor,
       blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
+    const groundMat = mk(GROUND_VERT, GROUND_FRAG, {}, {
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    });
+    // soft contact shadows multiply the ground under and beside each building
+    const shadowMat = mk(SHADOW_VERT, SHADOW_FRAG, {}, {
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.DstColorFactor,
+      blendDst: THREE.ZeroFactor,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
+    });
     const B = ["iA", "iB", "iC", "iD"];
     this.box = new Batch(buildBoxKit(), B, boxMat, RENDER_ORDER.cities, "cities.box");
     this.round = new Batch(buildRoundKit(), B, roundMat, RENDER_ORDER.cities, "cities.round");
@@ -194,7 +262,10 @@ class CitiesLayer implements RenderLayer {
       blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
     this.marks = new Batch(buildPuffKit(), ["iA", "iB"], markMat, MARK_ORDER, "cities.marks");
-    for (const b of [this.fields, this.box, this.round, this.puffs, this.marks]) this.object.add(b.mesh);
+    // the town ground goes under the rivers (a river crossing the town stays visible, its banks bridged)
+    this.grounds = new Batch(buildFieldKit(14), ["iA", "iB", "iD"], groundMat, RENDER_ORDER.rivers - 1, "cities.grounds");
+    this.shadows = new Batch(buildPuffKit(), ["iA", "iB", "iD"], shadowMat, RENDER_ORDER.cities - 1, "cities.shadows");
+    for (const b of [this.grounds, this.fields, this.shadows, this.box, this.round, this.puffs, this.marks]) this.object.add(b.mesh);
   }
 
   private makeSlotTex(): THREE.DataTexture {
@@ -227,11 +298,11 @@ class CitiesLayer implements RenderLayer {
     d[o] = t.x;
     d[o + 1] = t.z;
     d[o + 2] = alive ? 1 : 0;
-    d[o + 3] = 0;
+    d[o + 3] = t.light;
     d[o + 4] = t.col[0] / 255;
     d[o + 5] = t.col[1] / 255;
     d[o + 6] = t.col[2] / 255;
-    d[o + 7] = 1;
+    d[o + 7] = t.lightFar;
   }
 
   // ---------------------------------------------------------------- data in
@@ -291,7 +362,18 @@ class CitiesLayer implements RenderLayer {
           seen: stamp,
           visible: false,
           marked: false,
+          lod: 0,
+          light: 1,
+          lightFar: 1,
+          canal: false,
+          px: 0,
+          fill: fillOf(stage, block.pop[i]),
+          prevFill: 0,
+          fillAt: LONG_AGO,
+          markOn: LONG_AGO,
+          markOff: LONG_AGO,
         };
+        t.prevFill = t.fill;
         // a town that arrives having just grown plays its last stage-up
         if (!this.primed && block.flags[i] & SETTLEMENT_FLAG.grew && stage > 0) t.prevStage = stage - 1;
         this.towns.set(id, t);
@@ -306,6 +388,19 @@ class CitiesLayer implements RenderLayer {
         if (block.style[i] !== t.style) {
           t.style = block.style[i];
           t.plan = null;
+          this.dirty = true;
+        }
+        if ((block.flags[i] ^ t.flags) & SETTLEMENT_FLAG.capital) {
+          t.plan = null;
+          this.dirty = true;
+        }
+        const fill = fillOf(stage, block.pop[i]);
+        if (fill !== t.fill) {
+          // a stage-up plays its own growth; a fill change inside a stage grows the new lots / suburbs
+          const stageUp = t.growAt === now;
+          t.prevFill = stageUp ? fill : t.fill;
+          t.fill = fill;
+          t.fillAt = stageUp ? LONG_AGO : now;
           this.dirty = true;
         }
         t.flags = block.flags[i];
@@ -335,6 +430,113 @@ class CitiesLayer implements RenderLayer {
       }
     }
     this.primed = true;
+    this.computeLightBudget();
+    this.computeCanals();
+  }
+
+  /**
+   * Night-light budget per town: lit towns in a crowded region share a fixed amount of glow, so a late
+   * era's dense heartland reads as many warm points instead of one blown-out white-gold mass.
+   */
+  private computeLightBudget(): void {
+    const near = this.budgetAt(LIGHT_R_KM);
+    const far = this.budgetAt(LIGHT_FAR_KM);
+    for (const t of this.towns.values()) {
+      const l = near.get(t) ?? 1;
+      const lf = far.get(t) ?? 1;
+      if (Math.abs(l - t.light) > 0.01 || Math.abs(lf - t.lightFar) > 0.01) {
+        t.light = l;
+        t.lightFar = lf;
+        this.writeSlot(t, true);
+      }
+    }
+  }
+
+  /**
+   * A town can count on the water layer's canal only where it wins the settlement clearance mask
+   * (core/settleClear.ts: per ~19.5 km cell the largest clearing disc wins): no other town with an
+   * equal or larger disc may reach its cells. Fake data has no mask at all.
+   */
+  private computeCanals(): void {
+    const real = !!this.ctx.sim.snapshot && this.ctx.sim.snapshot.settlements.count > 0;
+    const cell = 60;
+    const grid = new Map<number, Town[]>();
+    const key = (i: number, j: number) => (i + 4096) * 8192 + (j + 4096);
+    if (real) {
+      for (const t of this.towns.values()) {
+        const k = key(Math.floor(t.tx / cell), Math.floor(t.tz / cell));
+        let a = grid.get(k);
+        if (!a) grid.set(k, (a = []));
+        a.push(t);
+      }
+    }
+    for (const t of this.towns.values()) {
+      let ok = real;
+      if (ok) {
+        const ci = Math.floor(t.tx / cell);
+        const cj = Math.floor(t.tz / cell);
+        const mine = CLEAR_RADIUS_KM[t.stage] ?? 0;
+        search: for (let i = -1; i <= 1; i++) {
+          for (let j = -1; j <= 1; j++) {
+            for (const o of grid.get(key(ci + i, cj + j)) ?? []) {
+              if (o === t) continue;
+              const theirs = CLEAR_RADIUS_KM[o.stage] ?? 0;
+              if (theirs < mine) continue;
+              // their disc + one mask cell (~20 km) + our built radius
+              if (Math.hypot(o.tx - t.tx, o.tz - t.tz) < theirs + 21 + cityClearRadiusKm(4)) {
+                ok = false;
+                break search;
+              }
+            }
+          }
+        }
+      }
+      if (ok !== t.canal) {
+        t.canal = ok;
+        if (t.plan) {
+          t.plan = null;
+          this.dirty = true;
+        }
+      }
+    }
+  }
+
+  /** Share of glow each town keeps given its lit neighbours within `radius` km (1 = alone). */
+  private budgetAt(radius: number): Map<Town, number> {
+    const cell = radius;
+    const grid = new Map<number, Town[]>();
+    const key = (i: number, j: number) => (i + 4096) * 8192 + (j + 4096);
+    for (const t of this.towns.values()) {
+      const k = key(Math.floor(t.tx / cell), Math.floor(t.tz / cell));
+      let a = grid.get(k);
+      if (!a) grid.set(k, (a = []));
+      a.push(t);
+    }
+    const r2 = cell * cell;
+    const out = new Map<Town, number>();
+    for (const t of this.towns.values()) {
+      const ci = Math.floor(t.tx / cell);
+      const cj = Math.floor(t.tz / cell);
+      let w = 0;
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          const a = grid.get(key(ci + i, cj + j));
+          if (!a) continue;
+          for (const o of a) {
+            if (o === t) continue;
+            const dx = o.tx - t.tx;
+            const dz = o.tz - t.tz;
+            const d2 = dx * dx + dz * dz;
+            if (d2 > r2) continue;
+            const sz = o.stage + 1;
+            w += sz * sz * (1 - d2 / r2);
+          }
+        }
+      }
+      const self = (t.stage + 1) * (t.stage + 1);
+      out.set(t, Math.max(0.12, Math.min(1, Math.sqrt((self + 6) / (self + 6 + w)))));
+    }
+    return out;
   }
 
   private planOf(t: Town): TownPlan {
@@ -344,11 +546,16 @@ class CitiesLayer implements RenderLayer {
     const az = t.tz;
     const segs = this.riverClear.near(t.lon, t.lat);
     const land = (dx: number, dz: number) => {
-      if (!RiverClearance.clear(segs, ax + dx, az + dz, 0.25)) return false;
       unproject(ax + dx, az + dz, this.ll);
       return this.ctx.assets.isLand(this.ll.lon, this.ll.lat);
     };
-    // a town whose anchor sits in a river / the sea moves its heart to the nearest dry bank
+    // as the water layer draws it: a quayed canal inside the town core, the full bed (at its closest-zoom
+    // stroke) beyond; fields keep off the bed as drawn at the near Campanha (small rivers are wider there)
+    const wet = (dx: number, dz: number, canal: boolean) =>
+      !RiverClearance.clear(segs, ax + dx, az + dz, 0.04, canal ? CANAL_CLEAR_KM : undefined, RIVER_NEAR);
+    const bed = (dx: number, dz: number) => !RiverClearance.clear(segs, ax + dx, az + dz, 0.1, undefined, RIVER_FAR);
+    // a town whose anchor sits in the sea moves to the nearest dry shore (a river instead runs THROUGH
+    // the town: the plan keeps its houses off the water and bridges it)
     let ox = 0;
     let oz = 0;
     if (style !== "stilts" && !land(0, 0)) {
@@ -363,12 +570,32 @@ class CitiesLayer implements RenderLayer {
         }
       }
     }
-    const plan = buildTownPlan(t.id, style, (dx, dz) => land(dx + ox, dz + oz));
+    // roads leave toward the nearest neighbours (up to 4 within ~160 km)
+    const near: { d: number; a: number }[] = [];
+    for (const o of this.towns.values()) {
+      if (o === t || o.stage < 1 || o.flags & SETTLEMENT_FLAG.mobile) continue;
+      let dx = o.tx - t.tx;
+      dx -= W * Math.round(dx / W);
+      const dz = o.tz - t.tz;
+      const d = Math.hypot(dx, dz);
+      if (d < 160 && d > 4) near.push({ d, a: Math.atan2(dz, dx) });
+    }
+    near.sort((p, q) => p.d - q.d);
+    const plan = buildTownPlan(t.id, style, (dx, dz) => land(dx + ox, dz + oz), {
+      wet: segs.length ? (dx, dz, canal) => wet(dx + ox, dz + oz, canal) : undefined,
+      isRiverBed: segs.length ? (dx, dz) => bed(dx + ox, dz + oz) : undefined,
+      canal: t.canal,
+      anchor: [-ox, -oz],
+      coastal: (t.flags & SETTLEMENT_FLAG.coastal) !== 0,
+      capital: (t.flags & SETTLEMENT_FLAG.capital) !== 0,
+      roads: near.slice(0, 6).map((n) => n.a),
+    });
     if (ox !== 0 || oz !== 0) {
-      for (const p of [...plan.parts, ...plan.fields, ...plan.emitters]) {
+      for (const p of [...plan.parts, ...plan.fields, ...plan.emitters, ...plan.grounds]) {
         p.dx += ox;
         p.dz += oz;
       }
+      plan.heart = [plan.heart[0] + ox, plan.heart[1] + oz];
     }
     t.plan = plan;
     return plan;
@@ -377,89 +604,178 @@ class CitiesLayer implements RenderLayer {
   // ---------------------------------------------------------------- instances
 
   private rebuild(now: number): void {
-    this.box.count = 0;
-    this.round.count = 0;
-    this.fields.count = 0;
-    this.puffs.count = 0;
+    for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows]) b.count = 0;
     let budget = this.maxInstances;
     let nextEnd = NEVER;
-    for (const t of this.towns.values()) {
-      if (!t.visible) continue;
+    // biggest on screen first: when the budget runs short, the far small towns go, not the close-up
+    const list: Town[] = [];
+    for (const t of this.towns.values()) if (t.visible) list.push(t);
+    list.sort((a, b) => b.px - a.px);
+    for (const t of list) {
       const plan = this.planOf(t);
       const s = t.stage;
       const ps = t.prevStage;
-      const animating = ps >= -1 && now - t.growAt < 14;
-      const was = (min: number, max: number) => ps >= 0 && min <= ps && ps <= max;
-      const is = (min: number, max: number) => min <= s && s <= max;
+      const L = t.lod;
+      const animStage = ps >= -1 && now - t.growAt < 14;
+      const animFill = !animStage && now - t.fillAt < 14;
+      const animating = animStage || animFill;
+      const f = t.fill;
+      // a part stands at stage st with fill fl (lots and suburbs of a stage need population)
+      const shows = (min: number, max: number, need: number, st: number, fl: number) => min <= st && st <= max && (st > min || fl >= need);
+      const showsF = (min: number, max: number, fmax: number, st: number, fl: number) => min <= st && st <= max && !(st >= 2 && fl > fmax);
+      // what stood before the change being animated (stage-up: the old stage; fill: the old fill)
+      const before = (min: number, max: number, need: number) =>
+        animStage ? ps >= 0 && shows(min, max, need, ps, f) : animFill ? shows(min, max, need, s, t.prevFill) : shows(min, max, need, s, f);
+      const t0 = animStage ? t.growAt : t.fillAt;
       // stagger: new parts rise one by one; at most ~7 s for a whole stage
       let newCount = 0;
-      if (animating) for (const p of plan.parts) if (is(p.minStage, p.maxStage) && !was(p.minStage, p.maxStage)) newCount++;
-      const step = newCount > 0 ? Math.min(0.16, 7 / newCount) : 0;
+      if (animating) for (const p of plan.parts) if (p.lod <= L && shows(p.minStage, p.maxStage, p.fill, s, f) && !before(p.minStage, p.maxStage, p.fill)) newCount++;
+      const step = newCount > 0 ? Math.min(0.12, 7 / newCount) : 0;
       let k = 0;
       let dust = 0;
       const style = t.style;
       for (const p of plan.parts) {
-        const alive = is(p.minStage, p.maxStage);
-        const wasAlive = was(p.minStage, p.maxStage);
+        if (p.lod > L) continue;
+        const alive = shows(p.minStage, p.maxStage, p.fill, s, f);
+        const wasAlive = before(p.minStage, p.maxStage, p.fill);
         let born = LONG_AGO;
         let dies = NEVER;
         if (alive) {
-          if (animating && !wasAlive) born = t.growAt + 0.3 + step * k++;
+          if (animating && !wasAlive) born = t0 + 0.3 + step * k++;
         } else if (animating && wasAlive) {
-          dies = t.growAt + 0.2;
+          dies = t0 + 0.2;
         } else continue;
         if (budget-- <= 0) break;
         const b = p.geo === GEO_BOX ? this.box : this.round;
-        const seed = ((t.id * 131 + k * 17 + p.order * 7) % 997) / 997;
-        b.push([p.dx, p.dz, p.rot, t.slot], [p.w, p.d, p.h, p.roofH], [p.mat, p.shape, p.stilt, seed], [born, dies, style, 0]);
+        const seed = ((t.id * 131 + k * 17 + p.order * 7 + Math.floor(p.dx * 97)) % 997 + 997) % 997 / 997;
+        b.push([p.dx, p.dz, p.rot, t.slot], [p.w, p.d, p.h, p.roofH], [p.mat, p.shape, p.stilt, seed], [born, dies, style, p.lift]);
+        // contact shadow (close-ups): grounded, solid parts only
+        if (L >= 2 && p.lift === 0 && p.mat !== MAT.flag && p.mat !== MAT.deck && p.mat !== MAT.hull && p.w > 0.08) {
+          const tall = p.h + p.roofH * 0.6 + p.stilt;
+          this.shadows.push([p.dx, p.dz, p.rot, t.slot], [p.w, p.d, tall, p.geo], [born, dies, p.stilt > 0.012 ? 1 : 0, 0]);
+          budget--;
+        }
         if (born > LONG_AGO && dust < 24 && (k & 1) === 0) {
           dust++;
           this.puffs.push([p.dx, p.dz, t.slot, 2], [0.0, Math.max(p.w, p.d) * 0.7, 0, seed], [born, NEVER, 0, 0]);
         }
       }
+      for (const g of plan.grounds) {
+        const alive = g.stage === s;
+        const wasAlive = g.stage === ps;
+        if (!alive && !(animStage && wasAlive)) continue;
+        const born = alive && animStage && !wasAlive && ps >= 0 ? t.growAt : LONG_AGO;
+        const dies = alive ? NEVER : t.growAt + 1.2;
+        this.grounds.push([g.dx, g.dz, g.rot, t.slot], [g.r, g.stage, style, (t.id % 97) / 97], [born, dies, 0, 0]);
+        budget--;
+      }
       for (const fl of plan.fields) {
-        const alive = is(fl.minStage, fl.maxStage);
-        const wasAlive = was(fl.minStage, fl.maxStage);
+        const alive = showsF(fl.minStage, fl.maxStage, fl.fillMax, s, f);
+        const wasAlive = animStage ? ps >= 0 && showsF(fl.minStage, fl.maxStage, fl.fillMax, ps, f) : animFill ? showsF(fl.minStage, fl.maxStage, fl.fillMax, s, t.prevFill) : alive;
         let born = LONG_AGO;
         let dies = NEVER;
         if (alive) {
-          if (animating && !wasAlive) born = t.growAt + 0.5 + ((fl.dx * 13.1 + fl.dz * 7.3) % 1 + 1) % 1 * 3;
-        } else if (animating && wasAlive) dies = t.growAt;
+          if (animating && !wasAlive) born = t0 + 0.5 + ((fl.dx * 13.1 + fl.dz * 7.3) % 1 + 1) % 1 * 3;
+        } else if (animating && wasAlive) dies = t0;
         else continue;
         if (budget-- <= 0) break;
         this.fields.push([fl.dx, fl.dz, fl.rot, t.slot], [fl.w, fl.d, fl.crop, ((fl.dx * 3.7 + fl.dz) % 1 + 1) % 1], [born, dies, style, 0]);
       }
       let e = 0;
       for (const em of plan.emitters) {
-        if (!is(em.minStage, em.maxStage)) continue;
-        const born = animating && !was(em.minStage, em.maxStage) ? t.growAt + 2 + 0.3 * e : LONG_AGO;
-        const n = em.kind === 1 ? 3 : 4;
+        if (em.lod > L || !shows(em.minStage, em.maxStage, em.fill, s, f)) continue;
+        const born = animating && !before(em.minStage, em.maxStage, em.fill) ? t0 + 2 + 0.3 * e : LONG_AGO;
+        const n = em.kind === 1 ? 3 : em.kind === 4 ? 1 : 5;
         for (let i = 0; i < n; i++) {
-          const size = em.kind === 1 ? 0.12 : 0.16;
+          const size = em.kind === 1 ? 0.12 : em.kind === 4 ? 0.07 : 0.2;
           this.puffs.push([em.dx, em.dz, t.slot, em.kind], [em.h, size, i / n, (e * 0.37 + i * 0.11) % 1], [born, NEVER, 0, 0]);
         }
         if (em.kind === 1) this.puffs.push([em.dx, em.dz, t.slot, 0], [em.h + 0.01, 0.2, 0.5, 0.3], [born, NEVER, 0, 0]);
         e++;
       }
-      if (s >= 1) this.puffs.push([0, 0, t.slot, 3], [0, STAGE_FOOTPRINT_KM[s] * 0.55, 0, 0], [animating ? t.growAt : LONG_AGO, NEVER, 0, 0]);
-      if (animating) nextEnd = Math.min(nextEnd, t.growAt + 14.5);
+      if (s >= 1) this.puffs.push([plan.heart[0], plan.heart[1], t.slot, 3], [0, STAGE_FOOTPRINT_KM[s] * 0.5, 0, 0], [animStage ? t.growAt : LONG_AGO, NEVER, 0, 0]);
+      if (animating) nextEnd = Math.min(nextEnd, t0 + 14.5);
       if (budget <= 0) break;
     }
-    for (const b of [this.box, this.round, this.fields, this.puffs]) b.commit();
+    for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows]) b.commit();
     this.rebuildAt = nextEnd;
   }
 
-  private rebuildMarks(): void {
+  private rebuildMarks(now: number): void {
     const m = this.marks;
     m.count = 0;
+    let end = NEVER;
     for (const t of this.towns.values()) {
-      if (!t.marked) continue;
+      // shown, or fading out after the declutter dropped it
+      const fading = !t.marked && now - t.markOff < MARK_FADE_S;
+      if (!t.marked && !fading) continue;
+      if (fading) end = Math.min(end, t.markOff + MARK_FADE_S);
       const cap = t.flags & SETTLEMENT_FLAG.capital ? 1 : 0;
       // pop only for a real stage-up seen live (not on load or for a new founding)
       const grewAt = t.prevStage >= 0 && t.stage > t.prevStage ? t.growAt : LONG_AGO;
-      m.push([t.slot, t.stage, cap, grewAt], [(t.id % 997) / 997, 0, 0, 0]);
+      m.push([t.slot, t.stage, cap, grewAt], [(t.id % 997) / 997, t.markOn, t.marked ? NEVER : t.markOff, 0]);
     }
     m.commit();
+    this.marksEndAt = end;
+  }
+
+  /**
+   * Standards are a map symbol at a fixed screen size: where towns crowd (late eras, the Atlas) keep
+   * only the most important one per ~30–46 px neighbourhood (capitals, then bigger stages) so the
+   * banners, their candle glows and the realm names never pile into an unreadable wall. Dropped
+   * standards fade out, new ones fade in.
+   */
+  private declutter(cands: Town[], f: FrameInfo, now: number): void {
+    const kmpp = f.view.kmPerPixel;
+    const cell = kmpp > 8 ? 46 : kmpp > 3 ? 40 : 32;
+    const cam = f.camera3;
+    const vw = f.view.viewportWidth;
+    const vh = f.view.viewportHeight;
+    const prio = (t: Town) => (t.flags & SETTLEMENT_FLAG.capital ? 10 : 0) + t.stage + t.fill * 0.5 + (t.marked ? 0.25 : 0);
+    cands.sort((a, b) => prio(b) - prio(a) || a.id - b.id);
+    const grid = new Map<number, [number, number][]>();
+    const keep = new Set<Town>();
+    const v = this.v3;
+    for (const t of cands) {
+      const x = t.x + W * Math.round((f.view.centerX - t.x) / W);
+      v.set(x, 0, t.z).project(cam);
+      const sx = (v.x * 0.5 + 0.5) * vw;
+      const sy = (0.5 - v.y * 0.5) * vh;
+      const ci = Math.floor(sx / cell);
+      const cj = Math.floor(sy / cell);
+      let free = true;
+      for (let i = -1; i <= 1 && free; i++) {
+        for (let j = -1; j <= 1 && free; j++) {
+          for (const [px, py] of grid.get((ci + i) * 4096 + cj + j) ?? []) {
+            // a little wider across than tall: the banners hang, their names sit beside them
+            if (Math.abs(px - sx) < cell * 0.9 && Math.abs(py - sy) < cell * 0.75) {
+              free = false;
+              break;
+            }
+          }
+        }
+      }
+      if (!free) continue;
+      keep.add(t);
+      const k = ci * 4096 + cj;
+      let a = grid.get(k);
+      if (!a) grid.set(k, (a = []));
+      a.push([sx, sy]);
+    }
+    const candSet = new Set(cands);
+    for (const t of this.towns.values()) {
+      const on = keep.has(t);
+      if (on === t.marked) continue;
+      this.marksDirty = true;
+      t.marked = on;
+      if (on) {
+        t.markOn = now;
+        t.markOff = NEVER;
+      } else {
+        // fade out where it was decluttered; gone at once when it left the view
+        t.markOff = candSet.has(t) ? now : LONG_AGO;
+      }
+    }
   }
 
   update(f: FrameInfo): void {
@@ -467,10 +783,10 @@ class CitiesLayer implements RenderLayer {
     const src = this.source(f);
     if (src) this.sync(src.block, src.colors, now);
     if (this.towns.size === 0) {
-      if (this.box.count + this.round.count + this.fields.count + this.puffs.count + this.marks.count > 0) {
+      if (this.box.count + this.round.count + this.fields.count + this.puffs.count + this.grounds.count + this.marks.count > 0) {
         this.towns.clear();
         this.rebuild(now);
-        this.rebuildMarks();
+        this.rebuildMarks(now);
       }
       return;
     }
@@ -485,6 +801,7 @@ class CitiesLayer implements RenderLayer {
     // standards: fewer and only the bigger towns when zoomed far out (capitals always)
     const minMarkStage = kmpp > 14 ? 3 : kmpp > 5 ? 2 : kmpp > 2 ? 1 : 0;
     let slotsChanged = false;
+    const cands: Town[] = [];
     for (const t of this.towns.values()) {
       let changed = src !== null;
       if (t.x !== t.tx || t.z !== t.tz) {
@@ -512,17 +829,31 @@ class CitiesLayer implements RenderLayer {
         t.visible = vis;
         this.dirty = true;
       }
-      const marked = inView && footPx < 44 && (t.stage >= minMarkStage || (t.flags & SETTLEMENT_FLAG.capital) !== 0);
-      if (marked !== t.marked) {
-        t.marked = marked;
-        this.marksDirty = true;
+      t.px = footPx;
+      // level of detail with hysteresis (no flicker at the threshold)
+      const lod = footPx > LOD2_PX * (t.lod >= 2 ? 0.85 : 1) ? 2 : footPx > LOD1_PX * (t.lod >= 1 ? 0.85 : 1) ? 1 : 0;
+      if (lod !== t.lod) {
+        t.lod = lod;
+        if (vis) this.dirty = true;
       }
+      if (inView && footPx < 44 && (t.stage >= minMarkStage || (t.flags & SETTLEMENT_FLAG.capital) !== 0)) cands.push(t);
       if (changed) {
         this.writeSlot(t, true);
         slotsChanged = true;
       }
     }
     if (slotsChanged) this.slotTex.needsUpdate = true;
+    // declutter the standards when the view or the candidate set changed (at most 5× a second)
+    const moved = Math.hypot(v.centerX - this.declutterX, v.centerZ - this.declutterZ) / kmpp > 24 || Math.abs(Math.log(kmpp / Math.max(1e-6, this.declutterKmpp))) > 0.06;
+    if ((moved || cands.length !== this.declutterN || src !== null) && now - this.declutterAt > 0.2) {
+      this.declutterAt = now;
+      this.declutterKmpp = kmpp;
+      this.declutterX = v.centerX;
+      this.declutterZ = v.centerZ;
+      this.declutterN = cands.length;
+      this.declutter(cands, f, now);
+    }
+    if (now >= this.marksEndAt) this.marksDirty = true;
     if (this.dirty || now >= this.rebuildAt) {
       this.marksDirty = this.marksDirty || this.dirty;
       this.dirty = false;
@@ -531,12 +862,12 @@ class CitiesLayer implements RenderLayer {
     }
     if (this.marksDirty) {
       this.marksDirty = false;
-      this.rebuildMarks();
+      this.rebuildMarks(now);
     }
   }
 
   dispose(): void {
-    for (const b of [this.box, this.round, this.fields, this.puffs, this.marks]) b.dispose();
+    for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows, this.marks]) b.dispose();
     for (const m of this.mats) m.dispose();
     this.slotTex.dispose();
   }

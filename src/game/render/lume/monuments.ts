@@ -106,16 +106,21 @@ void fornalha(vec3 L, float seed, float t, float pulse, float lam, vec3 amb, vec
   float y = L.y;
   float detail = fixedSizeDetail(0.5, vWorld);
   // painted strata: basalt plum / ash ochre bands, waving around the cone
-  float band = sin(y * 46.0 + 0.9 * sin(a * 5.0 + seed * 6.0) + 0.4 * sin(a * 13.0));
+  // (up close at the 50 km floor the cone fills the screen: the strata are broken up by smooth noise
+  // so bands × ridges never read as a plaid grid, and the speckle is smooth, not blocky)
+  vec2 sq = vec2(a * 9.5492966, y * 30.0);                  // a / (2π) * 60 around, y up the cone
+  float nA = tkValueNoise(sq * vec2(0.5, 0.35), 1 << 20, 811);
+  float nB = tkValueNoise(sq * 2.0, 1 << 20, 813);
+  float band = sin(y * 46.0 + 0.9 * sin(a * 5.0 + seed * 6.0) + 0.4 * sin(a * 13.0) + (nA - 0.5) * 3.0);
+  band *= smoothstep(0.2, 0.7, nA + 0.25);
   float ridge = sin(fRidgePhase(a));
   vec3 basalt = C(86., 58., 74.);
   vec3 ash = C(160., 112., 82.);
-  vec3 rock = mix(basalt, ash, smoothstep(0.2, 0.8, band) * 0.55 * detail + 0.12);
-  rock = mix(rock, C(196., 150., 112.), smoothstep(0.55, 0.95, ridge) * 0.35);  // sunlit ridge crests
-  rock = mix(rock, C(54., 36., 54.), smoothstep(-0.6, -0.95, ridge) * 0.4);    // shadowed gullies
+  vec3 rock = mix(basalt, ash, smoothstep(0.2, 0.8, band) * 0.45 * detail + 0.12);
+  rock = mix(rock, C(196., 150., 112.), smoothstep(0.55, 0.95, ridge) * 0.28);  // sunlit ridge crests
+  rock = mix(rock, C(54., 36., 54.), smoothstep(-0.6, -0.95, ridge) * 0.32);   // shadowed gullies
   rock = mix(rock, C(104., 116., 74.), 1.0 - smoothstep(0.0, 0.12, y));        // vegetated foot
-  float n = lumeHash2(floor(L.xz * 60.0) + floor(y * 40.0));
-  rock *= 0.92 + 0.16 * n * detail;
+  rock *= 0.92 + 0.16 * nB * detail;
   col = rock * (amb + lightC * lam) + rock * rim * 0.3;
   if (parasite) {
     float top = smoothstep(0.55, 0.75, vUv.y - 2.0);     // ring fraction up the spatter cone
@@ -184,7 +189,7 @@ void main() {
   } else if (part == 0) {
     vec3 base = type == 2 ? C(150., 152., 182.) : type == 3 ? C(204., 108., 70.) : C(112., 94., 146.);
     // painted strata / speckle
-    float n = lumeHash2(floor(vLocal.xz * 14.0) + floor(vLocal.y * 9.0));
+    float n = tkValueNoise(vLocal.xz * 14.0 + vec2(vLocal.y * 9.0, 0.0), 1 << 20, 817);   // smooth, not blocky up close
     base *= 0.9 + 0.2 * n;
     col = base * (amb + lightC * lam) * ao + base * rim * 0.35;
     if (type == 3) {

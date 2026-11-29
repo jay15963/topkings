@@ -9,7 +9,7 @@
  *  crack     secession / collapse: stone crackle racing across, a groan, a snap, a sour bell.
  *  colony    a far horn call over the water, a chime where it lands.
  *  cityGrow  hammer taps, then a little bell.
- *  reveal    a wet brush wash, pigment trickling down the harp.
+ *  reveal    the cloud sea parting: wind splitting to both sides, paper lifting, a far harp glint.
  *  lumeGain  gold shimmer rising.  lumeFade: gold shimmer falling and dimming.
  *  numeBorn  a choir swell from "o" to "a", chimes at its crest.
  *  lacuna    the first sight of the void: a sunken gong, slowed chimes, the drone blooms.
@@ -161,34 +161,81 @@ export class Moments {
     k.bell(degreeToMidi(key, degreeAtOrAbove(key, 69)), ring, 0.12 * g, 0.1, k.hall);
   }
 
-  reveal(t: number, key: Key, g: number): void {
+  /**
+   * The cloud sea parting (GDD §9 "Desconhecido": "com som de vento e papel"): a soft gust that
+   * splits and drifts outward to both sides (the clouds unravelling sideways), sheets of paper
+   * lifting in it, fibre crinkles, and — only for a big opening — one airy harp glint.
+   * `amount` 0..1 scales length, width and loudness (a sliver is a breath, a continent a gust).
+   */
+  reveal(t: number, key: Key, g: number, amount = 0.5): void {
     const k = this.kit;
+    const a = Math.max(0, Math.min(1, amount));
+    const dur = 1.9 + 1.6 * a;
+    const lvl = g * (0.55 + 0.45 * a);
     const noise = this.bank.noise;
     if (noise) {
-      const ctx = this.ctx;
-      const src = ctx.createBufferSource();
-      src.buffer = noise.pink;
-      const bp = kBiquad(ctx);
-      bp.type = "bandpass";
-      bp.Q.value = 0.7;
-      bp.frequency.setValueAtTime(2800, t);
-      bp.frequency.exponentialRampToValueAtTime(650, t + 1.2);
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0, t);
-      env.gain.linearRampToValueAtTime(0.42 * g, t + 0.22);
-      env.gain.setTargetAtTime(0, t + 0.5, 0.3);
-      const pan = ctx.createStereoPanner();
-      pan.pan.setValueAtTime(0.4, t);
-      pan.pan.linearRampToValueAtTime(-0.4, t + 1.3);
-      src.connect(bp).connect(env).connect(pan).connect(k.room);
-      src.start(t, this.rng.range(0, 3), 1.8);
-      src.onended = () => {
-        for (const n of [src, bp, env, pan]) n.disconnect();
-      };
+      // Wind: two decorrelated pink-noise gusts, one drifting left and one right.
+      for (const side of [-1, 1]) this.gust(noise.pink, t + (side > 0 ? 0.06 : 0), dur, side, 0.34 * lvl, 0.35 + 0.5 * a);
+      // A low body under the gust (brown noise), very soft: the breath of the whole sea moving.
+      this.gust(noise.brown, t + 0.1, dur * 1.1, 0, 0.3 * lvl, 0, 320);
+      // Paper fibres crinkling as the cloud tears: sparse high grains riding the gust's crest.
+      const n = 5 + Math.round(9 * a);
+      for (let i = 0; i < n; i++) {
+        const p = i / Math.max(1, n - 1);
+        const at = t + 0.25 + p * dur * 0.7 + this.rng.range(-0.05, 0.05);
+        const crest = Math.sin(Math.min(1, p * 1.1) * Math.PI);
+        const pan = (i % 2 ? 1 : -1) * (0.2 + 0.6 * p);
+        this.grain(noise.white, at, 0.004 + this.rng.range(0, 0.01), this.rng.range(2600, 6200), (0.035 + 0.05 * crest) * lvl, pan, k.dry, 1.1);
+      }
     }
-    // Pigment trickling down: a soft descending harp line.
-    const top = degreeAtOrAbove(key, 76);
-    [7, 4, 2, 0].forEach((d, i) => k.harp(degreeToMidi(key, top + d), t + 0.25 + i * 0.13, (0.16 - i * 0.025) * g, 0.4 - i * 0.25, k.hall));
+    // Paper sheets lifting in the wind: slowed rustles, spread wide.
+    const rustle = this.bank.paper.rustle;
+    if (rustle.length) {
+      playBuffer(this.ctx, this.rng.pick(rustle), k.room, t + 0.32, { gain: 0.2 * lvl, pan: -0.45, rate: this.rng.range(0.62, 0.72) });
+      playBuffer(this.ctx, this.rng.pick(rustle), k.room, t + 0.32 + dur * 0.35, { gain: 0.16 * lvl, pan: 0.5, rate: this.rng.range(0.7, 0.8) });
+      if (a > 0.5) playBuffer(this.ctx, this.rng.pick(rustle), k.hall, t + dur * 0.7, { gain: 0.1 * lvl, pan: 0, rate: 0.58 });
+    }
+    // A big opening earns one quiet harp glint, high and far, like light on the newly seen land.
+    if (a > 0.35) {
+      const top = degreeAtOrAbove(key, 79);
+      k.harp(degreeToMidi(key, top + 4), t + dur * 0.55, 0.07 * g * a, -0.3, k.hall);
+      k.harp(degreeToMidi(key, top), t + dur * 0.55 + 0.21, 0.06 * g * a, 0.3, k.hall);
+    }
+  }
+
+  /**
+   * One wind gust: band-passed noise that swells and recedes over `dur`, its centre frequency
+   * breathing (gusty flutter), panned from the centre toward `side` (-1 left, 1 right, 0 centre).
+   */
+  private gust(buffer: AudioBuffer, t: number, dur: number, side: number, level: number, width: number, centreHz = 0): void {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const bp = kBiquad(ctx);
+    bp.type = centreHz ? "lowpass" : "bandpass";
+    bp.Q.value = centreHz ? 0.5 : 0.9;
+    const f0 = centreHz || this.rng.range(520, 700);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    bp.frequency.setValueAtTime(f0, t);
+    // Flutter: the gust's level and colour wobble a few times as it passes.
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      const p = i / steps;
+      const tt = t + p * dur;
+      const shape = Math.pow(Math.sin(Math.min(1, p * 1.15) * Math.PI), 1.4);
+      env.gain.linearRampToValueAtTime(Math.max(0.0001, level * shape * this.rng.range(0.7, 1)), tt);
+      bp.frequency.linearRampToValueAtTime(f0 * (centreHz ? 1 : 1 + 1.4 * shape) * this.rng.range(0.85, 1.15), tt);
+    }
+    env.gain.setTargetAtTime(0, t + dur, 0.2);
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(side * 0.1, t);
+    pan.pan.linearRampToValueAtTime(Math.max(-1, Math.min(1, side * width)), t + dur);
+    src.connect(bp).connect(env).connect(pan).connect(this.kit.room);
+    src.start(t, this.rng.range(0, 3), dur + 1.2);
+    src.onended = () => {
+      for (const n of [src, bp, env, pan]) n.disconnect();
+    };
   }
 
   lumeGain(t: number, key: Key, g: number): void {

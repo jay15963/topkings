@@ -1,7 +1,7 @@
 /**
  * AudioEngine — procedural Web Audio for TopKings (Era do Lume).
  *
- * Public API (contract with GameRoot / HUD): unlock(), play(name, {speed}), setScene(AudioScene),
+ * Public API (contract with GameRoot / HUD): unlock(), play(name, {speed, amount}), setScene(AudioScene),
  * setVolumes, setMuted, suspend, resume, dispose; fields `volumes`, `muted`.
  *
  * Everything is synthesised: instruments are rendered into AudioBuffers in a Web Worker while the
@@ -129,7 +129,7 @@ export class AudioEngine {
     return this.unlocking;
   }
 
-  play(name: SfxName, opts?: { speed?: number }): void {
+  play(name: SfxName, opts?: { speed?: number; amount?: number }): void {
     if (!this.core || !this.ctx || this.muted || this.reasons.size > 0) return;
     try {
       this.core.play(name, opts ?? {});

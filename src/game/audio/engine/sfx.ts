@@ -31,7 +31,7 @@ const MIN_GAP: Record<SfxName, number> = {
   crack: 0.6,
   colony: 0.8,
   cityGrow: 0.3,
-  reveal: 0.4,
+  reveal: 1.6,
   lumeGain: 0.5,
   lumeFade: 0.5,
   numeBorn: 1.2,
@@ -57,7 +57,7 @@ const LEVEL: Record<SfxName, number> = {
   crack: 1.1,
   colony: 1.3,
   cityGrow: 1,
-  reveal: 1.2,
+  reveal: 1.1,
   lumeGain: 0.6,
   lumeFade: 1,
   numeBorn: 1.1,
@@ -65,6 +65,12 @@ const LEVEL: Record<SfxName, number> = {
   lacuna: 0.9,
   silence: 1,
 };
+
+/** Per-play options: `speed` for the speed tick, `amount` 0..1 for scalable sounds (reveal). */
+export interface SfxOpts {
+  speed?: number;
+  amount?: number;
+}
 
 export class Sfx {
   /** Close, slightly roomy, and cathedral-wet sub-mixes on the SFX bus. */
@@ -90,7 +96,7 @@ export class Sfx {
   }
 
   /** Returns false when rate-limited or not ready. */
-  play(name: SfxName, t: number, opts: { speed?: number } = {}): boolean {
+  play(name: SfxName, t: number, opts: SfxOpts = {}): boolean {
     const prev = this.last.get(name) ?? -Infinity;
     if (t - prev < MIN_GAP[name]) return false;
     this.last.set(name, t);
@@ -150,7 +156,7 @@ export class Sfx {
         this.moments.cityGrow(t, key, g);
         break;
       case "reveal":
-        this.moments.reveal(t, key, g);
+        this.moments.reveal(t, key, g, opts.amount ?? 0.5);
         break;
       case "lumeGain":
         this.moments.lumeGain(t, key, g);

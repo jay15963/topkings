@@ -1,12 +1,28 @@
 /**
  * River clearance for the town plans: buildings and fields stay off the river ribbons the water layer
- * draws (fixed width by rank, ~6 km for the great rivers). Lazy spatial hash of river segments in
+ * draws. Mirrors the water owner's width model (water/riverWidth.ts): the ribbon follows the smoothed
+ * centre line (`smoothRiverPath`) with a fixed bed width by rank up close, and narrows to a canal lined
+ * with stone quays inside a town core (`cityClearRadiusKm`). Lazy spatial hash of river segments in
  * scene km (1° buckets), built once on first use.
  */
 import type { River } from "../core/contract";
-import { project, W } from "../core/contract";
+import { project, unproject, W } from "../core/contract";
+import { RIVER_CANAL_HALF_KM, RIVER_QUAY_KM, riverBedHalfKm, riverHalfWidthKm, riverSmoothing, smoothRiverPath } from "../water/riverWidth";
 
-type Seg = [number, number, number, number, number];
+/**
+ * [x0, z0, x1, z1, bed half-width km, drawn half-width at the closest zoom (50–80 km view),
+ *  drawn half-width at the near Campanha (~150 km view on a phone: small rivers are drawn wider than
+ *  their bed there, at a minimum px stroke)]
+ */
+type Seg = [number, number, number, number, number, number, number];
+
+/** Which half-width `clear` tests: the bed, as drawn up close, as drawn at ~150 km. */
+export const RIVER_BED = 4;
+export const RIVER_NEAR = 5;
+export const RIVER_FAR = 6;
+
+/** Half-width (km) of the quayed canal a river becomes inside a town core (keep buildings behind it). */
+export const CANAL_CLEAR_KM = RIVER_CANAL_HALF_KM + RIVER_QUAY_KM;
 
 export class RiverClearance {
   private grid: Map<number, Seg[]> | null = null;
@@ -14,23 +30,45 @@ export class RiverClearance {
 
   private build(): Map<number, Seg[]> {
     const grid = new Map<number, Seg[]>();
-    const a = { x: 0, z: 0 };
-    const b = { x: 0, z: 0 };
+    const p = { x: 0, z: 0 };
+    const ll = { lon: 0, lat: 0 };
+    const rx: number[] = [];
+    const rz: number[] = [];
+    const sx: number[] = [];
+    const sz: number[] = [];
     for (const r of this.rivers) {
       if (r.lake) continue;
-      const wn = Math.min(1, Math.max(0, r.width / 2));
-      const half = (6 * Math.pow(0.78, r.rank) * (0.75 + 0.5 * wn) * 1.12) / 2 + 0.3;
-      for (let i = 1; i < r.points.length; i++) {
-        const [lon0, lat0] = r.points[i - 1];
-        const [lon1, lat1] = r.points[i];
-        project(lon0, lat0, a);
-        project(lon1, lat1, b);
-        if (Math.abs(b.x - a.x) > W / 2) continue;
-        const seg: Seg = [a.x, a.z, b.x, b.z, half];
-        const lo0 = Math.floor(Math.min(lon0, lon1));
-        const lo1 = Math.floor(Math.max(lon0, lon1));
-        const la0 = Math.floor(Math.min(lat0, lat1));
-        const la1 = Math.floor(Math.max(lat0, lat1));
+      const half = riverBedHalfKm(r.rank, r.width);
+      const near = Math.max(half, riverHalfWidthKm(r.rank, r.width, 80, 80 / 844));
+      const far = Math.max(near, riverHalfWidthKm(r.rank, r.width, 150, 150 / 844));
+      rx.length = 0;
+      rz.length = 0;
+      for (const [lon, lat] of r.points) {
+        project(lon, lat, p);
+        const k = rx.length;
+        if (k > 0 && Math.hypot(p.x - rx[k - 1], p.z - rz[k - 1]) < 1e-3) continue;
+        rx.push(p.x);
+        rz.push(p.z);
+      }
+      if (rx.length < 2) continue;
+      const [stepKm, maxSub] = riverSmoothing(r.rank);
+      smoothRiverPath(rx, rz, rx.length, stepKm, maxSub, sx, sz);
+      for (let i = 1; i < sx.length; i++) {
+        const ax = sx[i - 1];
+        const az = sz[i - 1];
+        const bx = sx[i];
+        const bz = sz[i];
+        if (Math.abs(bx - ax) > W / 2) continue;
+        const seg: Seg = [ax, az, bx, bz, half, near, far];
+        unproject(ax, az, ll);
+        const lon0 = ll.lon;
+        const lat0 = ll.lat;
+        unproject(bx, bz, ll);
+        const lo0 = Math.floor(Math.min(lon0, ll.lon));
+        const lo1 = Math.floor(Math.max(lon0, ll.lon));
+        const la0 = Math.floor(Math.min(lat0, ll.lat));
+        const la1 = Math.floor(Math.max(lat0, ll.lat));
+        if (lo1 - lo0 > 4) continue;
         for (let lo = lo0; lo <= lo1; lo++) {
           for (let la = la0; la <= la1; la++) {
             const k = (lo + 360) * 1000 + (la + 100);
@@ -47,20 +85,23 @@ export class RiverClearance {
   /** Segments near a lon/lat (±1° buckets) — call once per town, then test points with `clear`. */
   near(lon: number, lat: number): Seg[] {
     if (!this.grid) this.grid = this.build();
-    const out: Seg[] = [];
+    const out = new Set<Seg>();
     const lo = Math.floor(lon);
     const la = Math.floor(lat);
     for (let i = -1; i <= 1; i++) {
       for (let j = -1; j <= 1; j++) {
-        const arr = this.grid.get((lo + i + 360) * 1000 + (la + j + 100));
-        if (arr) for (const s of arr) if (!out.includes(s)) out.push(s);
+        const arr = this.grid.get((((lo + i + 540) % 360) - 180 + 360) * 1000 + (la + j + 100));
+        if (arr) for (const s of arr) out.add(s);
       }
     }
-    return out;
+    return [...out];
   }
 
-  /** True when the scene point (x, z) is outside every river ribbon in `segs` (margin km added). */
-  static clear(segs: Seg[], x: number, z: number, margin: number): boolean {
+  /**
+   * True when the scene point (x, z) is outside every river ribbon in `segs`. `halfKm` overrides the
+   * half-width, else `which` picks it (RIVER_BED / RIVER_NEAR / RIVER_FAR); `margin` km is added.
+   */
+  static clear(segs: Seg[], x: number, z: number, margin: number, halfKm?: number, which = RIVER_BED): boolean {
     for (const s of segs) {
       let px = x;
       px += W * Math.round((s[0] - px) / W);
@@ -71,7 +112,7 @@ export class RiverClearance {
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const ex = s[0] + dx * t - px;
       const ez = s[1] + dz * t - z;
-      const r = s[4] + margin;
+      const r = (halfKm ?? s[which]) + margin;
       if (ex * ex + ez * ez < r * r) return false;
     }
     return true;

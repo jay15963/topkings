@@ -115,7 +115,9 @@ export function fakeSettlements(t: number, mode: FakeMode): SettlementBlock {
     block.lon[i] = lon;
     block.lat[i] = lat;
     block.stage[i] = stage;
-    block.pop[i] = [200, 1000, 5000, 20000, 80000][stage];
+    // ?w2fill=0..1: how far each town has grown inside its stage (lots fill in, suburbs line the roads)
+    const P = [200, 1000, 5000, 20000, 80000, 200000];
+    block.pop[i] = P[stage] + (fakeParam("w2fill") ?? 0.5) * (P[stage + 1] - P[stage]);
     block.polityId[i] = s.polity;
     block.cultureId[i] = s.polity;
     block.style[i] = s.style;
@@ -136,6 +138,11 @@ export const FAKE_RASCUNHOS: RascunhoInfo[] = [
 
 /** Fake explored mask: a disc around the Nile that widens over time (bleeding edge). */
 export function fakeFog(t: number, out: Uint8Array, W: number, H: number): void {
+  // ?w2fog=0: everything explored (inspect towns anywhere with the fake data)
+  if (fakeParam("w2fog") === 0) {
+    out.fill(255);
+    return;
+  }
   const cLon = 31;
   const cLat = 29;
   const rad = 9 + 6 * (0.5 + 0.5 * Math.sin(t * 0.35));

@@ -264,7 +264,7 @@ export function analyse(
 
 // ------------------------------------------------------------------ suites
 
-export const SFX_CASES: { name: SfxName; speed?: number; seconds: number }[] = [
+export const SFX_CASES: { name: SfxName; speed?: number; amount?: number; seconds: number }[] = [
   { name: "tick", seconds: 1.5 },
   { name: "rustle", seconds: 3 },
   { name: "open", seconds: 3 },
@@ -284,7 +284,8 @@ export const SFX_CASES: { name: SfxName; speed?: number; seconds: number }[] = [
   { name: "crack", seconds: 7 },
   { name: "colony", seconds: 9 },
   { name: "cityGrow", seconds: 5 },
-  { name: "reveal", seconds: 6 },
+  { name: "reveal", amount: 0.15, seconds: 6 },
+  { name: "reveal", amount: 1, seconds: 7 },
   { name: "lumeGain", seconds: 6 },
   { name: "lumeFade", seconds: 7 },
   { name: "numeBorn", seconds: 10 },
@@ -295,8 +296,8 @@ export const SFX_CASES: { name: SfxName; speed?: number; seconds: number }[] = [
 export async function measureSfx(volumes: AudioVolumes = DEFAULT_VOLUMES): Promise<Metrics[]> {
   const out: Metrics[] = [];
   for (const c of SFX_CASES) {
-    const { buffer, renderMs } = await renderOffline(c.seconds, (core) => core.play(c.name, { speed: c.speed }, 0.05), { volumes });
-    out.push(analyse(c.speed ? `${c.name} ${c.speed}` : c.name, buffer, renderMs));
+    const { buffer, renderMs } = await renderOffline(c.seconds, (core) => core.play(c.name, { speed: c.speed, amount: c.amount }, 0.05), { volumes });
+    out.push(analyse(c.speed ? `${c.name} ${c.speed}` : c.amount !== undefined ? `${c.name} ${c.amount}` : c.name, buffer, renderMs));
   }
   return out;
 }

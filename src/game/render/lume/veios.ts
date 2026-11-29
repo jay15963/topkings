@@ -13,7 +13,9 @@ import { HALF_W, RENDER_ORDER, W, project } from "../core/contract";
 import { LUME_GLSL, LUME_TAIL, lumeFootprintKm } from "./glsl";
 import { TYPE_INDEX } from "./monuments";
 
-const SPACING_KM: Record<Quality, number> = { low: 16, mid: 10, high: 7 };
+// Vertex spacing along a Veio: fine enough that the ribbon follows the detail relief at the 50 km floor
+// (coarser spacing let the terrain poke through the glow in rectangular blocks).
+const SPACING_KM: Record<Quality, number> = { low: 5, mid: 3.5, high: 2.5 };
 
 const VERT = LUME_GLSL + /* glsl */ `
 attribute vec2 aDir;     // unit tangent (xz)

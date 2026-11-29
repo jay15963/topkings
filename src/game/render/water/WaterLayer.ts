@@ -8,10 +8,12 @@
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, Quality, RenderLayer } from "../core/contract";
 import { RENDER_ORDER, W, Z_DRAW_NORTH, Z_DRAW_SOUTH } from "../core/contract";
-import { buildLakes, buildLumeField, buildRiverTiles, riverRankLimit, type RiverTile } from "./builders";
+import { buildLakes, buildLumeField, buildRiverTiles, clearSdfSlivers, demoteInlandOcean, REPAIR_DEBUG, extendRiversToWater, repairSdf, extendRiversThroughSlivers, riverRankLimit, type RiverTile } from "./builders";
 import { LAKE_FRAG, LAKE_VERT } from "./lakeShaders";
 import { RIVER_FRAG, RIVER_VERT } from "./riverShaders";
 import { SEA_FRAG, SEA_VERT } from "./seaShaders";
+import { riverSmoothing } from "./riverWidth";
+import { townUniforms } from "./town";
 
 const DETAIL: Record<Quality, number> = { low: 0, mid: 0.6, high: 1 };
 /** Rivers: the coarse set above this visible width (km), the full set below (with hysteresis). */
@@ -40,13 +42,19 @@ export class WaterLayer implements RenderLayer {
   private useCoarse = true;
   private lume: THREE.DataTexture;
   private uDetail: { value: number };
+  /** CPU time spent building the layer (data clean-up, lakes, river ribbons), ms — for the stats overlay. */
+  readonly buildMs: number;
+  /** Part of buildMs spent repairing the distance field after the clean-up, ms. */
+  readonly repairMs: number = 0;
+  readonly repairDebug = REPAIR_DEBUG;
 
   constructor(ctx: LayerContext) {
+    const t0 = performance.now();
     const world = ctx.assets;
     this.object.name = "water";
     this.uDetail = { value: DETAIL[ctx.quality] };
     this.lume = buildLumeField(world);
-    const common = { ...ctx.uniforms, tLume: { value: this.lume }, uWaterDetail: this.uDetail };
+    const common = { ...ctx.uniforms, tLume: { value: this.lume }, uWaterDetail: this.uDetail, ...townUniforms() };
 
     // ---- sea ----
     this.seaGeo = new THREE.PlaneGeometry(1, 1, 1, 1);
@@ -64,8 +72,21 @@ export class WaterLayer implements RenderLayer {
     this.sea.renderOrder = RENDER_ORDER.water;
     this.object.add(this.sea);
 
-    // ---- lakes ----
-    const lakes = buildLakes(world);
+    // ---- lakes (after demoting stray inland "ocean" blobs of the bake to lakes) ----
+    const sImg = world.textures.surface.image as { width: number; height: number } | undefined;
+    const labels = sImg ? new Int32Array(sImg.width * sImg.height) : undefined;
+    const slivers = clearSdfSlivers(world);
+    if (slivers) extendRiversThroughSlivers(world.rivers, slivers);
+    const demoted: number[] = [];
+    if (labels) demoteInlandOcean(world, labels, demoted);
+    // the field around removed water still measured to it (lingering beach bands, rivers fading out)
+    const changedR = slivers ? slivers.changedR.concat(demoted) : demoted;
+    const tRep = performance.now();
+    repairSdf(world, 0, changedR);
+    if (slivers) repairSdf(world, 1, slivers.changedG);
+    this.repairMs = performance.now() - tRep;
+    extendRiversToWater(world, world.rivers);
+    const lakes = buildLakes(world, labels);
     if (lakes) {
       this.lakeGeo = lakes.geo;
       this.lakeMat = new THREE.ShaderMaterial({
@@ -95,6 +116,9 @@ export class WaterLayer implements RenderLayer {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
       });
     this.riverCoarseMat = riverMat();
     this.riverFullMat = riverMat();
@@ -114,7 +138,8 @@ export class WaterLayer implements RenderLayer {
       }
     };
     mk(buildRiverTiles(world.riversCoarse, 0, 0), this.riverCoarseMat, this.coarse);
-    mk(buildRiverTiles(world.rivers, 40, 30), this.riverFullMat, this.full);
+    mk(buildRiverTiles(world.rivers, 40, 30, (rank) => riverSmoothing(rank, ctx.quality === "low")), this.riverFullMat, this.full);
+    this.buildMs = performance.now() - t0;
   }
 
   update(f: FrameInfo): void {

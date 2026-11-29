@@ -15,6 +15,7 @@ import { EventGlyph } from "./eventGlyphs";
 import { svgId } from "./glyphs";
 import { hud, prefersReducedMotion, shortcutsBlocked } from "./hudStore";
 import { attachSimHud, fmtYear, roman, useSimEvents, useSimState } from "./simHud";
+import { flyWidthFor } from "./fly";
 import styles from "./Chronicle.module.css";
 
 export interface ChronicleProps {
@@ -36,7 +37,6 @@ const FILTERS: { id: FilterId; label: string; types?: readonly ChronicleEventTyp
 ];
 
 const PAGE = 80;
-const FLY_WIDTH_KM = 2600;
 const TONE: Partial<Record<ChronicleEventType, string>> = {
   secession: "vermilion",
   collapse: "vermilion",
@@ -161,7 +161,7 @@ export default function Chronicle({ bus, sim }: ChronicleProps) {
 
   const onEntry = useCallback(
     (e: ChronicleEvent) => {
-      if (Number.isFinite(e.place.lon) && Number.isFinite(e.place.lat)) bus.emit("flyTo", { lon: e.place.lon, lat: e.place.lat, widthKm: FLY_WIDTH_KM });
+      if (Number.isFinite(e.place.lon) && Number.isFinite(e.place.lat)) bus.emit("flyTo", { lon: e.place.lon, lat: e.place.lat, widthKm: flyWidthFor(e.type) });
       else bus.emit("sfx", { name: "tick" });
       if (e.actors[0]) bus.emit("civSelect", { polityId: e.actors[0] });
       // Phones: get out of the way so the place can be seen.

@@ -10,7 +10,7 @@ import type { InstrumentBank } from "./bank";
 import { Mixer } from "./mixer";
 import { Music, type MusicDebug } from "./music";
 import { Rng } from "./rng";
-import { Sfx } from "./sfx";
+import { Sfx, type SfxOpts } from "./sfx";
 import type { AudioScene, AudioVolumes } from "./types";
 
 export interface CoreOptions {
@@ -71,7 +71,7 @@ export class AudioCore {
     this.music.setPaused(paused, t);
   }
 
-  play(name: SfxName, opts: { speed?: number } = {}, at?: number): void {
+  play(name: SfxName, opts: SfxOpts = {}, at?: number): void {
     if (this.disposed) return;
     const t = (at ?? this.ctx.currentTime) + 0.005;
     if (name === "pause" || name === "seal") this.setPaused(true, t);

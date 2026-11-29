@@ -50,6 +50,43 @@ vec3 C(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 
 float sat01(float v) { return clamp(v, 0.0, 1.0); }
 
+// Cubic B-spline (C2) through 4 bilinear taps, LOD 0, of a 4096×2048 data texture. Tap positions follow
+// the reference form (texel-space offset i − 0.5 + w1/g0, i + 1.5 + w3/g1, no extra half texel): the
+// shared core helpers (sampleHeightKm / surfaceAtSmooth in core/glsl.ts) add +0.5 texel to every tap,
+// which shifts the field half a texel (~4–5 km) east/south AND breaks it at every texel border (hard
+// step seams across beaches, a checker in the shading of flat deserts). Local copies until core is fixed.
+void tkBSplineTaps(vec2 ll, out vec2 h0, out vec2 h1, out vec2 g0, out vec2 g1) {
+  vec2 size = vec2(4096.0, 2048.0);
+  vec2 p = lonLatToUv(ll) * size - 0.5;
+  vec2 i = floor(p); vec2 t = p - i;
+  vec2 t2 = t * t, t3 = t2 * t;
+  vec2 w0 = (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0;
+  vec2 w2 = (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0;
+  vec2 w3 = t3 / 6.0;
+  g0 = w0 + w1; g1 = w2 + w3;
+  h0 = (i - 0.5 + w1 / g0) / size;
+  h1 = (i + 1.5 + w3 / g1) / size;
+}
+float tkHeightSmooth(vec2 ll) {
+  vec2 h0, h1, g0, g1;
+  tkBSplineTaps(ll, h0, h1, g0, g1);
+  float a = textureLod(tElevation, vec2(h0.x, h0.y), 0.0).r;
+  float b = textureLod(tElevation, vec2(h1.x, h0.y), 0.0).r;
+  float c = textureLod(tElevation, vec2(h0.x, h1.y), 0.0).r;
+  float d = textureLod(tElevation, vec2(h1.x, h1.y), 0.0).r;
+  return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+}
+vec4 tkSurfaceSmooth(vec2 ll) {
+  vec2 h0, h1, g0, g1;
+  tkBSplineTaps(ll, h0, h1, g0, g1);
+  vec4 a = textureLod(tSurface, vec2(h0.x, h0.y), 0.0);
+  vec4 b = textureLod(tSurface, vec2(h1.x, h0.y), 0.0);
+  vec4 c = textureLod(tSurface, vec2(h0.x, h1.y), 0.0);
+  vec4 d = textureLod(tSurface, vec2(h1.x, h1.y), 0.0);
+  return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+}
+
 // Scale-adaptive world noise: features ~targetPx CSS px on screen at any zoom, crossfaded between octaves (no popping).
 float adaptiveNoise(vec2 xz, float targetPx, vec2 stretch, int seed) {
   float kmpp = kmPerPixelAt(vWorld);
@@ -86,9 +123,10 @@ void main() {
   // ---- data ----
   vec4 surf = surfaceAt(ll);               // R/G at LOD 0 (matches coastSdfKm in the water layers)
   float coastKm = decodeSdfKm(surf.r);
-  float shoreKm = decodeSdfKm(surfaceAtSmooth(ll).g);   // bicubic: beaches never show texel steps
+  vec4 surfS = tkSurfaceSmooth(ll);
+  float shoreKm = decodeSdfKm(surfS.g);   // bicubic: beaches never show texel steps
   float ice = surf.b;
-  float hill = surf.a / 0.70588;          // Imhof, 1 = flat
+  float hill = surfS.a / 0.70588;         // Imhof, 1 = flat (bicubic: no texel checker in flat deserts)
   vec3 clim = climateAtSmooth(ll);
   float T = monthTempC(clim, ll.y, uSeasonDay);
   float moist = clim.y;
@@ -96,10 +134,13 @@ void main() {
 
   // ---- normals: data gradient (smooth) + geometric facets at close zoom ----
   vec2 texel = vec2(360.0 / 4096.0, 180.0 / 2048.0);
-  float hE = sampleHeightKmLinear(ll + vec2(texel.x, 0.0));
-  float hW = sampleHeightKmLinear(ll - vec2(texel.x, 0.0));
-  float hN = sampleHeightKmLinear(ll + vec2(0.0, texel.y));
-  float hS = sampleHeightKmLinear(ll - vec2(0.0, texel.y));
+  // B-spline (C2) samples: central differences of the bilinear field are only C0 and, under the
+  // strong shading exaggeration of the far zooms, painted every height texel as a square bump in
+  // low-relief deserts (a regular checker); the cubic field is smooth across texel borders.
+  float hE = tkHeightSmooth(ll + vec2(texel.x, 0.0));
+  float hW = tkHeightSmooth(ll - vec2(texel.x, 0.0));
+  float hN = tkHeightSmooth(ll + vec2(0.0, texel.y));
+  float hS = tkHeightSmooth(ll - vec2(0.0, texel.y));
   float hC = sampleHeightKmLinear(ll);
   float dxKm = TK_R * radians(texel.x) * 2.0;
   float dzKm = TK_R * radians(texel.y) * 2.0 * pattersonDY(radians(ll.y));
@@ -109,10 +150,13 @@ void main() {
   vec3 nGeo = normalize(cross(dFdx(wp), dFdy(wp)));
   if (nGeo.y < 0.0) nGeo = -nGeo;
   float closeK = smoothstep(2600.0, 700.0, uWidthKm);
-  vec3 N = normalize(mix(nTex, normalize(nGeo + nTex), closeK * 0.18));
+  // geometric (per-triangle) facets help the relief read at mid zoom; deep in the Campo a mesh cell is
+  // 10–20 px and its flat facets would show, so they hand over to the smooth micro relief below
+  float facetK = closeK * smoothstep(90.0, 260.0, uWidthKm);
+  vec3 N = normalize(mix(nTex, normalize(nGeo + nTex), facetK * 0.18));
   float slope = 1.0 - N.y;
   float realSlope = 1.0 - normalize(vec3(-(hE - hW) * 9.0 / dxKm, 1.0, (hN - hS) * 9.0 / dzKm)).y;
-  float curv = (hE + hW + hN + hS - 4.0 * hC);  // >0 valley, <0 ridge (km)
+  float curv = (hE + hW + hN + hS - 4.0 * tkHeightSmooth(ll));  // >0 valley, <0 ridge (km)
 
   // ---- climate classes: B-spline (4×4) Köppen indicator weights, domain-warped for painterly borders ----
   // (bilinear indicators + a steep ramp read as stair-stepped texel diamonds at campaign zoom)
@@ -243,27 +287,56 @@ void main() {
   // Painted snow: a crisp edge (narrow ramp, anti-aliased) that follows the detail relief — the
   // lapse rate on the procedural ridges pulls the snow line up the spurs and down the gullies — with
   // steep faces shedding to rock and cool blue shade on the side away from the key light.
-  float detailLapse = (vWorld.y / max(uExaggeration, 1e-3) - max(hKm, 0.0)) * 6.5;
+  // per fragment (not the mesh's linear interpolation: its iso-lines kink at every triangle and the
+  // snow line became a staircase of mesh cells at close zoom)
+  float detailLapse = max(groundDetailKm(wp.xz, ll), -max(hKm, 0.0) * 0.6) * 6.5;
   float snowN = (worldNoise(wp.xz, 8.0, 107) - 0.5) * 1.6 + (adaptiveNoise(wp.xz, 4.0, vec2(1.0), 109) - 0.5) * 0.8;
   float aspect = -N.z * 1.5 + clamp(curv * 6.0, -0.8, 0.8);   // north-facing slopes and hollows keep snow longer
   float snowArg = -(T + aridity * 3.0 - mix(0.3, 0.9, closeK) * detailLapse + snowN - aspect) - 1.0;   // °C below the line
   float snowW = mix(2.5, 0.7, closeK);
   float snowAA = fwidth(snowArg) * 0.75;
   float snow = smoothstep(-snowW - snowAA, snowW + snowAA, snowArg) * landNow;
-  vec3 nSnow = normalize(mix(N, normalize(nGeo + N), 0.35 * closeK));
+  vec3 nSnow = normalize(mix(N, normalize(nGeo + N), 0.35 * facetK));
   float snowSteep = mix(realSlope, max(realSlope, 1.0 - nSnow.y), 0.6 * closeK);
   float shed = smoothstep(0.42, 0.62, snowSteep + (worldNoise(wp.xz, 8.0, 115) - 0.5) * 0.18);
   snow *= 1.0 - shed * 0.8;
   snow *= mix(1.0, smoothstep(0.35, 0.75, adaptiveNoise(wp.xz, 14.0, vec2(1.0), 151) + smoothstep(-1.0, -9.0, T) * 0.6), aridity * 0.8);
   // winter forest: dark trees stand out of the snow as a soft continuous wash (no bubble pattern)
   snow *= 1.0 - forestD * mix(0.3, 0.55, crownMask / max(forestD, 1e-3)) * (1.0 - wTundra);
-  snow = max(snow, smoothstep(0.35, 0.65, ice + (snowN * 0.06)) * landNow);
+  // Ice caps and glaciers: the baked mask is ~10 km per texel, so up close its bilinear edge read as a
+  // flat pale-blue blob. Give it a painted lobed margin (warped, anti-aliased), a dusky moraine rim,
+  // and a lit, crevassed surface that follows the relief like the snow does.
+  float iceWarp = (adaptiveNoise(wp.xz, 26.0, vec2(1.0), 181) - 0.5) * 0.34 + (worldNoise(wp.xz, 4.0, 183) - 0.5) * 0.22;
+  float iceArg = ice + iceWarp * smoothstep(0.02, 0.2, ice) * smoothstep(0.98, 0.8, ice) + snowN * 0.03;
+  float iceAA = max(fwidth(iceArg) * 0.8, 0.035);   // a soft snowy margin, not a cut shoreline
+  float iceM = smoothstep(0.5 - iceAA, 0.5 + iceAA, iceArg) * landNow;
+  float moraine = (smoothstep(0.42 - iceAA, 0.49, iceArg) - iceM) * landNow * closeK;
+  col = mix(col, mix(col, C(150., 140., 128.), 0.5), moraine * (1.0 - snow) * 0.6);
+  snow = max(snow, iceM);
   float kSnow = dot(nSnow, uKeyLightDir) / max(uKeyLightDir.y, 0.1);
   float snowLit = smoothstep(0.42, 0.7, kSnow + (worldNoise(wp.xz, 16.0, 119) - 0.5) * 0.08);
   vec3 snowCol = mix(C(168., 188., 236.), C(252., 252., 250.), snowLit);
   snowCol = mix(snowCol, C(255., 246., 232.), smoothstep(0.95, 1.2, kSnow) * 0.6);   // warm sunlit crest
-  vec3 iceCol = mix(C(226., 240., 252.), C(176., 214., 240.), smoothstep(0.2, -0.2, curv * 40.0));
-  col = mix(col, mix(snowCol, iceCol, ice), snow);
+  // glacier ice: an opaque, raised firn dome (not a glassy pool). The ice mask is read as a low dome
+  // height, so the cap is lit from the key light like relief: bright crown, soft cool shade on the far
+  // side, pale blue only in the crevasse strokes near the margin up close.
+  float ice2 = iceMask(ll + vec2(texel.x, 0.0)) - iceMask(ll - vec2(texel.x, 0.0));
+  float iceN2 = iceMask(ll + vec2(0.0, texel.y)) - iceMask(ll - vec2(0.0, texel.y));
+  vec3 nDome = normalize(nSnow + vec3(-ice2 * 0.25 * uShadeExag / dxKm, 0.0, iceN2 * 0.25 * uShadeExag / dzKm));
+  float kDome = dot(nDome, uKeyLightDir) / max(uKeyLightDir.y, 0.1);
+  float domeLit = smoothstep(0.35, 1.05, kDome + (worldNoise(wp.xz, 16.0, 119) - 0.5) * 0.06);
+  float crev = smoothstep(0.72, 0.86, adaptiveNoise(wp.xz, 14.0, vec2(1.0, 4.0), 187)) * closeK
+             * smoothstep(0.5, 0.62, iceArg) * smoothstep(0.92, 0.7, iceArg);
+  vec3 iceCol = mix(C(196., 210., 230.), C(250., 251., 252.), domeLit);
+  iceCol = mix(iceCol, C(255., 250., 240.), smoothstep(0.95, 1.25, kDome) * 0.5);   // sunlit crown
+  iceCol = mix(iceCol, C(150., 186., 222.), crev * 0.35);
+  // ablation zone: the outer belt of the cap is old grey-blue ice streaked with dust, the crown firn
+  // white; the belt follows the lobed margin, so the cap reads as a glacier, never as a frozen pool
+  float abl = smoothstep(0.78, 0.52, iceArg) * (0.75 + 0.5 * worldNoise(wp.xz, 6.0, 191));
+  iceCol = mix(iceCol, iceCol * C(214., 214., 212.) * vec3(0.96, 1.0, 1.04), clamp(abl, 0.0, 1.0) * 0.55);
+  // firn texture: wind-blown streaks and soft swells so the cap is never a flat sheet
+  iceCol *= 0.93 + 0.1 * adaptiveNoise(wp.xz, 30.0, vec2(1.0, 2.5), 189) + 0.05 * (worldFbm(wp.xz, 3.0, 193) - 0.5);
+  col = mix(col, mix(snowCol, iceCol, iceM), snow);
 
   // ---- beaches / wet line ----
   float aaKm = max(kmpp * 1.2, 0.2);
@@ -282,6 +355,20 @@ void main() {
   // ---- M1 hooks: political watercolour + ink (render-political), then the névoa de gesso (render-world2) ----
   col = politicalAlbedo(col, ll, wp.xz, kmpp, landNow);
   col = gessoAlbedo(col, ll, wp.xz, landNow);
+
+  // ---- micro relief up close (≤ ~500 km, down to the 50 km floor): a procedural bump from
+  // scale-adaptive noise (features ~20 px, so it never shimmers or pops) tilts the shading normal,
+  // so slopes keep a hand-sculpted texture instead of broad flat facets of the ~10 km height data.
+  float closeM = smoothstep(520.0, 140.0, uWidthKm) * landNow * (1.0 - snow * 0.6);
+  if (closeM > 0.0) {
+    float epsKm = max(kmpp * 4.0, 0.02);
+    float m0 = adaptiveNoise(wp.xz, 20.0, vec2(1.0), 191);
+    float mx = adaptiveNoise(wp.xz + vec2(epsKm, 0.0), 20.0, vec2(1.0), 191);
+    float mz = adaptiveNoise(wp.xz + vec2(0.0, epsKm), 20.0, vec2(1.0), 191);
+    float rough = mix(0.35, 1.0, clamp(roughnessKm(ll) / 0.25, 0.0, 1.0)) * mix(1.0, 0.5, aridity * (1.0 - rock));
+    vec2 gm = vec2(mx - m0, mz - m0) / epsKm * (20.0 * kmpp);   // per feature size: ~unitless slope
+    N = normalize(N + vec3(-gm.x, 0.0, -gm.y) * 0.32 * rough * closeM);
+  }
 
   // ---- lighting: studio key from NW (always), banded, × real sun ----
   vec3 sunD = sunDirAt(ll);
@@ -356,7 +443,9 @@ void main() {
     // Coarse coastal triangles (lower-resolution LOD on phones / dynamic resolution) can rise above the
     // sea plane (y = 0) where the SDF already says sea: the sea layer cannot cover them and the seabed
     // sand would show as stair-stepped blocks. Paint them as the sea layer's turquoise shallows + foam.
-    float raised = smoothstep(0.0, 0.004 * uExaggeration + 1e-4, wp.y);
+    // (the sea plane is now pulled ~1.5–3 px toward the camera and covers small protrusions itself,
+    // seen through its translucent shallows: painting those turquoise showed as cyan mesh-cell blocks)
+    float raised = smoothstep(kmpp * 2.0, kmpp * 4.0 + 0.004 * uExaggeration, wp.y);
     if (raised > 0.0) {
       vec3 oc = oceanAt(ll);
       vec3 turq = mix(C(64., 156., 178.), C(38., 212., 204.), smoothstep(2.0, 16.0, oc.x));

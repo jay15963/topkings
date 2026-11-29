@@ -26,7 +26,7 @@ const SFX: { name: SfxName; label: string }[] = [
   { name: "crack", label: "Secessão (rachadura)" },
   { name: "colony", label: "Colônia (trompa distante)" },
   { name: "cityGrow", label: "Cidade cresce (martelo + sino)" },
-  { name: "reveal", label: "Terra revelada (aguada)" },
+  { name: "reveal", label: "Mar de nuvens se abre (vento e papel)" },
   { name: "lumeGain", label: "Lume capturado" },
   { name: "lumeFade", label: "Nascente se apaga" },
   { name: "numeBorn", label: "Nasce um Nume (coro)" },
@@ -149,7 +149,7 @@ export default function AudioLab() {
     await eng()?.unlock();
     setUnlocked(true);
   };
-  const play = (name: SfxName, opts?: { speed?: number }) => eng()?.play(name, opts);
+  const play = (name: SfxName, opts?: { speed?: number; amount?: number }) => eng()?.play(name, opts);
   const togglePause = () => {
     play(paused ? "resume" : "pause");
     setPaused(!paused);

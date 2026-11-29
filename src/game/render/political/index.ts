@@ -89,6 +89,8 @@ class PoliticalLayer implements RenderLayer {
   /** Per field buffer: region changed since its GPU copy was last written (null = in sync). */
   private stale: (Rect | null)[] = [FULL, FULL];
   private jfaPending = false;
+  /** Explored mask of the followed lineage (copy of the latest SimSnapshot.fog), for label culling. */
+  private fog: Uint8Array | null = null;
   private sinceJfa = 1e9;
 
   constructor(ctx: LayerContext) {
@@ -111,6 +113,13 @@ class PoliticalLayer implements RenderLayer {
       const d = this.fields[this.cur].image.data as Uint8Array;
       return d[c * 4] + 256 * d[c * 4 + 1];
     });
+    // names keep clear of the Nascente medallions and the town standards
+    this.labels.setMarks(ctx.assets.nascentes ?? [], () => this.ctx.sim.snapshot?.settlements ?? null);
+    this.labels.setExploredLookup((x, z) => {
+      if (!this.fog || this.ctx.sim.reveal) return true;
+      unproject(x, z, LL);
+      return this.fog[simCellOf(LL.lon, LL.lat)] >= 96;
+    });
 
     let fakeOn = false;
     try {
@@ -123,7 +132,7 @@ class PoliticalLayer implements RenderLayer {
       stamp: (lon, lat) => this.fake?.forceEvent("stamp", lon, lat),
       crack: (lon, lat) => this.fake?.forceEvent("crack", lon, lat),
       hold: (on) => this.fake?.hold(on),
-      state: () => ({ ...this.lastInfo, fake: !!this.fake, vis: this.vis, mode: this.mode }),
+      state: () => ({ ...this.lastInfo, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo() }),
     };
     (window as unknown as { __topkingsPolitical?: DebugApi }).__topkingsPolitical = api;
   }
@@ -139,6 +148,12 @@ class PoliticalLayer implements RenderLayer {
     else if (sim.snapshot && sim.version !== this.lastVersion) {
       this.lastVersion = sim.version;
       input = inputFromSnapshot(sim.snapshot);
+      const fog = sim.snapshot.fog;
+      if (fog && fog.length === SIM_W * SIM_H) {
+        if (!this.fog) this.fog = new Uint8Array(SIM_W * SIM_H);
+        this.fog.set(fog);
+        this.labels.invalidate();
+      }
     }
     this.sinceJfa += f.dt;
     if (input) this.consume(input, f);

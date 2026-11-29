@@ -13,9 +13,9 @@ import { W, Z_DRAW_NORTH, Z_DRAW_SOUTH } from "../core/projection";
 
 /** Root node size: half the world, so two roots span the wrap period exactly. */
 export const ROOT_SIZE = W / 2;
-export const MAX_LEVEL = 9; // leaf = ROOT_SIZE / 2^9 ≈ 39 km
+export const MAX_LEVEL = 10; // leaf = ROOT_SIZE / 2^10 ≈ 19.5 km (≈ 0.6 km grid cells: holds up at the 50 km floor)
 export const GRID_N = 32;
-export const MAX_NODES = 1400;
+export const MAX_NODES = 1800;
 
 export interface LodSelection {
   /** x0, z0, size, level per node. */

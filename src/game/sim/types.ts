@@ -893,6 +893,12 @@ export interface InfluenceField {
    * Writes visited cells and their days; returns the count. March speed 15 km/day × terrain cost.
    */
   travelDays(polity: PolityId, from: number, maxDays: number, outCells: Int32Array, outDays: Float32Array): number;
+  /**
+   * Same Dijkstra as travelDays, but only the days of `targets[0..nTargets)` are wanted: writes
+   * outDays[i] (−1 = not reached within maxDays or within `visitCap` visited cells) and stops as soon
+   * as every target is finalized. Returns the number of cells visited.
+   */
+  travelDaysTo(polity: PolityId, from: number, maxDays: number, targets: Int32Array, nTargets: number, outDays: Float32Array, visitCap: number): number;
   /** Ownership changes since the last drain, in cell order. */
   drainFlips(fn: (cell: number, from: PolityId, to: PolityId) => void): void;
 }

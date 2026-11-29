@@ -17,8 +17,8 @@
  *   --out FILE           write yearly checksums as JSON lines
  */
 import { writeFileSync } from "node:fs";
-import { Simulation } from "../../src/game/sim/Simulation";
-import { CIV_BIRTH_KINDS, POLITY_STAGES, SILENCE_DAY, type SimStats } from "../../src/game/sim/types";
+import { Simulation, type SnapshotPool } from "../../src/game/sim/Simulation";
+import { CIV_BIRTH_KINDS, POLITY_STAGES, SILENCE_DAY, type SettlementBlock, type SimSnapshot, type SimStats } from "../../src/game/sim/types";
 import { fsDataSource } from "./fsSource";
 import { createProbeSociety } from "./probeSociety";
 
@@ -46,6 +46,31 @@ const p95 = (a: number[]) => {
 };
 const mean = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 const fmt = (v: number, d = 2) => v.toFixed(d);
+
+/**
+ * Snapshot buffer pool, as the worker keeps one (src/game/sim/worker.ts: the main thread returns
+ * every snapshot's buffers through "release"); here a snapshot is returned as soon as it was read.
+ */
+function harnessPool(): SnapshotPool & { release(s: SimSnapshot): void } {
+  const free = new Map<number, ArrayBuffer[]>();
+  const blocks: SettlementBlock[] = [];
+  const give = (buf: ArrayBuffer) => {
+    const l = free.get(buf.byteLength) ?? [];
+    l.push(buf);
+    free.set(buf.byteLength, l);
+  };
+  return {
+    take: (bytes) => free.get(bytes)?.pop() ?? new ArrayBuffer(bytes),
+    give,
+    takeSettlements: () => blocks.pop() ?? null,
+    release(s) {
+      give(s.field.buffer as ArrayBuffer);
+      if (s.fog) give(s.fog.buffer as ArrayBuffer);
+      if (s.culture) give(s.culture.buffer as ArrayBuffer);
+      blocks.push(s.settlements);
+    },
+  };
+}
 
 interface RunResult {
   checksums: Map<number, number>;
@@ -89,15 +114,25 @@ async function run(label: string, sliceDays: number, snapshotDays: number, verbo
   let eventsSeen = 0;
   let transfersSeen = 0;
   let lastCentury = -1;
+  const pool = harnessPool();
+  const labelMs: number[] = [];
   const header = `   ${"ano".padStart(6)} │ ${POLITY_STAGES.map((s) => s.slice(0, 5).padStart(6)).join("")} │ civ-births │ ${"assent. 0-4".padEnd(28)} │ ${"pop".padStart(9)} │ ${"ativo".padStart(6)} │ ms/dia │ checksum`;
   if (verbose) console.log(header);
   while (sim.day < endDay && !sim.ended) {
     const to = Math.min(endDay, sim.day + sliceDays);
     sim.advance(to, 1e9, now);
     if (snapshotDays && sim.day >= nextSnap) {
-      const snap = sim.buildSnapshot(null, { fog: true });
+      // As the worker: curved labels are recomputed between snapshots (own budget), the snapshot
+      // itself reuses pooled buffers. Fog folds on every snapshot here (the worker: ≤ 2 Hz).
+      if (sim.labelsStale) {
+        const t = now();
+        sim.refreshLabels();
+        labelMs.push(now() - t);
+      }
+      const snap = sim.buildSnapshot(pool, { fog: true, labels: false });
       eventsSeen += snap.events.length;
       transfersSeen += snap.transfers.length;
+      pool.release(snap);
       nextSnap = sim.day + snapshotDays;
     }
     const century = Math.floor(sim.day / 36500);
@@ -127,7 +162,7 @@ async function run(label: string, sliceDays: number, snapshotDays: number, verbo
     console.log(`\n   ── ${label}: ${sim.day + 1} days in ${fmt(wallMs / 1000, 1)} s ──`);
     console.log(`   perf: ${fmt(msPerDay, 4)} ms/day avg (budget ≤ 0.35) · ${fmt(msPerDay * 365, 1)} ms per simulated year`);
     console.log(
-      `   influence tick: mean ${fmt(mean(prof.influence), 3)} · p95 ${fmt(p95(prof.influence), 3)} ms (budget p95 ≤ 1.2) · yearly: mean ${fmt(mean(prof.yearly), 2)} · p95 ${fmt(p95(prof.yearly), 2)} ms (≤ 15) · monthly p95 ${fmt(p95(prof.monthly), 3)} ms · snapshot p95 ${fmt(p95(prof.snapshot), 2)} ms (≤ 3)`,
+      `   influence tick: mean ${fmt(mean(prof.influence), 3)} · p95 ${fmt(p95(prof.influence), 3)} ms (budget p95 ≤ 1.2) · yearly: mean ${fmt(mean(prof.yearly), 2)} · p95 ${fmt(p95(prof.yearly), 2)} ms (≤ 15) · monthly p95 ${fmt(p95(prof.monthly), 3)} ms · snapshot p95 ${fmt(p95(prof.snapshot), 2)} ms (≤ 3) · labels p95 ${fmt(p95(labelMs), 2)} ms (between snapshots, ≤ 4)`,
     );
     console.log(`   births: ${JSON.stringify(stats.births)} → civ births ${civ} (≥ 30)`);
     console.log(`   alive: ${JSON.stringify(stats.polities)} · settlements by stage ${JSON.stringify(stats.settlements)} · events ${eventsSeen} · transfers ${transfersSeen}`);

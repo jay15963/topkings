@@ -165,6 +165,61 @@ class Post implements PostPipeline {
     cu.uVignette.value = 0.16 + 0.06 * Math.min(1, Math.max(0, 1 - u.uZoom.value * 1.6));
   }
 
+  /**
+   * Whole-frame cost (dev stats): three's renderer.info auto-resets on every render() call, so after
+   * the last post pass it only held that one fullscreen triangle. The scene pass's counts plus every
+   * post pass are summed here and written back into renderer.info.render at the end of the frame (the
+   * next render() resets them anyway), so __topkingsRender.stats() reports the real frame. gpuMs is
+   * the GPU time of the whole frame (scene + post) from EXT_disjoint_timer_query_webgl2 when the
+   * driver exposes it (else -1); gpuMsAvg is a running average over ~30 frames.
+   */
+  readonly frameStats = { calls: 0, triangles: 0, sceneCalls: 0, sceneTriangles: 0, gpuMs: -1, gpuMsAvg: -1 };
+  private passCalls = 0;
+  private timerExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined;
+  private timerFree: WebGLQuery[] = [];
+  private timerBusy: WebGLQuery[] = [];
+
+  private gl2(): WebGL2RenderingContext | null {
+    const gl = this.renderer.getContext();
+    return typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext ? gl : null;
+  }
+
+  private timerBegin(): WebGLQuery | null {
+    const gl = this.gl2();
+    if (!gl) return null;
+    if (this.timerExt === undefined) {
+      this.timerExt = (gl.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null) ?? null;
+    }
+    const ext = this.timerExt;
+    if (!ext) return null;
+    // collect finished queries (results arrive a few frames late)
+    const disjoint = !!gl.getParameter(ext.GPU_DISJOINT_EXT);
+    while (this.timerBusy.length) {
+      const q = this.timerBusy[0];
+      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+      this.timerBusy.shift();
+      if (!disjoint) {
+        const ms = (gl.getQueryParameter(q, gl.QUERY_RESULT) as number) / 1e6;
+        const fs = this.frameStats;
+        fs.gpuMs = ms;
+        fs.gpuMsAvg = fs.gpuMsAvg < 0 ? ms : fs.gpuMsAvg + (ms - fs.gpuMsAvg) / 30;
+      }
+      this.timerFree.push(q);
+    }
+    if (this.timerBusy.length > 6) return null;
+    const q = this.timerFree.pop() ?? gl.createQuery();
+    if (!q) return null;
+    gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+    return q;
+  }
+
+  private timerEnd(q: WebGLQuery | null): void {
+    const gl = this.gl2();
+    if (!q || !gl || !this.timerExt) return;
+    gl.endQuery(this.timerExt.TIME_ELAPSED_EXT);
+    this.timerBusy.push(q);
+  }
+
   private toneWarned = false;
   /** See the GUARD note in the constructor: post owns the whole tone curve. */
   private assertNoToneMapping(): void {
@@ -180,6 +235,7 @@ class Post implements PostPipeline {
     this.tri.material = mat;
     this.renderer.setRenderTarget(target);
     this.renderer.render(this.tri, this.cam);
+    this.passCalls++;
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
@@ -188,9 +244,14 @@ class Post implements PostPipeline {
     const prevAutoClear = r.autoClear;
 
     this.assertNoToneMapping();
+    const query = this.timerBegin();
     // 1. scene → linear HDR target
     r.setRenderTarget(this.sceneRT);
     r.render(scene, camera);
+    const fs = this.frameStats;
+    fs.sceneCalls = r.info.render.calls;
+    fs.sceneTriangles = r.info.render.triangles;
+    this.passCalls = 0;
 
     r.autoClear = false;
     const src = this.sceneRT.texture;
@@ -232,6 +293,11 @@ class Post implements PostPipeline {
 
     // 4. composite → canvas
     this.draw(this.compMat, prevTarget);
+    this.timerEnd(query);
+    fs.calls = fs.sceneCalls + this.passCalls;
+    fs.triangles = fs.sceneTriangles + this.passCalls;
+    r.info.render.calls = fs.calls;
+    r.info.render.triangles = fs.triangles;
 
     r.autoClear = prevAutoClear;
   }
@@ -269,6 +335,10 @@ class Post implements PostPipeline {
     this.downMat.dispose();
     this.upMat.dispose();
     this.compMat.dispose();
+    const gl = this.gl2();
+    if (gl) for (const q of [...this.timerFree, ...this.timerBusy]) gl.deleteQuery(q);
+    this.timerFree = [];
+    this.timerBusy = [];
   }
 }
 

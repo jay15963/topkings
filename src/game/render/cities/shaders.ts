@@ -44,7 +44,7 @@ attribute vec2 aUv;
 attribute vec4 iA;           // dx, dz (km from anchor), rot, slot
 attribute vec4 iB;           // w, d, h, roofH (km; h/roofH real km)
 attribute vec4 iC;           // mat, shape, stilt (real km), seed
-attribute vec4 iD;           // bornAt, diesAt (uAnimTime s), style, 0
+attribute vec4 iD;           // bornAt, diesAt (uAnimTime s), style, lift (real km above the ground)
 varying vec3 vWorld;
 varying vec3 vLocal;
 varying vec2 vUv;
@@ -54,8 +54,12 @@ flat varying vec3 vCiv;
 flat varying float vRole;
 varying float vGrow;
 flat varying vec4 vDim;      // w, d, h, roofH
+flat varying float vLight;   // night-light budget of the town
 
 const float RISE_S = 2.4;
+// Depth pull toward the camera (in px of view distance): a little more than the river ribbons' own
+// pull, so a ribbon passing beside a town never paints over its houses, bridges or walls.
+const float CITY_PULL_PX = 11.0;
 
 void main() {
   vec4 s0 = slotTexel(iA.w, 0);
@@ -71,9 +75,21 @@ void main() {
   float roofP = smoothstep(0.72, 1.0, grow);
   vec3 p = position;
   vec3 L;
+  int matI = int(iC.x + 0.5);
   if (uKit < 0.5) {
-    if (role > 2.5) {
+    if (matI == 8 && role > 2.5) {
+      // banner pole: all six legs collapse onto one thin pole at the hoist, up to the cloth's top
+      vec2 lo = vec2(p.x - floor(p.x * 2.5 + 0.5) / 2.5, p.z - floor(p.z * 2.5 + 0.5) / 2.5) / 0.05;
+      L = vec3(-0.5 * w + lo.x * 0.007, (p.y + 1.0) * (stilt + h), lo.y * 0.007);
+    } else if (role > 2.5) {
       L = vec3(p.x * w, (p.y + 1.0) * stilt, p.z * d);
+    } else if (matI == 8) {
+      // cloth: flutters in the wind, more toward the free end (a boat's sail only bellies)
+      float y = role < 0.5 ? (p.y > 0.5 ? stilt + h : stilt) : stilt + h;
+      float fx = p.x + 0.5;
+      float sail = iC.y;
+      float wave = sin(uAnimTime * 5.5 - fx * 7.0 + iC.w * 40.0) * (1.0 - sail) + sail * 0.6;
+      L = vec3(p.x * w * (1.0 - 0.08 * (1.0 - sail) * fx * (0.5 + 0.5 * sin(uAnimTime * 3.1 + iC.w * 9.0))), y, p.z * d + wave * fx * w * 0.16 * (1.0 + uWind.z));
     } else {
       float y = role < 0.5 ? (p.y > 0.5 ? stilt + h : stilt - 0.03) : stilt + h + (role > 1.5 ? roofH * roofP : 0.0);
       L = vec3(p.x * w, y, p.z * d);
@@ -98,8 +114,11 @@ void main() {
   vec2 xz = vec2(L.x * c - L.z * s, L.x * s + L.z * c);
   vec2 centre = nearestCopy(s0.xy) + iA.xy;
   float gy = max(groundY(centre), 0.0);
-  vec3 world = vec3(centre.x + xz.x, gy + L.y * uExaggeration, centre.y + xz.y);
+  vec3 world = vec3(centre.x + xz.x, gy + (L.y + iD.w) * uExaggeration, centre.y + xz.y);
   vWorld = world;
+  vec3 toCam = uCameraPos - world;
+  float dist = length(toCam);
+  world += toCam / dist * min(dist * uPxAngle * CITY_PULL_PX, dist * 0.2);
   vLocal = vec3(p.x, L.y, p.z);
   vUv = aUv;
   vLL = xzToLonLat(centre);
@@ -108,6 +127,7 @@ void main() {
   vRole = role;
   vGrow = grow;
   vDim = iB;
+  vLight = s0.w;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }
 `;
@@ -123,6 +143,7 @@ flat varying vec3 vCiv;
 flat varying float vRole;
 varying float vGrow;
 flat varying vec4 vDim;
+flat varying float vLight;
 
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -141,6 +162,15 @@ vec3 styleRoof(int st) {
   if (st == 3) return cityC(108., 112., 130.);
   if (st == 4) return cityC(206., 176., 132.);
   return cityC(206., 176., 100.);
+}
+
+vec3 styleRoofAlt(int st) {
+  if (st == 0) return cityC(238., 226., 204.);   // lime-washed terraces
+  if (st == 1) return cityC(204., 166., 96.);    // golden thatch
+  if (st == 2) return cityC(150., 120., 72.);    // palm thatch
+  if (st == 3) return cityC(84., 86., 104.);     // dark slate
+  if (st == 4) return cityC(170., 140., 104.);   // smoked felt
+  return cityC(186., 160., 92.);
 }
 
 void main() {
@@ -179,7 +209,40 @@ void main() {
   vec3 emit = vec3(0.0);
   float windows = 0.0;   // 1 = this wall can carry windows
   if (leg) {
-    base = cityC(112., 80., 50.);
+    base = mat == 8 ? cityC(86., 60., 40.) : mat == 11 ? cityC(96., 70., 46.) : mat == 10 ? cityC(196., 186., 166.) : cityC(112., 80., 50.);
+  } else if (mat == 8) {
+    // banner: the civ colour with a gold hem at the hoist and the free end (sails: undyed canvas, civ band)
+    float sail = vMat.y;
+    if (sail > 0.5) {
+      base = mix(cityC(238., 228., 204.), civ, step(0.38, v) * step(v, 0.62) * 0.85);
+    } else {
+      base = civ * 1.08;
+      float hem = step(u, 0.07) + step(0.93, u);
+      base = mix(base, LUME_GOLD * 0.55 + 0.25, clamp(hem, 0.0, 1.0) * 0.8);
+      base = mix(base, base * 0.7, step(0.46, v) * step(v, 0.54) * 0.6);
+    }
+  } else if (mat == 9) {
+    // market stall: striped awning over a timber counter
+    if (roof) {
+      float hue = h21(vec2(seed * 71.0, 5.0));
+      vec3 c1 = hue < 0.25 ? cityC(206., 64., 52.) : hue < 0.5 ? cityC(52., 102., 186.) : hue < 0.75 ? cityC(226., 172., 40.) : cityC(64., 150., 92.);
+      base = mix(cityC(246., 238., 222.), c1, step(0.5, fract(u * 5.0)));
+    } else {
+      base = cityC(140., 98., 60.);
+    }
+  } else if (mat == 10) {
+    // plain dressed masonry (bridges, quays, chimneys, gatehouses)
+    float course = step(0.9, fract(v * 3.0)) + step(0.94, fract(u * faceLen / 0.07 + floor(v * 3.0) * 0.5));
+    base = mix(cityC(222., 210., 186.), cityC(176., 164., 146.), clamp(course, 0.0, 1.0) * detail * 0.6);
+    if (roof) base = cityC(200., 190., 172.);
+  } else if (mat == 11) {
+    // pier deck: planks
+    base = mix(cityC(150., 108., 66.), cityC(124., 88., 54.), step(0.5, fract(u * faceLen / 0.02)));
+  } else if (mat == 12) {
+    // boat hull: tarred wood, a civ stripe at the gunwale
+    base = cityC(92., 62., 42.);
+    if (wall) base = mix(base, civ, step(0.7, v) * 0.9);
+    if (roof) base = cityC(150., 110., 70.);
   } else if (mat == 1) {
     // palisade: sharpened stakes
     float stakes = fract(u * faceLen / 0.05);
@@ -195,8 +258,9 @@ void main() {
   } else if (mat == 3) {
     // the Nume's temple / spires: white marble drum, gold roof
     if (roof) {
-      base = lumeGoldLeaf(N, V, vLL, 0.3, seed);
-      emit += LUME_GOLD * 0.35 * night;
+      // gilded but matte-ish by day (a lit lamp only at night: no bloom halo at noon)
+      base = lumeGoldLeaf(N, V, vLL, 0.55, seed) * mix(0.6, 1.0, night);
+      emit += LUME_GOLD * 0.35 * night * night;
     } else {
       base = cityC(244., 236., 222.);
       float pil = step(0.7, fract(u * 12.0));
@@ -233,8 +297,12 @@ void main() {
       windows = st == 4 || st == 5 ? 0.35 : 1.0;
     } else {
       float hr = h21(vec2(seed * 53.0, 7.0));
-      float tint = (st == 0 ? 0.22 : 0.4) + 0.3 * hr;
-      base = mix(styleRoof(st), civ, tint);
+      // each house picks one of the style's roof materials, lightly dyed with the realm's colour
+      float pick = h21(vec2(seed * 19.0, 2.0));
+      vec3 rc = styleRoof(st);
+      if (pick > 0.55) rc = styleRoofAlt(st);
+      float tint = (st == 0 ? 0.1 : 0.18) + 0.2 * hr;
+      base = mix(rc, civ, tint);
       base *= 0.86 + 0.26 * h21(vec2(seed * 29.0, 11.0));
       // tiles / thatch rows
       base *= 0.9 + 0.12 * step(0.5, fract(v * 7.0)) * detail;
@@ -243,10 +311,15 @@ void main() {
   }
   if (scaffold) base = cityC(160., 112., 66.);
   vec3 col = base * light;
+  // painted ink edges on the vertical corners of box walls (crisp miniature silhouettes)
+  if (wall && uKit < 0.5 && !scaffold) {
+    float ce = min(u, 1.0 - u) * faceLen;
+    col *= 1.0 - 0.22 * (1.0 - smoothstep(0.004, 0.012, ce)) * detail;
+  }
   // baked ambient occlusion: walls darken toward their foot, roofs toward the eaves
   if (wall && !scaffold) col *= 0.62 + 0.38 * smoothstep(0.0, 0.7, v);
   if (roof && mat != 3) col *= 0.82 + 0.18 * smoothstep(0.0, 0.6, clamp((vLocal.y - vDim.z) / max(vDim.w, 1e-4), 0.0, 1.0));
-  if (mat == 3 && roof) col = base * (0.55 + 0.6 * light);
+  if (mat == 3 && roof) col = min(base * (0.5 + 0.45 * light), vec3(mix(0.82, 4.0, night)));
 
   // ---- candle-lit windows at night ----
   if (wall && windows > 0.0 && !scaffold) {
@@ -260,8 +333,13 @@ void main() {
     float flick = 0.82 + 0.18 * sin(uAnimTime * (5.0 + 3.0 * h21(cell + seed)) + h21(cell) * 40.0);
     vec3 candle = cityC(255., 176., 92.) * 4.0;
     float near = detail;
-    float far = 0.55 * windows;   // sub-pixel windows: average glow instead of shimmering specks
-    float glow = mix(far, win * lit, near) * night * flick;
+    // sub-pixel windows: a dim average glow instead of shimmering specks; the town's light budget
+    // keeps dense regions from merging into one blown-out mass
+    // only some houses are awake: a lit house shows one warm band of windows, the others stay dark
+    float awake = mat == 4 || mat == 7 ? 1.0 : step(0.62, h21(vec2(seed * 41.0, 3.0)));
+    float band = smoothstep(0.2, 0.3, v) * (1.0 - smoothstep(0.62, 0.72, v));
+    float far = 0.38 * windows * awake * band;
+    float glow = mix(far, win * lit, near) * night * flick * mix(vLight, 1.0, near * 0.6);
     col = mix(col, col * 0.4, win * near * (1.0 - night) * 0.6);   // dark panes by day
     emit += candle * glow;
   }
@@ -327,22 +405,60 @@ vec3 seasonCrop(float ph, int crop) {
   }
   vec3 c = mix(earth, sprout, smoothstep(0.02, 0.14, ph));
   c = mix(c, green, smoothstep(0.14, 0.26, ph));
-  if (crop == 2) c = mix(c, cityC(132., 140., 210.), smoothstep(0.24, 0.3, ph) * (1.0 - smoothstep(0.34, 0.4, ph))); // flax in bloom
+  if (crop == 2) c = mix(c, cityC(150., 146., 196.), 0.55 * smoothstep(0.24, 0.3, ph) * (1.0 - smoothstep(0.34, 0.4, ph))); // flax in bloom (a lilac haze over green)
   c = mix(c, ripe, smoothstep(0.3, 0.44, ph));
   c = mix(c, stubble, smoothstep(0.48, 0.54, ph));
   c = mix(c, earth * 0.92, smoothstep(0.62, 0.74, ph));
   return c;
 }
+vec3 roadCol(int crop, int st, float seed) {
+  // packed earth by building style; cobbles / flagstones inside a cidade's walls
+  vec3 earth = st == 0 ? cityC(224., 198., 152.) : st == 3 ? cityC(178., 166., 142.) : st == 2 ? cityC(150., 128., 92.) : cityC(172., 146., 106.);
+  float across = vQ.x / max(vWD.x, 1e-3);   // −0.5 … 0.5
+  float detail = fixedSizeDetail(0.04, vWorld);
+  vec3 col = earth;
+  if (crop == 5) {
+    vec3 paved = st == 0 ? cityC(238., 222., 186.) : cityC(212., 202., 182.);
+    vec2 cb = vec2(vQ.x, vQ.y) / 0.034;
+    float cob = fract(sin(dot(floor(cb), vec2(127.1, 311.7))) * 43758.5453);
+    vec2 cf = fract(cb);
+    float joint = 1.0 - smoothstep(0.0, 0.12, min(min(cf.x, 1.0 - cf.x), min(cf.y, 1.0 - cf.y)));
+    col = paved * (0.9 + 0.14 * cob * detail) * (1.0 - 0.14 * joint * detail);
+    // kerb stones along both sides
+    col = mix(col, paved * 0.78, smoothstep(0.4, 0.47, abs(across)) * 0.6);
+  } else {
+    // wheel ruts and a grassy crown, worn soft edges
+    float ru = (abs(across) - 0.2) / 0.06;
+    float rut = exp(-ru * ru);
+    col *= 1.0 - 0.14 * rut * detail;
+    col = mix(col, cityC(132., 148., 84.), (1.0 - smoothstep(0.0, 0.07, abs(across))) * 0.25 * detail);
+    col = mix(col, col * 0.86, smoothstep(0.36, 0.5, abs(across)));
+  }
+  return col * (0.96 + 0.06 * fract(sin(seed * 91.7) * 4375.5));
+}
 void main() {
   int crop = int(vInfo.x + 0.5);
   float seed = vInfo.y;
   float lat = vLL.y;
+  if (crop >= 4) {
+    vec3 rc = roadCol(crop, int(vInfo.z + 0.5), seed);
+    rc = mix(rc, cityC(240., 242., 248.), smoothstep(0.3, 0.7, snowAt(vLL, uMonth)) * 0.7);
+    float dayR = daylightAt(vLL);
+    float hillR = mix(1.0, reliefShade(vLL), 0.6);
+    vec3 lightR = mix(cityC(84., 96., 168.) * 0.95, cityC(255., 244., 226.) * 1.02, dayR) * hillR;
+    vec3 outR = rc * lightR;
+    outR *= mix(vec3(1.0), CITY_FOG_SHADE, gessoAt(vLL));
+    gl_FragColor = vec4(outR, 1.0);
+    ${LUME_TAIL}
+    return;
+  }
   vec3 clim = climateAt(vLL);
   // local season phase 0..1 from the local vernal equinox
   float sd = uSeasonDay + (lat < 0.0 ? 182.5 : 0.0);
   // hot dry lands irrigate in winter (the flood plains sow after the flood): shift half a year
   float hotDry = smoothstep(16.0, 22.0, clim.x) * smoothstep(0.38, 0.2, clim.y);
-  float tropic = 1.0 - smoothstep(16.0, 26.0, abs(lat));
+  // paddies only in the WET tropics (a savanna or a dry plateau keeps ordinary dry-field crops)
+  float tropic = (1.0 - smoothstep(16.0, 26.0, abs(lat))) * smoothstep(0.55, 0.75, clim.y) * step(float(crop), 2.5);
   float ph = fract(sd / 365.0 + 0.5 * hotDry + (seed - 0.5) * 0.22);
   vec3 col = seasonCrop(ph, crop);
   // tilled strips: each field is 2–4 strips of slightly different crops / ripeness
@@ -355,9 +471,11 @@ void main() {
   // wet tropics: two paddy cycles a year (flooded, mirror-bright → green → gold)
   if (tropic > 0.0) {
     float pp = fract(sd / 182.5 + seed * 0.1);
-    vec3 paddy = mix(cityC(120., 170., 190.), cityC(110., 178., 74.), smoothstep(0.05, 0.25, pp));
+    // flooded paddies: muddy olive water (never a pale slate blue), then green, then gold
+    vec3 flood = cityC(122., 138., 108.);
+    vec3 paddy = mix(flood, cityC(110., 178., 74.), smoothstep(0.05, 0.25, pp));
     paddy = mix(paddy, cityC(214., 190., 84.), smoothstep(0.6, 0.8, pp));
-    paddy = mix(paddy, cityC(120., 170., 190.), smoothstep(0.92, 1.0, pp));
+    paddy = mix(paddy, flood, smoothstep(0.92, 1.0, pp));
     col = mix(col, paddy, tropic * (1.0 - hotDry));
   }
   // snow in winter
@@ -375,7 +493,7 @@ void main() {
   // painted light: the relief's hillshade + day/night
   float day = daylightAt(vLL);
   float hill = mix(1.0, reliefShade(vLL), 0.6);
-  vec3 lightC = mix(cityC(70., 82., 150.) * 0.6, cityC(255., 244., 226.) * 1.02, day) * hill;
+  vec3 lightC = mix(cityC(84., 96., 168.) * 0.95, cityC(255., 244., 226.) * 1.02, day) * hill;
   vec3 outC = col * lightC;
   outC *= mix(vec3(1.0), CITY_FOG_SHADE, gessoAt(vLL));
   gl_FragColor = vec4(outC, 1.0);
@@ -388,7 +506,7 @@ void main() {
 // ---------------------------------------------------------------------------------------------
 
 export const PUFF_VERT = LUME_GLSL + SLOTS_GLSL + /* glsl */ `
-attribute vec4 iA;   // dx, dz, slot, kind (0 smoke, 1 fire, 2 dust, 3 glow)
+attribute vec4 iA;   // dx, dz, slot, kind (0 smoke, 1 fire, 2 dust, 3 glow, 4 lantern)
 attribute vec4 iB;   // h (real km), size (km), phase, seed
 attribute vec4 iD;   // bornAt, diesAt, 0, 0
 varying vec2 vCorner;
@@ -429,8 +547,13 @@ void main() {
     c.xz += wind * life * 0.25;
     size *= 0.5 + 1.2 * life;
     a = smoothstep(0.0, 0.1, life) * (1.0 - life) * 0.55;
+  } else if (kind < 3.5) {
+    // the town's warm night halo, within the region's light budget
+    a = (1.0 - day) * 0.34 * s0.w;
   } else {
-    a = (1.0 - day) * 0.6;
+    // lanterns at the gates and around the plaza: night only, a slow candle flicker
+    life = 0.0;
+    a = smoothstep(0.35, 0.8, 1.0 - day) * (0.75 + 0.25 * sin(t * (4.0 + 3.0 * iB.w) + iB.w * 30.0)) * mix(0.5, 1.0, s0.w);
   }
   a *= 1.0 - gessoAt(ll);
   if (t < iD.x - 0.01 && kind > 2.5) a = 0.0;
@@ -438,7 +561,7 @@ void main() {
   if (a <= 0.001 || s0.z < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-  if (kind > 2.5) { right = vec3(1.0, 0.0, 0.0); up = vec3(0.0, 0.0, 1.0); c.y += 0.02 * uExaggeration; }
+  if (kind > 2.5 && kind < 3.5) { right = vec3(1.0, 0.0, 0.0); up = vec3(0.0, 0.0, 1.0); c.y += 0.02 * uExaggeration; }
   vec3 world = c + (right * position.x + up * position.y) * size;
   vCorner = position.xy;
   vKind = kind;
@@ -476,12 +599,169 @@ void main() {
     float m = smoothstep(1.0, 0.0, r);
     vec3 c = mix(cityC(255., 96., 24.), cityC(255., 226., 150.), m * m) * 4.0;
     o = vec4(c * m * vAlpha, 0.0);
-  } else {
+  } else if (vKind < 3.5) {
     // warm night glow over the town (additive, faint)
     float m = exp(-r * r * 3.0) * (1.0 - r);
     o = vec4(cityC(255., 170., 96.) * m * vAlpha * 0.9, 0.0);
+  } else {
+    // lantern: a small hot point with a soft halo (additive)
+    float m = exp(-r * r * 9.0) * 2.4 + exp(-r * r * 2.5) * 0.35;
+    o = vec4(cityC(255., 184., 100.) * m * vAlpha, 0.0);
   }
   gl_FragColor = o;
   ${LUME_TAIL}
+}
+`;
+
+// ---------------------------------------------------------------------------------------------
+// Town ground: trampled earth with the two main streets and a paved plaza, a ragged soft edge into
+// the countryside. Drawn under the river ribbons (a river crossing the town stays visible) and over
+// the realm's colour (the town shows its own ground at close zoom).
+// ---------------------------------------------------------------------------------------------
+
+export const GROUND_VERT = LUME_GLSL + SLOTS_GLSL + /* glsl */ `
+attribute vec4 iA;   // dx, dz, rot, slot
+attribute vec4 iB;   // radius km, stage, style, seed
+attribute vec4 iD;   // bornAt, diesAt, 0, 0
+varying vec2 vQ;            // local km (street frame)
+varying vec2 vLL;
+varying vec3 vWorld;
+varying float vFade;
+flat varying vec4 vInfo;    // radius, stage, style, seed
+void main() {
+  vec4 s0 = slotTexel(iA.w, 0);
+  float t = uAnimTime;
+  float grow = smoothstep(0.0, 1.0, clamp((t - iD.x) / 2.5, 0.0, 1.0));
+  float die = clamp((t - iD.y) / 1.2, 0.0, 1.0);
+  if (t < iD.x || die >= 1.0 || s0.z < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+  vec2 q = position.xz * iB.x * 2.0;
+  float c = cos(iA.z), s = sin(iA.z);
+  vec2 xz = nearestCopy(s0.xy) + iA.xy + vec2(q.x * c - q.y * s, q.x * s + q.y * c);
+  vec3 world = vec3(xz.x, groundY(xz), xz.y);
+  vWorld = world;
+  vec3 toCam = uCameraPos - world;
+  float dist = length(toCam);
+  world += toCam / dist * min(dist * uPxAngle * 2.5, dist * 0.1);
+  vQ = q;
+  vLL = xzToLonLat(xz);
+  vFade = grow * (1.0 - die);
+  vInfo = iB;
+  gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+}
+`;
+
+export const GROUND_FRAG = LUME_GLSL + SLOTS_GLSL + /* glsl */ `
+varying vec2 vQ;
+varying vec2 vLL;
+varying vec3 vWorld;
+varying float vFade;
+flat varying vec4 vInfo;
+float gH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float gN(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(gH(i), gH(i + vec2(1.0, 0.0)), f.x), mix(gH(i + vec2(0.0, 1.0)), gH(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 earthOf(int st) {
+  if (st == 0) return cityC(230., 204., 158.);   // adobe: sun-baked clay
+  if (st == 1) return cityC(178., 152., 112.);   // timber: packed brown earth
+  if (st == 2) return cityC(164., 146., 104.);   // stilts: damp earth, boardwalks
+  if (st == 3) return cityC(192., 182., 160.);   // stone: grey gravel
+  if (st == 4) return cityC(196., 176., 134.);   // hide
+  return cityC(206., 186., 134.);                // reed
+}
+void main() {
+  float R = vInfo.x;
+  int stage = int(vInfo.y + 0.5);
+  int st = int(vInfo.z + 0.5);
+  float seed = vInfo.w;
+  float r = length(vQ);
+  float ang = atan(vQ.y, vQ.x);
+  // ragged, painted edge
+  float edge = R * (0.93 + 0.05 * sin(ang * 6.0 + seed * 40.0) + 0.03 * sin(ang * 13.0 + seed * 17.0) + 0.04 * (gN(vQ * 2.2 + seed * 9.0) - 0.5));
+  float a = 1.0 - smoothstep(edge * 0.8, edge, r);
+  // never over the sea or a lake shore
+  a *= smoothstep(-0.2, 1.0, coastSdfKm(vLL));
+  a *= vFade;
+  if (a < 0.004) discard;
+  vec3 earth = earthOf(st);
+  float mott = gN(vQ / 0.22 + seed * 13.0) * 0.6 + gN(vQ / 0.07) * 0.4;
+  vec3 col = earth * (0.9 + 0.18 * mott);
+  // (the winding main streets are drawn as strips with the fields)
+  float detail = fixedSizeDetail(0.05, vWorld);
+  vec3 paved = st == 0 ? cityC(240., 222., 182.) : cityC(214., 204., 184.);
+  // plaza: paved flagstones with a darker kerb
+  float plazaR = stage >= 4 ? 1.6 : stage >= 3 ? 1.5 : stage >= 2 ? 1.0 : 0.6;
+  float pl = 1.0 - smoothstep(plazaR - 0.05, plazaR + 0.02, r);
+  vec2 fs = vQ / 0.09;
+  vec2 ff = fract(fs);
+  float joint = (1.0 - smoothstep(0.0, 0.08, min(min(ff.x, 1.0 - ff.x), min(ff.y, 1.0 - ff.y)))) * detail;
+  vec3 flagC = paved * (0.94 + 0.1 * gH(floor(fs) + seed)) * (1.0 - 0.18 * joint);
+  float kerb = (1.0 - smoothstep(0.0, 0.035, abs(r - plazaR))) * step(2.0, float(stage));
+  col = mix(col, flagC, pl * step(1.5, float(stage)));
+  col = mix(col, col * 0.72, kerb);
+  // painted light: the relief's hillshade + day/night
+  float day = daylightAt(vLL);
+  float hill = mix(1.0, reliefShade(vLL), 0.6);
+  vec3 lightC = mix(cityC(84., 96., 168.) * 0.95, cityC(255., 244., 226.) * 1.02, day) * hill;
+  vec3 outC = col * lightC;
+  outC *= mix(vec3(1.0), CITY_FOG_SHADE, gessoAt(vLL));
+  a *= 0.94;
+  gl_FragColor = vec4(outC, 1.0);
+  ${LUME_TAIL}
+  gl_FragColor = vec4(gl_FragColor.rgb * a, a);
+}
+`;
+
+// ---------------------------------------------------------------------------------------------
+// Contact shadows: a soft violet-grey patch under each building, cast away from the studio key light
+// (multiplies the ground; hidden under the building itself by the depth test).
+// ---------------------------------------------------------------------------------------------
+
+export const SHADOW_VERT = LUME_GLSL + SLOTS_GLSL + /* glsl */ `
+attribute vec4 iA;   // dx, dz, rot, slot
+attribute vec4 iB;   // w, d, height (real km), geo (0 box, 1 round)
+attribute vec4 iD;   // bornAt, diesAt, stilted, 0
+varying vec2 vC;
+flat varying float vRound;
+varying float vK;
+void main() {
+  vec4 s0 = slotTexel(iA.w, 0);
+  float t = uAnimTime;
+  float grow = clamp((t - iD.x) / 2.4, 0.0, 1.0);
+  float die = clamp((t - iD.y) / 1.6, 0.0, 1.0);
+  if (t < iD.x || die >= 1.0 || s0.z < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
+  vec2 corner = position.xy;
+  float c = cos(iA.z), s = sin(iA.z);
+  vec2 halfWD = iB.xy * 0.5 * 1.18 + 0.02;
+  vec2 lc = corner * halfWD;
+  vec2 off = vec2(lc.x * c - lc.y * s, lc.x * s + lc.y * c);
+  // cast away from the key light, longer for taller parts; corners on the shadow side stretch
+  vec2 dir = -normalize(uKeyLightDir.xz + vec2(1e-4));
+  float len = iB.z * uExaggeration * 0.55 * grow * (1.0 - die);
+  float side = smoothstep(-0.3, 0.3, dot(normalize(off + 1e-5), dir));
+  vec2 xz = nearestCopy(s0.xy) + iA.xy + off + dir * len * side;
+  vec3 world = vec3(xz.x, groundY(xz) + 0.004 * uExaggeration, xz.y);
+  vec3 toCam = uCameraPos - world;
+  float dist = length(toCam);
+  world += toCam / dist * min(dist * uPxAngle * 3.0, dist * 0.1);
+  vC = corner;
+  vRound = iB.w;
+  vec2 ll = xzToLonLat(xz);
+  float day = daylightAt(ll);
+  vK = (iD.z > 0.5 ? 0.22 : 0.34) * mix(0.45, 1.0, day) * (1.0 - gessoAt(ll)) * grow * (1.0 - die);
+  gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+}
+`;
+
+export const SHADOW_FRAG = /* glsl */ `
+varying vec2 vC;
+flat varying float vRound;
+varying float vK;
+void main() {
+  float d = vRound > 0.5 ? length(vC) : max(abs(vC.x), abs(vC.y));
+  float m = 1.0 - smoothstep(0.55, 1.0, d);
+  vec3 tint = vec3(0.5, 0.48, 0.66);
+  gl_FragColor = vec4(mix(vec3(1.0), tint, m * vK), 1.0);
 }
 `;

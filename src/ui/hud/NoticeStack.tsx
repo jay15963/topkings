@@ -25,6 +25,7 @@ import { EventGlyph } from "./eventGlyphs";
 import { haptic, hud, prefersReducedMotion, useLeftHanded } from "./hudStore";
 import { attachSimHud } from "./simHud";
 import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
+import { flyWidthFor } from "./fly";
 import styles from "./NoticeStack.module.css";
 
 export interface NoticeStackProps {
@@ -55,7 +56,6 @@ interface Toast {
 
 const MAX_VISIBLE = 3;
 const MAX_KEPT = 60;
-const FLY_WIDTH_KM = 2600;
 const LIFE_PAUSED_S = 60;
 const LIFE_NOTIFY_S = 24;
 const LONG_PRESS_MS = 600;
@@ -171,7 +171,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const flyTo = useCallback(
     (n: Notice) => {
       if (n.lon === undefined || n.lat === undefined) return false;
-      bus.emit("flyTo", { lon: n.lon, lat: n.lat, widthKm: FLY_WIDTH_KM });
+      bus.emit("flyTo", { lon: n.lon, lat: n.lat, widthKm: flyWidthFor(n.kind) });
       return true;
     },
     [bus],

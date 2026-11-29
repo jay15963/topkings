@@ -62,6 +62,11 @@ import { composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName,
 import * as T from "./tuning";
 
 const DAYS_PER_YEAR = 365;
+/** travel(): cells one capital Dijkstra may visit before giving up (far towns fall back to distance). */
+const TRAVEL_VISIT_CAP = 1 << 17;
+/** Month slot (1–11) of each month-start day of the year, 0 elsewhere (Simulation's MONTH_START). */
+const MONTH_SLOT = new Int8Array(DAYS_PER_YEAR);
+[0, 30, 60, 91, 122, 152, 183, 213, 243, 274, 304, 334].forEach((d, i) => (MONTH_SLOT[d] = i));
 
 type Place = { lon: number; lat: number; name: string };
 
@@ -123,6 +128,19 @@ export class SocietyEngine {
   readonly births: Partial<Record<BirthKind, number>> = {};
   private readonly lineage = new Map<number, LineageStats>();
   private readonly rootUses = new Map<string, number>();
+  /** Short name → the lineage that first wore it (names never pass to another lineage). */
+  private readonly shortLineage = new Map<string, number>();
+  // Emitter cache (fillEmitters): rebuilt only when an input may have changed — every year, when a
+  // band moved to another cell, when the influence step moved a town or ended a polity. Between
+  // those, the same pushes are replayed from typed arrays (identical results, no object walk).
+  private emitDirty = true;
+  private emitN = 0;
+  private emitCell = new Int32Array(1024);
+  private emitPol = new Int32Array(1024);
+  private emitPow = new Float64Array(1024);
+  // Bands roaming (daily): the alive mobile settlements in setl order, rebuilt when setl changes.
+  private mobileDirty = true;
+  private mobileList: Settlement[] = [];
   private aliveDirty = false;
 
   // ---- grids ----
@@ -135,11 +153,9 @@ export class SocietyEngine {
   private readonly polCulture = new Uint16Array(MAX_POLITY_ID + 1);
   private readonly fertAcc = new Float64Array(MAX_POLITY_ID + 1);
   private readonly foreignAcc = new Uint32Array(MAX_POLITY_ID + 1);
-  private readonly tdCells = new Int32Array(1 << 17);
-  private readonly tdDays = new Float32Array(1 << 17);
-  private readonly dayGrid = new Float32Array(SIM_CELLS);
-  private readonly dayStamp = new Int32Array(SIM_CELLS);
-  private stamp = 0;
+  // travel(): settlement cells of one polity and their days from the capital.
+  private tdTargets = new Int32Array(256);
+  private tdOut = new Float32Array(256);
   private readonly nb = new Int32Array(8);
   private unrestCells: number[] = [];
   private unrestDirty = false;
@@ -185,28 +201,70 @@ export class SocietyEngine {
       cum.push(total);
     }
     const sites: number[] = [];
-    // Cradles first: the great river valleys (flood plains in dry lands too) always get their people.
-    const cradles: { c: number; k: number }[] = [];
+    // Cradles first: every great flood plain (great river through fertile land; Nile-like oasis
+    // valleys through dry land too) always gets its people (GDD §4 "Mundo inicial").
+    const cradleK = new Float32Array(SIM_CELLS);
+    const cradleList: number[] = [];
     for (let i = 0; i < this.playable.length; i++) {
       const c = this.playable[i];
-      if (g.river[c] < T.CRADLE_RIVER || g.fertility[c] < T.CRADLE_FERT || this.blocked[c] || g.land[c] < 140) continue;
-      // Oasis valleys first: a great river through dry land (Nile-like) is a cradle above all.
+      if (this.blocked[c] || g.land[c] < 140 || g.river[c] < T.CRADLE_RIVER - 1 || g.fertility[c] < T.CRADLE_FERT - 0.05) continue;
       const x = c % SIM_W;
       const row = c - x;
       const side = (g.fertility[row + ((x + 4) % SIM_W)] + g.fertility[row + ((x + SIM_W - 4) % SIM_W)] + (c >= 4 * SIM_W ? g.fertility[c - 4 * SIM_W] : 0) + (c + 4 * SIM_W < SIM_CELLS ? g.fertility[c + 4 * SIM_W] : 0)) / 4;
-      cradles.push({ c, k: g.fertility[c] * (0.6 + g.river[c] / 30) + 0.9 * Math.max(0, g.fertility[c] - side) + rng.next() * 0.35 });
+      const oasis = Math.max(0, g.fertility[c] - side);
+      const great = g.river[c] >= T.CRADLE_RIVER && g.fertility[c] >= T.CRADLE_FERT;
+      if (!great && oasis < T.CRADLE_OASIS) continue;
+      cradleK[c] = g.fertility[c] * (0.6 + g.river[c] / 30) + 0.9 * oasis + rng.next() * 0.35;
+      cradleList.push(c);
     }
+    const farFromSites = (c: number, km: number) => {
+      const lon = simLonOf(c);
+      const lat = simLatOf(c);
+      for (const q of sites) if (kmBetween(lon, lat, simLonOf(q), simLatOf(q)) < km) return false;
+      return true;
+    };
+    // Pass 1: one band per flood plain (cradle cells joined within 2 cells), largest plains first.
+    const plainOf = new Int32Array(SIM_CELLS);
+    const plains: { size: number; best: number; first: number }[] = [];
+    const stack: number[] = [];
+    for (const c0 of cradleList) {
+      if (plainOf[c0]) continue;
+      const id = plains.length + 1;
+      plainOf[c0] = id;
+      stack.push(c0);
+      let size = 0;
+      let best = c0;
+      while (stack.length) {
+        const q = stack.pop()!;
+        size++;
+        if (cradleK[q] > cradleK[best] || (cradleK[q] === cradleK[best] && q < best)) best = q;
+        const qx = q % SIM_W;
+        const qy = (q - qx) / SIM_W;
+        for (let dy = -2; dy <= 2; dy++) {
+          const yy = qy + dy;
+          if (yy < 0 || yy >= SIM_H) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const n = yy * SIM_W + ((qx + dx + SIM_W) % SIM_W);
+            if (cradleK[n] > 0 && !plainOf[n]) {
+              plainOf[n] = id;
+              stack.push(n);
+            }
+          }
+        }
+      }
+      plains.push({ size, best, first: c0 });
+    }
+    plains.sort((p, q) => q.size - p.size || p.first - q.first);
+    for (const pl of plains) {
+      if (pl.size < T.CRADLE_MIN_PLAIN || sites.length >= T.CRADLE_BANDS) break;
+      if (farFromSites(pl.best, T.CRADLE_SPACING_KM)) sites.push(pl.best);
+    }
+    // Pass 2: the long plains get more cradles, Poisson-spaced along them (best cells first).
+    const cradles = cradleList.map((c) => ({ c, k: cradleK[c] }));
     cradles.sort((a, b) => b.k - a.k || a.c - b.c);
     for (const o of cradles) {
       if (sites.length >= T.CRADLE_BANDS) break;
-      let ok = true;
-      for (const q of sites) {
-        if (kmBetween(simLonOf(o.c), simLatOf(o.c), simLonOf(q), simLatOf(q)) < T.CRADLE_SPACING_KM) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) sites.push(o.c);
+      if (farFromSites(o.c, T.CRADLE_SPACING_KM)) sites.push(o.c);
     }
     if (cand.length) {
       for (let dart = 0; dart < 30000 && sites.length < T.SEED_BANDS; dart++) {
@@ -527,6 +585,20 @@ export class SocietyEngine {
     nume?: number;
   }): Polity {
     const id = this.nextPolity++;
+    // Names stay unique on the map: a root (or "Nova <root>" for colonies) worn by another living
+    // polity, or once worn by another lineage, is replaced by a fresh word of the culture's
+    // language. Heirs (ordinal ≥ 2) keep their house's name on purpose ("Segundo Reino de …")
+    // unless another living polity (not the falling mother) still wears it.
+    const lineageId = o.parent ? o.parent.lineage : id;
+    const heir = (o.ordinal ?? 0) >= 2;
+    const lang = this.cultureById.get(o.culture)?.lang;
+    if (lang && this.nameTaken(o.root, o.style, lineageId, heir ? o.parent : null)) {
+      o.ordinal = 0;
+      for (let k = 0; k < 6; k++) {
+        o.root = word(lang, `p:${id}:${k}`);
+        if (!this.nameTaken(o.root, o.style, lineageId, null)) break;
+      }
+    }
     const nearPt = o.near ?? (o.parent?.capital ? { lon: o.parent.capital.lon, lat: o.parent.capital.lat } : null);
     const neighbours: Oklch[] = [];
     if (nearPt) {
@@ -636,6 +708,8 @@ export class SocietyEngine {
       ls.daughters++;
     } else this.lin(id);
     this.rootUses.set(o.root, (this.rootUses.get(o.root) ?? 0) + 1);
+    const sn = short(p);
+    if (!this.shortLineage.has(sn)) this.shortLineage.set(sn, p.lineage);
     if (o.birth !== "seed") this.births[o.birth] = (this.births[o.birth] ?? 0) + 1;
     if (p.nume) {
       const nu = this.numes.find((x) => x.id === p.nume);
@@ -667,6 +741,15 @@ export class SocietyEngine {
       this.lineage.set(id, l);
     }
     return l;
+  }
+
+  /** Would `root` (in `style`) repeat the short name of another living polity or another lineage? */
+  private nameTaken(root: string, style: NameStyle, lineage: number, except: Polity | null): boolean {
+    const sn = style === "colony" && !root.startsWith("Nova ") ? `Nova ${root}` : root;
+    const owner = this.shortLineage.get(sn);
+    if (owner !== undefined && owner !== lineage) return true;
+    for (const q of this.alive) if (!q.died && q !== except && short(q) === sn) return true;
+    return false;
   }
 
   private rename(p: Polity): ComposedName {
@@ -743,6 +826,8 @@ export class SocietyEngine {
     s.stage = this.stageForPop(pop, 0);
     if (mobile) s.stage = 0;
     this.setl.push(s);
+    this.mobileDirty = true;
+    this.emitDirty = true;
     this.setlById.set(id, s);
     if (!this.occ[cell]) this.occ[cell] = id;
     p.settlements.push(s);
@@ -813,6 +898,7 @@ export class SocietyEngine {
       this.aliveDirty = false;
     }
     // compact settlements
+    this.mobileDirty = true;
     let w = 0;
     for (let i = 0; i < this.setl.length; i++) {
       const s = this.setl[i];
@@ -905,12 +991,19 @@ export class SocietyEngine {
   daily(day: number): void {
     if (this.ended) return;
     if (day >= SILENCE_DAY) {
+      this.emitDirty = true;
+      this.mobileDirty = true;
       this.silence(day);
       return;
     }
     const g = this.world.grid;
-    for (let i = 0; i < this.setl.length; i++) {
-      const s = this.setl[i];
+    if (this.mobileDirty) {
+      this.mobileList = this.setl.filter((s) => s.mobile && s.alive);
+      this.mobileDirty = false;
+    }
+    const mobiles = this.mobileList;
+    for (let i = 0; i < mobiles.length; i++) {
+      const s = mobiles[i];
       if (!s.mobile || !s.alive) continue;
       if (!s.trek && day >= s.nextRoam) {
         const rng = this.rngFor("roam", s.id, day);
@@ -960,6 +1053,7 @@ export class SocietyEngine {
         if (this.occ[s.cell] === s.id) this.occ[s.cell] = 0;
         this.occ[nc] = s.id;
         s.cell = nc;
+        this.emitDirty = true;
       }
     }
   }
@@ -969,19 +1063,55 @@ export class SocietyEngine {
   // =============================================================================================
 
   fillEmitters(sink: { push(cell: number, polity: number, power: number): void }): void {
-    for (const p of this.alive) {
+    if (!this.emitDirty) {
+      const cells = this.emitCell;
+      const pols = this.emitPol;
+      const pows = this.emitPow;
+      for (let i = 0, n = this.emitN; i < n; i++) sink.push(cells[i], pols[i], pows[i]);
+      return;
+    }
+    this.emitDirty = false;
+    let n = 0;
+    const alive = this.alive;
+    for (let a = 0; a < alive.length; a++) {
+      const p = alive[a];
       if (p.died) continue;
       const reach = STAGE_REACH_DAYS[p.stage];
-      for (const s of p.settlements) {
-        let power = s.mobile ? 25 : s.stage === 0 ? 25 : s.stage === 1 ? 45 : s.stage === 2 ? 80 : s.stage === 3 ? 130 : 150;
-        if (s === p.capital && !s.mobile) power += 30;
+      const list = p.settlements;
+      const cap = p.capital;
+      const vigor = p.vigor;
+      const id = p.id;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const mobile = s.mobile;
+        let power = mobile ? 25 : EMIT_POWER[s.stage];
+        if (s === cap && !mobile) power += 30;
         // Authority: settlements far beyond reach project less (GDD §3 "Autoridade").
-        if (s.days > reach) power *= clamp(1.4 - (0.4 * s.days) / reach, 0.55, 1);
+        const days = s.days;
+        if (days > reach) power *= clamp(1.4 - (0.4 * days) / reach, 0.55, 1);
         // Vigor: strong, young, Lume-fed crowns press their borders outward; tired ones give ground.
-        if (!s.mobile) power *= p.vigor;
-        sink.push(s.cell, p.id, power);
+        if (!mobile) power *= vigor;
+        if (n === this.emitCell.length) this.growEmitters();
+        this.emitCell[n] = s.cell;
+        this.emitPol[n] = id;
+        this.emitPow[n] = power;
+        n++;
+        sink.push(s.cell, id, power);
       }
     }
+    this.emitN = n;
+  }
+
+  private growEmitters(): void {
+    const c = new Int32Array(this.emitCell.length * 2);
+    c.set(this.emitCell);
+    this.emitCell = c;
+    const p = new Int32Array(this.emitPol.length * 2);
+    p.set(this.emitPol);
+    this.emitPol = p;
+    const w = new Float64Array(this.emitPow.length * 2);
+    w.set(this.emitPow);
+    this.emitPow = w;
   }
 
   afterInfluence(day: number): void {
@@ -1006,7 +1136,9 @@ export class SocietyEngine {
         return;
       }
       this.moveSettlement(s, winner);
+      this.emitDirty = true;
     });
+    if (absorbed.length) this.emitDirty = true;
     for (const [owner, winner] of absorbed) {
       if (owner.died || winner.died) continue;
       const at = this.placeOf(owner);
@@ -1043,6 +1175,7 @@ export class SocietyEngine {
 
   monthly(day: number): void {
     if (this.ended || day >= SILENCE_DAY) return;
+    this.travelMonth(day);
     const g = this.world.grid;
     let anyLow = false;
     for (const p of this.alive) {
@@ -1232,13 +1365,15 @@ export class SocietyEngine {
   // =============================================================================================
 
   yearly(day: number): void {
+    this.emitDirty = true;
+    this.mobileDirty = true;
     if (this.ended || day >= SILENCE_DAY) return;
     const year = yearOf(day);
     const rng = this.rngFor("year", year);
     const era = T.eraFactor(year);
     this.scanTerritory(year);
     this.demography(day, year, era, rng);
-    this.travel(year);
+    this.travel();
     this.foundSettlements(day, year, rng);
     this.governance(day, year, rng);
     this.absorption(day, year, rng);
@@ -1316,7 +1451,13 @@ export class SocietyEngine {
           r = T.BAND_GROWTH_R;
         } else {
           // Capitals live on tribute too: the more towns, the bigger the court.
-          const capMult = s === p.capital ? T.CAPITAL_CAP_MULT * (1 + Math.min(T.TRIBUTE_MAX, p.settlements.length / T.TRIBUTE_PER)) : T.TOWN_CAP_MULT;
+          // Capital primacy: an empire's seat draws the realm's trade, a river-mouth port both worlds'.
+          let capMult = T.TOWN_CAP_MULT;
+          if (s === p.capital) {
+            const seat = p.stage === "empire" ? T.EMPIRE_SEAT_BONUS : 0;
+            const port = g.coastKm[s.cell] < T.PORT_COAST_KM && g.river[s.cell] >= T.PORT_RIVER_MIN ? T.PORT_CAPITAL_MULT : 1;
+            capMult = T.CAPITAL_CAP_MULT * (1 + Math.min(T.TRIBUTE_MAX, p.settlements.length / T.TRIBUTE_PER) + seat) * port;
+          }
           capPop = Math.max(260, f3 * T.FOOD_PEOPLE * era * T.STAGE_SQRT[s.stage] * capMult * (lumeHeld ? 1.12 : 1));
           r = T.GROWTH_R;
         }
@@ -1348,6 +1489,7 @@ export class SocietyEngine {
         // Settle the band where the land is good (or when it is simply too many to keep moving).
         if (s.mobile && !s.trek && day - s.founded >= T.BAND_SETTLE_MIN_YEARS * DAYS_PER_YEAR && ((s.pop >= T.BAND_SETTLE_POP && g.fertility[s.cell] >= T.BAND_SETTLE_FERT) || s.pop >= T.BAND_SETTLE_POP * 1.7)) {
           s.mobile = false;
+          this.mobileDirty = true;
           s.style = this.styleAt(s.cell, false);
           s.stage = this.stageForPop(s.pop, 0);
           this.emit(
@@ -1378,30 +1520,53 @@ export class SocietyEngine {
     }
   }
 
-  private travel(year: number): void {
-    const field = this.world.field;
+  /**
+   * Travel days from the capital. At once (year boundary) when the realm has a new capital; when
+   * only its number of towns changed, in month 1; and every TRAVEL_EVERY years in a month slot 1–11
+   * of its own. Everything but the capital change stays out of the year-boundary chunk.
+   */
+  private travel(): void {
     for (const p of this.alive) {
       if (p.died || !p.capital) continue;
-      // Staggered: every TRAVEL_EVERY years, or at once when the realm or its capital changed.
       const key = p.capital.id * 4096 + p.settlements.length;
-      if (key === p.travelKey && (p.id + year) % T.TRAVEL_EVERY !== 0) continue;
-      p.travelKey = key;
-      const reach = STAGE_REACH_DAYS[p.stage];
-      const cap0 = p.capital;
-      let n = 0;
-      if (p.settlements.length > 1) n = field.travelDays(p.id, cap0.cell, reach * 4, this.tdCells, this.tdDays);
-      this.stamp++;
-      for (let i = 0; i < n; i++) {
-        this.dayGrid[this.tdCells[i]] = this.tdDays[i];
-        this.dayStamp[this.tdCells[i]] = this.stamp;
+      if (p.travelKey < 0 || Math.floor(p.travelKey / 4096) !== p.capital.id) this.travelOf(p, key);
+    }
+  }
+
+  private travelMonth(day: number): void {
+    const slot = MONTH_SLOT[day % DAYS_PER_YEAR];
+    if (slot <= 0) return;
+    const year = yearOf(day);
+    for (const p of this.alive) {
+      if (p.died || !p.capital) continue;
+      const key = p.capital.id * 4096 + p.settlements.length;
+      const due = (p.id + year) % T.TRAVEL_EVERY === 0 && (p.id % 11) + 1 === slot;
+      if (due || (slot === 1 && key !== p.travelKey)) this.travelOf(p, key);
+    }
+  }
+
+  private travelOf(p: Polity, key: number): void {
+    const cap0 = p.capital!;
+    p.travelKey = key;
+    const reach = STAGE_REACH_DAYS[p.stage];
+    const ss = p.settlements;
+    // Only the settlements' cells are wanted: the Dijkstra stops once all of them are finalized
+    // (same days as the full search; the visit cap matches the old output buffer).
+    if (this.tdTargets.length < ss.length) {
+      this.tdTargets = new Int32Array(ss.length * 2);
+      this.tdOut = new Float32Array(ss.length * 2);
+    }
+    let nt = 0;
+    for (const s of ss) if (s !== cap0) this.tdTargets[nt++] = s.cell;
+    if (nt > 0) this.world.field.travelDaysTo(p.id, cap0.cell, reach * 4, this.tdTargets, nt, this.tdOut, TRAVEL_VISIT_CAP);
+    let i = 0;
+    for (const s of ss) {
+      if (s === cap0) {
+        s.days = 0;
+        continue;
       }
-      for (const s of p.settlements) {
-        if (s === cap0) {
-          s.days = 0;
-          continue;
-        }
-        s.days = this.dayStamp[s.cell] === this.stamp ? this.dayGrid[s.cell] : (kmBetween(s.lon, s.lat, cap0.lon, cap0.lat) / 15) * 1.15;
-      }
+      const d = this.tdOut[i++];
+      s.days = d >= 0 ? d : (kmBetween(s.lon, s.lat, cap0.lon, cap0.lat) / 15) * 1.15;
     }
   }
 
@@ -2746,18 +2911,30 @@ export class SocietyEngine {
     const n = this.setl.length;
     const b = into && into.id.length >= n && into.id.byteLength > 0 ? into : empty(Math.max(64, Math.ceil(n * 1.25)));
     const year = yearOf(this.world.day);
+    const coastKm = this.world.grid.coastKm;
+    const river = this.world.grid.river;
+    const nearNascente = this.nearNascente;
+    const setl = this.setl;
     let k = 0;
-    for (const s of this.setl) {
+    let lastId = -1;
+    let p: Polity | undefined;
+    for (let i = 0; i < setl.length; i++) {
+      const s = setl[i];
       if (!s.alive) continue;
-      const p = this.pol.get(s.polity);
+      // Settlements of one polity are mostly contiguous in the list: reuse the last lookup.
+      if (s.polity !== lastId) {
+        lastId = s.polity;
+        p = this.pol.get(lastId);
+      }
+      const cell = s.cell;
       let f = 0;
       if (p?.capital === s) f |= SETTLEMENT_FLAG.capital;
       if (s.mobile) f |= SETTLEMENT_FLAG.mobile;
-      if (this.world.grid.coastKm[s.cell] < 40) f |= SETTLEMENT_FLAG.coastal;
-      if (this.world.grid.river[s.cell] >= 4) f |= SETTLEMENT_FLAG.river;
+      if (coastKm[cell] < 40) f |= SETTLEMENT_FLAG.coastal;
+      if (river[cell] >= 4) f |= SETTLEMENT_FLAG.river;
       if (p?.nume && s.stage >= 2) f |= SETTLEMENT_FLAG.temple;
       if (s.grewYear - year <= 1 && s.grewYear >= year) f |= SETTLEMENT_FLAG.grew;
-      const nn = this.nearNascente[s.cell];
+      const nn = nearNascente[cell];
       if (nn && this.nasc[nn - 1].holder === s.polity && this.nasc[nn - 1].state !== "apagada") f |= SETTLEMENT_FLAG.lume;
       b.id[k] = s.id;
       b.lon[k] = s.lon;
@@ -3017,6 +3194,9 @@ function sampleText(sample: readonly string[]): string {
   }
   return "";
 }
+
+/** Emitter power by settlement stage (acampamento … metrópole). */
+const EMIT_POWER = [25, 45, 80, 130, 150, 150, 150, 150];
 
 function short(p: Polity): string {
   return p.style === "colony" && !p.root.startsWith("Nova ") ? `Nova ${p.root}` : p.root;

@@ -64,6 +64,8 @@ export const FIELD_TUNING = {
   coreReachFactor: 1.5,
   /** Ticks per authority/core cycle of one polity (one simulated year). */
   authorityCycleTicks: 73,
+  /** Years between two authority Dijkstras of one polity (cached reach in between). */
+  authorityRefreshCycles: 4,
 } as const;
 
 const T = FIELD_TUNING;
@@ -121,6 +123,14 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     scaleD[y] = Math.sqrt(sx * sx + 1);
     stepKmX[y] = grid.cellKmX[y];
     stepKmD[y] = Math.sqrt(grid.cellKmX[y] * grid.cellKmX[y] + SIM_CELL_KM_Y * SIM_CELL_KM_Y);
+  }
+  // Travel days per unit terrain cost ×10 of one step (Dijkstra), per row.
+  const stepDaysX = new Float64Array(SIM_H);
+  const stepDaysD = new Float64Array(SIM_H);
+  const stepDaysY = SIM_CELL_KM_Y / T.marchKmPerDay;
+  for (let y = 0; y < SIM_H; y++) {
+    stepDaysX[y] = stepKmX[y] / T.marchKmPerDay;
+    stepDaysD[y] = stepKmD[y] / T.marchKmPerDay;
   }
 
   // ---- emitters ----
@@ -190,18 +200,25 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     nextList[nextCount++] = c;
   };
   const activateAround = (c: number) => {
+    // Same visiting order as a dy/dx double loop (rows N→S, columns W→E), without modulo per cell.
     const x = c % SIM_W;
-    const y = (c - x) / SIM_W;
-    for (let dy = -1; dy <= 1; dy++) {
-      const yy = y + dy;
-      if (yy < 0 || yy >= SIM_H) continue;
-      const r = yy * SIM_W;
-      for (let dx = -1; dx <= 1; dx++) {
-        let xx = x + dx;
-        if (xx < 0) xx += SIM_W;
-        else if (xx >= SIM_W) xx -= SIM_W;
-        activate(r + xx);
-      }
+    const r0 = c - x;
+    const l = x === 0 ? SIM_W - 1 : -1;
+    const r = x === SIM_W - 1 ? 1 - SIM_W : 1;
+    if (c >= SIM_W) {
+      const u = c - SIM_W;
+      activate(u + l);
+      activate(u);
+      activate(u + r);
+    }
+    activate(c + l);
+    activate(c);
+    activate(c + r);
+    if (r0 + SIM_W < N) {
+      const d = c + SIM_W;
+      activate(d + l);
+      activate(d);
+      activate(d + r);
     }
   };
 
@@ -339,40 +356,50 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     dist[from] = 0;
     heapPush(from, 0);
     let visited = 0;
-    const kmDay = T.marchKmPerDay;
+    // Relax one edge. Pop order is fixed by (days, cell) and the final days are the minimum over all
+    // relaxations, so the neighbour order below does not change any result.
+    let d = 0;
+    const relax = (n: number, stepDays: number) => {
+      const k = cost[n];
+      if (k === 255) return;
+      if (owner[n] !== polity && !margin) return;
+      const nd = d + (stepDays * k) / 10;
+      if (nd > maxDays) return;
+      if (distStamp[n] === distEpoch && nd >= dist[n]) return;
+      distStamp[n] = distEpoch;
+      dist[n] = nd;
+      heapPush(n, nd);
+    };
     while (heapSize > 0) {
       const c = heapCell[0];
-      const d = heapKey[0];
+      d = heapKey[0];
       heapPop();
       if (d > dist[c]) continue;
-      if (dist[c] < 0) continue; // already finalized (marked negative-zero trick not used)
+      if (dist[c] < 0) continue; // already finalized
       visited++;
       if (!visit(c, d)) break;
       // Expand only from own cells (and the start).
       if (c !== from && owner[c] !== polity) continue;
       const x = c % SIM_W;
       const y = (c - x) / SIM_W;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= SIM_H) continue;
-        const r = yy * SIM_W;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (!dx && !dy) continue;
-          let xx = x + dx;
-          if (xx < 0) xx += SIM_W;
-          else if (xx >= SIM_W) xx -= SIM_W;
-          const n = r + xx;
-          const k = cost[n];
-          if (k === 255) continue;
-          if (owner[n] !== polity && !margin) continue;
-          const km = dy === 0 ? stepKmX[yy] : dx === 0 ? SIM_CELL_KM_Y : stepKmD[yy];
-          const nd = d + ((km / kmDay) * k) / 10;
-          if (nd > maxDays) continue;
-          if (distStamp[n] === distEpoch && nd >= dist[n]) continue;
-          distStamp[n] = distEpoch;
-          dist[n] = nd;
-          heapPush(n, nd);
-        }
+      const xl = x === 0 ? SIM_W - 1 : x - 1;
+      const xr = x === SIM_W - 1 ? 0 : x + 1;
+      if (y > 0) {
+        const r = c - x - SIM_W;
+        const sd = stepDaysD[y - 1];
+        relax(r + xl, sd);
+        relax(r + x, stepDaysY);
+        relax(r + xr, sd);
+      }
+      const r0 = c - x;
+      relax(r0 + xl, stepDaysX[y]);
+      relax(r0 + xr, stepDaysX[y]);
+      if (y < SIM_H - 1) {
+        const r = c - x + SIM_W;
+        const sd = stepDaysD[y + 1];
+        relax(r + xl, sd);
+        relax(r + x, stepDaysY);
+        relax(r + xr, sd);
       }
       // Mark finalized so stale duplicates are skipped.
       dist[c] = -1;
@@ -402,8 +429,25 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     }
     return true;
   };
+  // The reach of a polity barely changes from one year to the next, so the bounded Dijkstra is
+  // cached (cells within reach, in visit order) and re-run only every `authorityRefreshCycles`
+  // years, or at once when the seat or the reach limit changed. In between, the cached cells still
+  // owned by the polity get their yearly +1. Keeps the tick flat (no per-year Dijkstra spikes).
+  const authCache = new Map<number, { cells: Int32Array; n: number; seat: number; limit: number; age: number }>();
+  let authCollect: { cells: Int32Array; n: number } | null = null;
+  const coreCollect = (c: number, d: number) => {
+    if (owner[c] !== corePolity || d > coreLimit) return true;
+    const e = authCollect!;
+    if (e.n === e.cells.length) e.cells = growI32(e.cells);
+    e.cells[e.n++] = c;
+    return coreVisit(c, d);
+  };
   const authorityPass = (tick: number) => {
     const cycle = T.authorityCycleTicks;
+    if (tick % cycle === 0) {
+      // Drop the caches of polities that no longer emit (dead or landless); view of sim state only.
+      for (const p of [...authCache.keys()]) if (polStamp[p] !== pushStampId || !area[p]) authCache.delete(p);
+    }
     for (let i = 0; i < polCount; i++) {
       const p = polList[i];
       if ((p + tick) % cycle !== 0 || !area[p]) continue;
@@ -411,7 +455,21 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       if (seat < 0 || owner[seat] !== p) continue;
       corePolity = p;
       coreLimit = reachOf(p) * T.coreReachFactor;
-      dijkstra(p, seat, coreLimit, false, coreVisit);
+      const e = authCache.get(p);
+      if (e && e.seat === seat && e.limit === coreLimit && e.age < T.authorityRefreshCycles) {
+        e.age++;
+        for (let k = 0; k < e.n; k++) coreVisit(e.cells[k], 0);
+        continue;
+      }
+      const ne = e ?? { cells: new Int32Array(256), n: 0, seat, limit: coreLimit, age: 0 };
+      ne.n = 0;
+      ne.seat = seat;
+      ne.limit = coreLimit;
+      ne.age = 1;
+      authCollect = ne;
+      dijkstra(p, seat, coreLimit, false, coreCollect);
+      authCollect = null;
+      if (!e) authCache.set(p, ne);
     }
   };
 
@@ -473,19 +531,60 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       let bestOwn = -1e9;
       let bestOther = -1e9;
       let bestOtherId = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= SIM_H) continue;
-        const r = yy * SIM_W;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (!dx && !dy) continue;
-          let xx = x + dx;
-          if (xx < 0) xx += SIM_W;
-          else if (xx >= SIM_W) xx -= SIM_W;
-          const n = r + xx;
+      // The 8 neighbours, unrolled (hot loop): columns wrap E–W, rows clamp at the poles. The
+      // result does not depend on the visiting order (max own; max other, ties to the lower id).
+      const r0 = c - x;
+      const xl = r0 + (x === 0 ? SIM_W - 1 : x - 1);
+      const xr = r0 + (x === SIM_W - 1 ? 0 : x + 1);
+      if (y > 0) {
+        {
+          const n = xl - SIM_W;
           const p = owner[n];
-          if (!p) continue;
-          let s = infl[n] - kc * (dy === 0 ? sx : dx === 0 ? 1 : sd);
+          if (p) {
+            let s = infl[n] - kc * sd;
+            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+            if (p === o) {
+              if (s > bestOwn) bestOwn = s;
+            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+              bestOther = s;
+              bestOtherId = p;
+            }
+          }
+        }
+          {
+          const n = c - SIM_W;
+          const p = owner[n];
+          if (p) {
+            let s = infl[n] - kc * 1;
+            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+            if (p === o) {
+              if (s > bestOwn) bestOwn = s;
+            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+              bestOther = s;
+              bestOtherId = p;
+            }
+          }
+        }
+          {
+          const n = xr - SIM_W;
+          const p = owner[n];
+          if (p) {
+            let s = infl[n] - kc * sd;
+            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+            if (p === o) {
+              if (s > bestOwn) bestOwn = s;
+            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+              bestOther = s;
+              bestOtherId = p;
+            }
+          }
+        }
+        }
+      {
+        const n = xl;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * sx;
           if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
           if (p === o) {
             if (s > bestOwn) bestOwn = s;
@@ -495,6 +594,64 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
           }
         }
       }
+      {
+        const n = xr;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * sx;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+      if (y < SIM_H - 1) {
+        {
+          const n = xl + SIM_W;
+          const p = owner[n];
+          if (p) {
+            let s = infl[n] - kc * sd;
+            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+            if (p === o) {
+              if (s > bestOwn) bestOwn = s;
+            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+              bestOther = s;
+              bestOtherId = p;
+            }
+          }
+        }
+          {
+          const n = c + SIM_W;
+          const p = owner[n];
+          if (p) {
+            let s = infl[n] - kc * 1;
+            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+            if (p === o) {
+              if (s > bestOwn) bestOwn = s;
+            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+              bestOther = s;
+              bestOtherId = p;
+            }
+          }
+        }
+          {
+          const n = xr + SIM_W;
+          const p = owner[n];
+          if (p) {
+            let s = infl[n] - kc * sd;
+            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+            if (p === o) {
+              if (s > bestOwn) bestOwn = s;
+            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+              bestOther = s;
+              bestOtherId = p;
+            }
+          }
+        }
+        }
       const ep = emitPol[c];
       if (ep) {
         const s = emitPow[c];
@@ -599,7 +756,9 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       chal[c] = sChal[i];
       chalCnt[c] = sCnt[i];
       refreshFlags(c, sCont[i] === 1);
-      if (ownerChanged || inflChanged) activateAround(c);
+      // Neighbours read only owner and the infl of OWNED cells, so the claim progress of a cell
+      // that stays unowned wakes the cell itself, not its ring (exact: same results, fewer visits).
+      if (ownerChanged || (inflChanged && owner[c])) activateAround(c);
       else activate(c);
     }
   };
@@ -666,6 +825,49 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     return n;
   };
 
+  // Targeted variant: the same bounded Dijkstra, stopped as soon as every target cell is finalized.
+  // Exact: Dijkstra finalizes cells in distance order, so the days of the targets do not depend on
+  // where the search stops (the visit cap below matches travelDays' output-buffer cap).
+  const tgtStamp = new Uint32Array(N);
+  const tgtDay = new Float32Array(N);
+  let tgtEpoch = 0;
+  const travelDaysTo = (polity: PolityId, from: number, maxDays: number, targets: Int32Array, nTargets: number, outDays: Float32Array, visitCap: number) => {
+    // Two stamps per call: `pending` (wanted) and `done` (finalized).
+    if (tgtEpoch >= 0xfffffff0) {
+      tgtStamp.fill(0);
+      tgtEpoch = 0;
+    }
+    tgtEpoch += 2;
+    const pending = tgtEpoch - 1;
+    const done = tgtEpoch;
+    let remaining = 0;
+    for (let i = 0; i < nTargets; i++) {
+      const c = targets[i];
+      if (tgtStamp[c] !== pending) {
+        tgtStamp[c] = pending;
+        remaining++;
+      }
+    }
+    let n = 0;
+    if (remaining > 0) {
+      dijkstra(polity, from, maxDays, true, (cell, d) => {
+        if (n >= visitCap) return false;
+        n++;
+        if (tgtStamp[cell] === pending) {
+          tgtStamp[cell] = done;
+          tgtDay[cell] = d;
+          if (--remaining === 0) return false;
+        }
+        return true;
+      });
+    }
+    for (let i = 0; i < nTargets; i++) {
+      const c = targets[i];
+      outDays[i] = tgtStamp[c] === done ? tgtDay[c] : -1;
+    }
+    return n;
+  };
+
   const drainFlips = (fn: (cell: number, from: PolityId, to: PolityId) => void) => {
     if (!flipCount) return;
     const list = flipList.subarray(0, flipCount);
@@ -708,10 +910,17 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
         if (y > y1) y1 = y;
       }
     };
-    // Incremental over touched cells; a full pass every 8th call also catches FIELD_FLAG bits that
-    // sim-society writes directly (unrest, occupied).
-    if (texCalls++ % 8 === 0) for (let c = 0; c < N; c++) visit(c);
-    else for (let i = 0; i < texCount; i++) visit(texList[i]);
+    // Incremental over touched cells, plus a rolling 1/8 stripe of the grid per call (the whole grid
+    // every 8 calls) that also catches FIELD_FLAG bits sim-society writes directly (unrest,
+    // occupied). The first call sweeps everything. Constant cost instead of a full-grid spike.
+    if (texCalls === 0) for (let c = 0; c < N; c++) visit(c);
+    else {
+      for (let i = 0; i < texCount; i++) visit(texList[i]);
+      const part = texCalls & 7;
+      const c1 = ((part + 1) * N) >> 3;
+      for (let c = (part * N) >> 3; c < c1; c++) visit(c);
+    }
+    texCalls++;
     for (let i = 0; i < texCount; i++) texMark[texList[i]] = 0;
     texCount = 0;
     out.set(lastSentBytes);
@@ -763,6 +972,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     release,
     basin,
     travelDays,
+    travelDaysTo,
     drainFlips,
     checksum,
     writeTexture,

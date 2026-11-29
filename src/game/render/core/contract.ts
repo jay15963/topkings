@@ -346,8 +346,18 @@ export function skySpaceX(x: number, subsolarLonRad: number): number {
 // Zoom conventions (pure functions; the same formulas drive the uniforms)
 // ---------------------------------------------------------------------------------------------
 
-export const MIN_WIDTH_KM = 150;
+/**
+ * Closest zoom (visible width, km). GDD §2 decision 2026-11-29: lowered from 150 to ~50 km so a big
+ * city fills a good part of the screen.
+ */
+export const MIN_WIDTH_KM = 50;
 export const MAX_WIDTH_KM = 40000;
+/**
+ * Reference "deepest" width of the normalised zoom curves (uZoom = 1, uBand = 3, campo bandBlend = 1).
+ * Kept at the M0 floor (150 km) so every shader tuned on uZoom/uBand keeps its look; below it those
+ * values simply stay saturated. Use uWidthKm for anything that must keep changing down to 50 km.
+ */
+export const ZOOM_REF_MIN_KM = 150;
 /** Band thresholds (visible width, km). */
 export const BAND_ATLAS_KM = 8000;
 export const BAND_CAMPO_KM = 1500;
@@ -364,7 +374,7 @@ const smooth = (a: number, b: number, v: number) => {
 
 /** 0 at 40 000 km → 1 at 150 km (log). */
 export function zoomForWidth(widthKm: number): number {
-  return clamp01(Math.log(MAX_WIDTH_KM / widthKm) / Math.log(MAX_WIDTH_KM / MIN_WIDTH_KM));
+  return clamp01(Math.log(MAX_WIDTH_KM / widthKm) / Math.log(MAX_WIDTH_KM / ZOOM_REF_MIN_KM));
 }
 
 export function bandForWidth(widthKm: number): ZoomBand {
@@ -373,29 +383,35 @@ export function bandForWidth(widthKm: number): ZoomBand {
 
 /** 0..1 position inside the current band toward the next closer one (log). */
 export function bandBlendForWidth(widthKm: number): number {
-  const w = Math.max(MIN_WIDTH_KM, Math.min(MAX_WIDTH_KM, widthKm));
+  const w = Math.max(ZOOM_REF_MIN_KM, Math.min(MAX_WIDTH_KM, widthKm));
   const seg = (hi: number, lo: number) => clamp01(Math.log(hi / w) / Math.log(hi / lo));
   if (w >= BAND_ATLAS_KM) return seg(MAX_WIDTH_KM, BAND_ATLAS_KM);
   if (w >= BAND_CAMPO_KM) return seg(BAND_ATLAS_KM, BAND_CAMPO_KM);
-  return seg(BAND_CAMPO_KM, MIN_WIDTH_KM);
+  return seg(BAND_CAMPO_KM, ZOOM_REF_MIN_KM);
 }
 
-/** Continuous band 0..3 (0 atlas … 2 campo, 3 at 150 km). */
+/** Continuous band 0..3 (0 atlas … 2 campo, 3 at ≤ 150 km). */
 export function bandValueForWidth(widthKm: number): number {
   const b = bandForWidth(widthKm);
   return (b === "atlas" ? 0 : b === "campanha" ? 1 : 2) + bandBlendForWidth(widthKm);
 }
 
-/** Camera tilt from straight down (radians): 0 ≥ 8000 km, ~30° at 1500 km, ~45° at 150 km. */
+/**
+ * Camera tilt from straight down (radians): 0 ≥ 8000 km, ~30° at 1500 km, ~45° at 150 km, ~49° at
+ * 50 km. Each segment is a smoothstep in log width and the segments meet with zero slope, so the
+ * tilt never kinks while zooming.
+ */
 export function tiltForWidth(widthKm: number): number {
   const l = Math.log(widthKm);
   const a = smooth(Math.log(BAND_ATLAS_KM), Math.log(BAND_CAMPO_KM), l); // 0 → 1 over atlas→campo edge
-  const b = smooth(Math.log(BAND_CAMPO_KM), Math.log(MIN_WIDTH_KM), l);
-  return ((30 * a + 15 * b) * Math.PI) / 180;
+  const b = smooth(Math.log(BAND_CAMPO_KM), Math.log(ZOOM_REF_MIN_KM), l);
+  const c = smooth(Math.log(ZOOM_REF_MIN_KM), Math.log(MIN_WIDTH_KM), l);
+  return ((30 * a + 15 * b + 4 * c) * Math.PI) / 180;
 }
 
 /** Exaggeration table (widthKm, factor), log-linear in between. */
 const EXAG_TABLE: [number, number][] = [
+  [50, 5.5],
   [150, 8],
   [600, 13],
   [1500, 18],
@@ -406,7 +422,7 @@ const EXAG_TABLE: [number, number][] = [
 
 /**
  * Vertical exaggeration by zoom (scene y = km × e). Chosen so relief always reads as chunky volume:
- * the factor eases from ≈30 at the Atlas to ≈8 at 150 km, while relief ON SCREEN (e·h / width)
+ * the factor eases from ≈30 at the Atlas to ≈8 at 150 km and ≈5.5 at 50 km, while relief ON SCREEN (e·h / width)
  * grows steadily as the camera comes in (mountains become bigger and bigger on screen).
  */
 export function exaggerationForWidth(widthKm: number): number {

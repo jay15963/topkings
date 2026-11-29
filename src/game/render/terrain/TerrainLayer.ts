@@ -2,7 +2,7 @@
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, Quality, RenderLayer } from "../core/contract";
 import { RENDER_ORDER } from "../core/contract";
-import { GRID_N, MAX_NODES, TerrainLod } from "./lod";
+import { GRID_N, MAX_LEVEL, MAX_NODES, TerrainLod } from "./lod";
 import { TERRAIN_FRAG, TERRAIN_VERT } from "./shaders";
 
 /** Target triangle size on screen (CSS px) per quality tier. */
@@ -89,7 +89,7 @@ export class TerrainLayer implements RenderLayer {
     const cam = f.camera3;
     this.pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.pv);
-    const leafCell = (2 * Math.PI * 6371) / 2 / 2 ** 9 / GRID_N;
+    const leafCell = (2 * Math.PI * 6371) / 2 / 2 ** MAX_LEVEL / GRID_N;
     const k = 1 / (2 * TARGET_PX[this.quality] * Math.max(f.uniforms.uPxAngle.value, 1e-6));
     const base = leafCell * k;
     this.uLodBase.value = base;
