@@ -12,7 +12,7 @@
  */
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, RenderLayer, SharedUniforms } from "../core/contract";
-import { FIELD_FLAG, SIM_H, SIM_W, simCellOf, type MapMode, type PolityId } from "../../sim/types";
+import { FIELD_FLAG, SIM_H, SIM_W, simCellOf, simLatOf, simLonOf, type MapMode, type PolityId } from "../../sim/types";
 import { unproject } from "../core/projection";
 import { FakePolitics } from "./fake";
 import { TransferFxLayer } from "./fx";
@@ -24,6 +24,8 @@ import { CRACK_SECONDS, PoliticalPasses, SLOTS, SLOT_TAIL, STAMP_SECONDS, WET_SE
 const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2 };
 /** Minimum real time between two jump-flood rebuilds when only frontier ownership drifts (s). */
 const JFA_MIN_INTERVAL = 0.25;
+/** Minimum real time between two neighbour scans for the palette's contrast pass (s). */
+const ADJ_MIN_INTERVAL = 1.5;
 type Rect = [number, number, number, number];
 const FULL: Rect = [0, 0, SIM_W - 1, SIM_H - 1];
 const LL = { lon: 0, lat: 0 };
@@ -59,6 +61,8 @@ interface DebugApi {
   /** Pause the fake world's own events (debug captures). */
   hold(on: boolean): void;
   state(): Record<string, unknown>;
+  /** Owner of the cell at (lon, lat) and its name label's state. */
+  probe(lon: number, lat: number): Record<string, unknown>;
 }
 
 class PoliticalLayer implements RenderLayer {
@@ -92,6 +96,9 @@ class PoliticalLayer implements RenderLayer {
   /** Explored mask of the followed lineage (copy of the latest SimSnapshot.fog), for label culling. */
   private fog: Uint8Array | null = null;
   private sinceJfa = 1e9;
+  private sinceAdj = 1e9;
+  private adjPending = true;
+  private aridMask: Uint8Array | null = null;
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -113,26 +120,33 @@ class PoliticalLayer implements RenderLayer {
       const d = this.fields[this.cur].image.data as Uint8Array;
       return d[c * 4] + 256 * d[c * 4 + 1];
     });
-    // names keep clear of the Nascente medallions and the town standards
-    this.labels.setMarks(ctx.assets.nascentes ?? [], () => this.ctx.sim.snapshot?.settlements ?? null);
+    // names keep clear of the Nascente medallions, the town standards and (softly) the Veio threads
+    this.labels.setMarks(ctx.assets.nascentes ?? [], () => this.ctx.sim.snapshot?.settlements ?? null, ctx.assets.veios ?? []);
     this.labels.setExploredLookup((x, z) => {
       if (!this.fog || this.ctx.sim.reveal) return true;
       unproject(x, z, LL);
       return this.fog[simCellOf(LL.lon, LL.lat)] >= 96;
     });
 
-    let fakeOn = false;
+    let fakeArg: string | null = null;
     try {
-      fakeOn = new URLSearchParams(window.location.search).get("polfake") === "1";
+      fakeArg = new URLSearchParams(window.location.search).get("polfake");
     } catch {
-      fakeOn = false;
+      fakeArg = null;
     }
-    if (fakeOn) this.fake = new FakePolitics(ctx.assets);
+    if (fakeArg === "1" || fakeArg === "dense") this.fake = new FakePolitics(ctx.assets, fakeArg === "dense");
     const api: DebugApi = {
       stamp: (lon, lat) => this.fake?.forceEvent("stamp", lon, lat),
       crack: (lon, lat) => this.fake?.forceEvent("crack", lon, lat),
       hold: (on) => this.fake?.hold(on),
-      state: () => ({ ...this.lastInfo, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo() }),
+      probe: (lon, lat) => {
+        const c = simCellOf(lon, lat);
+        const d = this.fields[this.cur].image.data as Uint8Array;
+        const id = d[c * 4] + 256 * d[c * 4 + 1];
+        const p = this.ctx.sim.snapshot?.polities.find((q) => q.id === id);
+        return { id, name: p?.name ?? null, stage: p?.stage ?? null, label: p?.label ?? null, state: this.labels.debugLabel(id) };
+      },
+      state: () => ({ ...this.lastInfo, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo(), palette: this.palette.debugInfo() }),
     };
     (window as unknown as { __topkingsPolitical?: DebugApi }).__topkingsPolitical = api;
   }
@@ -156,12 +170,21 @@ class PoliticalLayer implements RenderLayer {
       }
     }
     this.sinceJfa += f.dt;
+    this.sinceAdj += f.dt;
     if (input) this.consume(input, f);
     if (this.jfaPending && this.sinceJfa >= JFA_MIN_INTERVAL) {
       this.passes.runJfa(r, this.fields[this.cur]);
       this.jfaPending = false;
       this.sinceJfa = 0;
       this.markFlips = true;
+    }
+
+    if (this.adjPending && this.hasData && this.sinceAdj >= ADJ_MIN_INTERVAL) {
+      this.adjPending = false;
+      this.sinceAdj = 0;
+      const { pairs, arid } = this.scanAdjacency();
+      this.palette.setAdjacency(pairs, arid);
+      this.labels.retint((id) => this.palette.displayColor(id));
     }
 
     // expire transfer slots
@@ -263,7 +286,7 @@ class PoliticalLayer implements RenderLayer {
           lon: tr.lon,
           lat: tr.lat,
           radiusKm: tr.radiusKm,
-          color: p ? [p.color[0], p.color[1], p.color[2]] : [200, 160, 90],
+          color: p ? (this.palette.displayColor(p.id) ?? [p.color[0], p.color[1], p.color[2]]) : [200, 160, 90],
           glyph: initial ? this.labels.glyphFor(initial) : null,
         },
         t,
@@ -284,10 +307,60 @@ class PoliticalLayer implements RenderLayer {
       } else this.jfaPending = true;
     }
 
+    if (fieldChanged && ownersChanged) this.adjPending = true;
     this.palette.setPolities(input.polities, input.cultures);
     this.labels.setPolities(input.polities, t);
+    this.labels.retint((id) => this.palette.displayColor(id));
     this.hasData = input.polities.length > 0;
     this.lastInfo = { key: input.key, polities: input.polities.length, transfers: input.transfers.length, flips, ownersChanged };
+  }
+
+  /** Desert (BWh/BWk = 2) / steppe (BSh/BSk = 1) weight per sim cell, built once from the Köppen map. */
+  private aridCells(): Uint8Array {
+    if (this.aridMask) return this.aridMask;
+    const m = new Uint8Array(SIM_W * SIM_H);
+    const k = this.ctx.assets.koppenAt;
+    if (typeof k === "function") {
+      for (let c = 0; c < m.length; c++) {
+        const v = k(simLonOf(c), simLatOf(c));
+        m[c] = v === 4 || v === 5 ? 2 : v === 6 || v === 7 ? 1 : 0;
+      }
+    }
+    this.aridMask = m;
+    return m;
+  }
+
+  /**
+   * Bordering polity pairs in the current field (also across a 1-cell strait), and each realm's share of
+   * arid land (desert counts full, steppe half) for the palette's sand rule.
+   */
+  private scanAdjacency(): { pairs: Set<number>; arid: Map<number, number> } {
+    const d = this.fields[this.cur].image.data as Uint8Array;
+    const pairs = new Set<number>();
+    const own = (c: number) => d[c * 4] + 256 * d[c * 4 + 1];
+    const am = this.aridCells();
+    const cnt = new Map<number, number>();
+    const dry = new Map<number, number>();
+    for (let y = 0; y < SIM_H; y++) {
+      const row = y * SIM_W;
+      for (let x = 0; x < SIM_W; x++) {
+        const o = own(row + x);
+        if (!o) continue;
+        cnt.set(o, (cnt.get(o) ?? 0) + 2);
+        const a = am[row + x];
+        if (a) dry.set(o, (dry.get(o) ?? 0) + a);
+        for (let k = 0; k < 4; k++) {
+          const nx = k === 0 ? x + 1 : k === 1 ? x + 2 : x;
+          const ny = k < 2 ? y : y + (k === 2 ? 1 : 2);
+          if (ny >= SIM_H) continue;
+          const q = own(ny * SIM_W + (nx % SIM_W));
+          if (q && q !== o) pairs.add(Math.min(o, q) * 65536 + Math.max(o, q));
+        }
+      }
+    }
+    const arid = new Map<number, number>();
+    for (const [o, n] of cnt) arid.set(o, (dry.get(o) ?? 0) / n);
+    return { pairs, arid };
   }
 
   dispose(): void {

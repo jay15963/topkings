@@ -5,15 +5,18 @@
  * Up close every river has a FIXED width in km by rank (great rivers ~3 km, brooks ~100 m), like the
  * towns it flows past; farther out a minimum stroke in CSS px takes over so the network stays legible
  * at the Atlas and Campanha. Where its centre line runs through a settlement's core footprint
- * (`townCoreKm` / cities' `cityClearRadiusKm`) a river wider than the canal narrows to RIVER_CANAL_HALF_KM
- * of water lined by RIVER_QUAY_KM of stone quay, easing back to its full bed over ≥ RIVER_EASE_MIN_KM
- * outside the core (riverTownHalfKm), so it never washes over a town; the town bridges the canal. Only
+ * (`townCoreKm` / cities' `cityClearRadiusKm`) EVERY river becomes RIVER_CANAL_HALF_KM of water lined by
+ * RIVER_QUAY_KM of stone quay: a wider one narrows to it, easing back to its full bed over
+ * ≥ RIVER_EASE_MIN_KM outside the core; a brook is dug out to it inside 0.9 × the core radius
+ * (riverTownHalfKm), so no river washes over a town or wanders through it as a thin line; the town
+ * bridges the canal. Only
  * settlements that hold their own cell of the settlement clearance mask count (core/settleClear.ts).
  *
  * For the cities owner: keep buildings out of `riverBedHalfKm(rank, weight)` around the river centre
  * line outside town cores, and out of RIVER_CANAL_HALF_KM + RIVER_QUAY_KM inside them. The centre line is the smoothed path from
  * `smoothRiverPath` (resample the projected polyline with riverSmoothing(rank), like the water layer);
- * it stays within ~0.5 km of the raw polyline.
+ * it stays within ~1 km of the raw polyline on ordinary bends and ≤ 3.3 km at hairpin spikes of the data
+ * (relaxRiverPath, RIVER_RELAX_MAX_KM).
  */
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -67,13 +70,21 @@ export const RIVER_TOWN_MARGIN_KM = 0.3;
 
 /**
  * Drawn half-width (km) of a river at a centre-line point `distKm` from a settlement anchor whose core
- * radius is `coreKm` (JS twin of townRiverHalfKm in town.ts): the canal inside the core, a smooth ease
- * over max(RIVER_EASE_MIN_KM, 1.6 × the width it gains) outside it, never letting the near bank into the
- * core. `fullHalfKm` = the river's half-width away from towns (riverBedHalfKm up close).
+ * radius is `coreKm` (JS twin of townRiverHalfKm in town.ts). Inside a town core every river is the
+ * quayed canal (RIVER_CANAL_HALF_KM + RIVER_QUAY_KM): a wider river narrows to it, with a smooth ease
+ * over max(RIVER_EASE_MIN_KM, 1.6 × the width it gains) outside the core that never lets the near bank
+ * into the core; a narrower stream (village or larger, `stage` ≥ 1, in a town the cities layer plans
+ * with a canal) is dug out to it within 0.9 × coreKm, flaring from its own bed over the last
+ * min(1.2, 0.35 × coreKm) km. `fullHalfKm` = the river's half-width away from towns.
  */
-export function riverTownHalfKm(fullHalfKm: number, distKm: number, coreKm: number): number {
+export function riverTownHalfKm(fullHalfKm: number, distKm: number, coreKm: number, stage = 1): number {
   const canal = RIVER_CANAL_HALF_KM + RIVER_QUAY_KM;
-  if (fullHalfKm <= canal) return fullHalfKm;
+  if (fullHalfKm <= canal) {
+    const r9 = 0.9 * coreKm;
+    if (stage < 1 || distKm >= r9) return fullHalfKm;
+    const w = 1 - smooth(r9 - Math.min(1.2, 0.35 * coreKm), r9 - 0.05, distKm);
+    return fullHalfKm + (canal - fullHalfKm) * w;
+  }
   const spare = fullHalfKm - canal;
   const ease = Math.max(RIVER_EASE_MIN_KM, spare * 1.6);
   return canal + spare * smooth(0, ease, distKm - coreKm - RIVER_TOWN_MARGIN_KM);
@@ -92,12 +103,79 @@ export const RIVER_SMOOTH_STEP_KM = 1.8;
 export const RIVER_SMOOTH_MAX_SUB = 5;
 
 /**
- * Centripetal Catmull–Rom resampling of a polyline (scene km): the curve passes through every input
- * point (tributary mouths stay on their parent), each segment is cut into ceil(len / stepKm) pieces
+ * Smoothed river centre line: relaxRiverPath (rounds the grid's stair steps and hairpin spikes) then a
+ * centripetal Catmull–Rom resampling through the relaxed points (resampleRiverPath); each segment is cut into ceil(len / stepKm) pieces
  * (≤ maxSub) when either end turns by more than ~6°, straight runs stay one segment.
  * Returns the new points in `outX`/`outZ` (cleared first).
  */
 export function smoothRiverPath(xs: ArrayLike<number>, zs: ArrayLike<number>, n: number, stepKm: number, maxSub: number, outX: number[], outZ: number[]): void {
+  relaxRiverPath(xs, zs, n, relaxX, relaxZ);
+  resampleRiverPath(relaxX, relaxZ, relaxX.length, stepKm, maxSub, outX, outZ);
+}
+const relaxX: number[] = [];
+const relaxZ: number[] = [];
+const tmpX: number[] = [];
+const tmpZ: number[] = [];
+
+/** Largest shift (km) relaxRiverPath gives a vertex: gentle bends / the sharpest hairpins and spikes. */
+export const RIVER_RELAX_MAX_KM = [0.9, 3.3] as const;
+
+/**
+ * Corner relaxation of a raw river polyline (scene km) before the curve fit. The data is traced on a
+ * grid: 90° stair steps, and hairpin spikes (a 2 km leg back against the flow) that an interpolating
+ * spline keeps, so a 3 km-wide river folded into a right-angle notch at the 50 km floor. Three Jacobi
+ * passes pull each interior vertex toward its neighbours' midpoint, harder the sharper it turns;
+ * the shift is capped (RIVER_RELAX_MAX_KM: ~0.9 km on gentle bends, up to ~3.3 km on spikes).
+ * Endpoints never move (continuation pieces and mouths stay joined). Deterministic.
+ */
+export function relaxRiverPath(xs: ArrayLike<number>, zs: ArrayLike<number>, n: number, outX: number[], outZ: number[]): void {
+  outX.length = 0;
+  outZ.length = 0;
+  for (let i = 0; i < n; i++) {
+    outX.push(xs[i]);
+    outZ.push(zs[i]);
+  }
+  if (n < 3) return;
+  const sharpAt = (x: ArrayLike<number>, z: ArrayLike<number>, i: number) => {
+    const ux = x[i] - x[i - 1];
+    const uz = z[i] - z[i - 1];
+    const vx = x[i + 1] - x[i];
+    const vz = z[i + 1] - z[i];
+    const l = Math.hypot(ux, uz) * Math.hypot(vx, vz);
+    if (!(l > 0) || Math.abs(ux) > 2000 || Math.abs(vx) > 2000) return -1; // degenerate / antimeridian seam
+    return smooth(0.35, -0.55, (ux * vx + uz * vz) / l); // 0 below ~70° of turn … 1 past ~125°
+  };
+  const [limLo, limHi] = RIVER_RELAX_MAX_KM;
+  for (let it = 0; it < 3; it++) {
+    tmpX.length = 0;
+    tmpZ.length = 0;
+    for (let i = 0; i < n; i++) {
+      tmpX.push(outX[i]);
+      tmpZ.push(outZ[i]);
+    }
+    for (let i = 1; i < n - 1; i++) {
+      const s = sharpAt(tmpX, tmpZ, i);
+      if (s < 0) continue;
+      const w = 0.22 + 0.68 * s;
+      let x = tmpX[i] + w * (0.5 * (tmpX[i - 1] + tmpX[i + 1]) - tmpX[i]);
+      let z = tmpZ[i] + w * (0.5 * (tmpZ[i - 1] + tmpZ[i + 1]) - tmpZ[i]);
+      const s0 = sharpAt(xs, zs, i);
+      const lim = limLo + (limHi - limLo) * Math.max(0, s0);
+      const dx = x - xs[i];
+      const dz = z - zs[i];
+      const d = Math.hypot(dx, dz);
+      if (d > lim) {
+        x = xs[i] + (dx * lim) / d;
+        z = zs[i] + (dz * lim) / d;
+      }
+      outX[i] = x;
+      outZ[i] = z;
+    }
+  }
+}
+
+/** Catmull–Rom resampling only (no relaxation): see smoothRiverPath. */
+export function resampleRiverPath(xs: ArrayLike<number>, zs: ArrayLike<number>, n: number, stepKm: number, maxSub: number, outX: number[], outZ: number[]): void {
   outX.length = 0;
   outZ.length = 0;
   if (n < 2) {

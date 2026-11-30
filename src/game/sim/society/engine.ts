@@ -54,6 +54,7 @@ import {
   type WorldClock,
 } from "../types";
 import { pickColor, oklchToRgb, fitGamut } from "./color";
+import { computeDensityFields } from "./density";
 import { clamp, compassPt, fnv, kmBetween, offsetKm, wrapDLon, dcosDeg, dlog, dsinDeg, KM_PER_DEG } from "./dmath";
 import { colonyFlag, flagHash, kinFlag, newFlag, rebelFlag, unionFlag, withTotemic, type FlagEnv } from "./flags";
 import { applyChanges, createRootLanguage, personName, rootSeedFor, soundChangeLabel, splitLanguage, word, type LangRec } from "./lang";
@@ -153,6 +154,14 @@ export class SocietyEngine {
   private readonly polCulture = new Uint16Array(MAX_POLITY_ID + 1);
   private readonly fertAcc = new Float64Array(MAX_POLITY_ID + 1);
   private readonly foreignAcc = new Uint32Array(MAX_POLITY_ID + 1);
+  /** Old World cluster fields (society/density.ts): settlement density 0..1, ruggedness 0..1. */
+  private density: Float32Array = new Float32Array(SIM_CELLS);
+  private rugged: Float32Array = new Float32Array(SIM_CELLS);
+  /** Geographic fragmentation of each crown's land 0..1 (yearly; 0 until its first year). */
+  private readonly polFrag = new Float32Array(MAX_POLITY_ID + 1);
+  /** Alive crowns per region class [dense cluster, rest] (classRoom), recounted when dirty. */
+  private readonly classN: [number, number] = [0, 0];
+  private classDirty = true;
   // travel(): settlement cells of one polity and their days from the capital.
   private tdTargets = new Int32Array(256);
   private tdOut = new Float32Array(256);
@@ -187,8 +196,11 @@ export class SocietyEngine {
     for (const r of this.rascunhos) this.blockAround(r.lon, r.lat, T.RASCUNHO_BLOCK_KM);
     if (!this.playable.length) return; // empty grid (stub world): nothing to seed
     const rng = this.rngFor("seed");
+    const dens = this.density;
+    // Seed spacing shrinks from ~250 km to ~155 km in the Old World cluster (GDD §4).
+    const spacingAt = (c: number) => T.SEED_SPACING_KM - (T.SEED_SPACING_KM - T.DENSE_SPACING_KM) * dens[c];
 
-    // Weighted Poisson-disk ~250 km over fertility → seed bands.
+    // Weighted Poisson-disk ~250 km (denser in the cluster) over fertility → seed bands.
     const cand: number[] = [];
     const cum: number[] = [];
     let total = 0;
@@ -196,7 +208,7 @@ export class SocietyEngine {
       const c = this.playable[i];
       const f = g.fertility[c];
       if (f < T.SEED_MIN_FERTILITY || this.blocked[c]) continue;
-      total += f * f * f;
+      total += f * f * f * (1 + T.DENSE_SEED_WEIGHT * dens[c]);
       cand.push(c);
       cum.push(total);
     }
@@ -220,7 +232,8 @@ export class SocietyEngine {
     const farFromSites = (c: number, km: number) => {
       const lon = simLonOf(c);
       const lat = simLatOf(c);
-      for (const q of sites) if (kmBetween(lon, lat, simLonOf(q), simLatOf(q)) < km) return false;
+      const k = km * (spacingAt(c) / T.SEED_SPACING_KM);
+      for (const q of sites) if (kmBetween(lon, lat, simLonOf(q), simLatOf(q)) < k) return false;
       return true;
     };
     // Pass 1: one band per flood plain (cradle cells joined within 2 cells), largest plains first.
@@ -279,9 +292,10 @@ export class SocietyEngine {
         const c = cand[lo];
         const lon = simLonOf(c);
         const lat = simLatOf(c);
+        const sp = spacingAt(c);
         let ok = true;
         for (const s of sites) {
-          if (kmBetween(lon, lat, simLonOf(s), simLatOf(s)) < T.SEED_SPACING_KM) {
+          if (kmBetween(lon, lat, simLonOf(s), simLatOf(s)) < 0.5 * (sp + spacingAt(s))) {
             ok = false;
             break;
           }
@@ -292,7 +306,7 @@ export class SocietyEngine {
 
     // ~40 cradle cultures: Poisson among the bands (most fertile first, jittered), nearest hearth wins.
     const order = sites
-      .map((c, i) => ({ c, i, k: g.fertility[c] + rng.next() * 0.25 }))
+      .map((c, i) => ({ c, i, k: g.fertility[c] + 0.3 * dens[c] + rng.next() * 0.25 }))
       .sort((a, b) => b.k - a.k || a.i - b.i);
     const hearths: number[] = [];
     let spacing = T.CULTURE_SPACING_KM;
@@ -302,7 +316,8 @@ export class SocietyEngine {
         if (hearths.includes(o.c)) continue;
         let ok = true;
         for (const h of hearths) {
-          if (kmBetween(simLonOf(o.c), simLatOf(o.c), simLonOf(h), simLatOf(h)) < spacing) {
+          const sp = spacing * (1 - T.DENSE_CULTURE_SHRINK * 0.5 * (dens[o.c] + dens[h]));
+          if (kmBetween(simLonOf(o.c), simLatOf(o.c), simLonOf(h), simLatOf(h)) < sp) {
             ok = false;
             break;
           }
@@ -370,6 +385,9 @@ export class SocietyEngine {
       if (g.ermo[c]) this.blocked[c] = 1;
     }
     this.playable = Int32Array.from(list);
+    const df = computeDensityFields(g);
+    this.density = df.density;
+    this.rugged = df.rugged;
     // 3×3 food: fertility × dry-land fraction.
     for (let y = 1; y < SIM_H - 1; y++) {
       for (let x = 0; x < SIM_W; x++) {
@@ -701,6 +719,7 @@ export class SocietyEngine {
     if (id > MAX_POLITY_ID) throw new Error("sim-society: polity ids exhausted");
     this.pol.set(id, p);
     this.alive.push(p);
+    this.classDirty = true;
     this.polCulture[id] = p.culture;
     if (o.parent) {
       o.parent.daughters.push(id);
@@ -812,6 +831,8 @@ export class SocietyEngine {
       loyalty: 70,
       lowMonths: 0,
       days: 0,
+      capKm: 0,
+      capKmOf: -1,
       mobile,
       homeLon: lon,
       homeLat: lat,
@@ -883,6 +904,7 @@ export class SocietyEngine {
     p.died = day || 1;
     this.world.field.release(p.id);
     this.aliveDirty = true;
+    this.classDirty = true;
     for (const nu of this.numes) {
       const i = nu.polityIds.indexOf(p.id);
       if (i >= 0) {
@@ -1076,7 +1098,7 @@ export class SocietyEngine {
     for (let a = 0; a < alive.length; a++) {
       const p = alive[a];
       if (p.died) continue;
-      const reach = STAGE_REACH_DAYS[p.stage];
+      const reach = this.reachOf(p);
       const list = p.settlements;
       const cap = p.capital;
       const vigor = p.vigor;
@@ -1180,7 +1202,8 @@ export class SocietyEngine {
     let anyLow = false;
     for (const p of this.alive) {
       if (p.died || !p.capital) continue;
-      const reach = STAGE_REACH_DAYS[p.stage];
+      const reach = this.reachOf(p);
+      const frag = this.polFrag[p.id];
       const capLinked = g.river[p.capital.cell] >= 3 || g.veio[p.capital.cell] > 40;
       let unrest = 0;
       for (const s of p.settlements) {
@@ -1190,11 +1213,22 @@ export class SocietyEngine {
           continue;
         }
         const linked = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40) ? 1 : 0;
+        // Fragmented lands (Old World cluster): far provinces of one crown drift toward their own.
+        let span = 0;
+        if (frag > 0.05) {
+          // Distance to the capital, cached per capital (both fixed unless a camp roams).
+          if (s.capKmOf !== p.capital.id || s.mobile || p.capital.mobile) {
+            s.capKm = kmBetween(s.lon, s.lat, p.capital.lon, p.capital.lat);
+            s.capKmOf = p.capital.id;
+          }
+          span = T.FRAG_SPAN_LOYALTY * frag * Math.max(0, s.capKm / T.FRAG_SPAN_KM - 1);
+        }
         const d =
           0.04 * p.legitimacy -
           1.5 * Math.max(0, s.days / reach - 1) -
           0.8 * T.CULTURE_LOYALTY_WEIGHT * this.cultDist(s.culture, p.culture) -
-          0.5 * p.overext +
+          0.5 * p.overext -
+          span +
           linked;
         const eq = T.LOYALTY_EQ_BASE + T.LOYALTY_EQ_GAIN * (d - 1.5);
         s.loyalty = clamp(s.loyalty + (eq - s.loyalty) * T.LOYALTY_RATE, 0, 100);
@@ -1371,6 +1405,7 @@ export class SocietyEngine {
     const year = yearOf(day);
     const rng = this.rngFor("year", year);
     const era = T.eraFactor(year);
+    this.classDirty = true;
     this.scanTerritory(year);
     this.demography(day, year, era, rng);
     this.travel();
@@ -1525,6 +1560,58 @@ export class SocietyEngine {
    * only its number of towns changed, in month 1; and every TRAVEL_EVERY years in a month slot 1–11
    * of its own. Everything but the capital change stays out of the year-boundary chunk.
    */
+  /** Reach in travel days (GDD §3 "Autoridade"), shortened in fragmented lands. */
+  private reachOf(p: Polity): number {
+    return STAGE_REACH_DAYS[p.stage] * (1 - T.FRAG_REACH * this.polFrag[p.id]);
+  }
+
+  /**
+   * Geographic fragmentation of a crown's land 0..1 (GDD §4 "Aglomerado do Velho Mundo"): the
+   * cluster density at its capital, made worse by rugged ground (peninsulas, islands, ragged coasts,
+   * mountains) under its towns; rugged land alone fragments a little anywhere.
+   */
+  private fragOf(p: Polity): number {
+    const cap = p.capital;
+    if (!cap || p.stage === "band") return 0;
+    let rug = 0;
+    for (const s of p.settlements) rug += this.rugged[s.cell];
+    rug /= Math.max(1, p.settlements.length);
+    const d = this.density[cap.cell];
+    return clamp(d * (0.55 + 0.6 * rug) + 0.2 * rug, 0, 1);
+  }
+
+  /**
+   * Alive-polity budget of the region class of `cell` (GDD §4 "Aglomerado do Velho Mundo"): the
+   * dense cluster and the rest of the world each have their own share of MAX_ALIVE, so neither
+   * starves the other of births. Returns [alive polities of that class, its cap].
+   */
+  private classRoom(cell: number): [number, number] {
+    const dense = this.density[cell] >= T.DENSE_CLASS;
+    if (this.classDirty) {
+      // Recounted only after a birth or death (or once per tick, for capitals that moved): the scan
+      // used to run inside per-polity loops (O(alive²) with ~390 crowns).
+      let nd = 0;
+      let no = 0;
+      for (const p of this.alive) {
+        if (p.died) continue;
+        const at = p.capital ?? p.settlements[0];
+        if (!at) continue;
+        if (this.density[at.cell] >= T.DENSE_CLASS) nd++;
+        else no++;
+      }
+      this.classN[0] = nd;
+      this.classN[1] = no;
+      this.classDirty = false;
+    }
+    return dense ? [this.classN[0], T.DENSE_MAX_ALIVE] : [this.classN[1], T.MAX_ALIVE - T.DENSE_MAX_ALIVE];
+  }
+
+  /** Free alive-polity slots for a birth at `cell` (its class budget and the global cap). */
+  private roomLeft(cell: number): number {
+    const [n, cap] = this.classRoom(cell);
+    return Math.min(cap - n, T.MAX_ALIVE - this.alive.length);
+  }
+
   private travel(): void {
     for (const p of this.alive) {
       if (p.died || !p.capital) continue;
@@ -1548,7 +1635,7 @@ export class SocietyEngine {
   private travelOf(p: Polity, key: number): void {
     const cap0 = p.capital!;
     p.travelKey = key;
-    const reach = STAGE_REACH_DAYS[p.stage];
+    const reach = this.reachOf(p);
     const ss = p.settlements;
     // Only the settlements' cells are wanted: the Dijkstra stops once all of them are finalized
     // (same days as the full search; the visit cap matches the old output buffer).
@@ -1631,7 +1718,8 @@ export class SocietyEngine {
       if (p.died || !p.capital) continue;
       const si = POLITY_STAGE_INDEX[p.stage];
       const age = (day - p.born) / DAYS_PER_YEAR;
-      p.capacity = T.CAPACITY_SETTLEMENTS[si] * (0.6 + p.legitimacy / 125);
+      this.polFrag[p.id] = this.fragOf(p);
+      p.capacity = T.CAPACITY_SETTLEMENTS[si] * (0.6 + p.legitimacy / 125) * (1 - T.FRAG_CAPACITY * this.polFrag[p.id]);
       p.overext = Math.max(0, p.settlements.length / Math.max(1, p.capacity) - 1);
       let famine = 0;
       let foreign = 0;
@@ -1647,7 +1735,9 @@ export class SocietyEngine {
         p.legitimacy = T.RENEWAL_TO;
       }
       // Succession crises, bad harvests, a weak heir: legitimacy can fall suddenly (silent in M1).
-      if (p.stage !== "band" && rng.chance(T.CRISIS_CHANCE)) p.legitimacy = Math.max(0, p.legitimacy - T.CRISIS_HIT);
+      // Fragmented lands (Old World cluster) see more of them: their mosaic churns.
+      if (p.stage !== "band" && rng.chance(T.CRISIS_CHANCE * (1 + T.FRAG_CRISIS * this.polFrag[p.id])))
+        p.legitimacy = Math.max(0, p.legitimacy - T.CRISIS_HIT);
       const reign = (day - p.dynastyDay) / DAYS_PER_YEAR;
       const fatigue = clamp((reign - T.LEGIT_FATIGUE_START) / T.LEGIT_FATIGUE_PER_YEARS, 0, T.LEGIT_FATIGUE_MAX);
       const target =
@@ -1732,9 +1822,10 @@ export class SocietyEngine {
       p.shapeDay = day;
       return;
     }
-    const still = (day - p.shapeDay) / DAYS_PER_YEAR - T.STAGNANT_YEARS;
+    const frag = this.polFrag[p.id];
+    const still = (day - p.shapeDay) / DAYS_PER_YEAR - T.STAGNANT_YEARS * (1 - T.FRAG_STAGNANT * frag);
     if (still <= 0 || POLITY_STAGE_INDEX[p.stage] < 2) return;
-    if (!rng.chance(Math.min(0.05, (T.STAGNANT_CHANCE_PER_CENTURY * still) / 100))) return;
+    if (!rng.chance(Math.min(0.05, (T.STAGNANT_CHANCE_PER_CENTURY * (1 + T.FRAG_CRISIS * frag) * still) / 100))) return;
     // A great crisis: a contested succession, a failed harvest, a court that no longer answers.
     p.legitimacy = Math.max(0, p.legitimacy - T.STAGNANT_LEGIT_HIT);
     p.cohesion = Math.max(0, p.cohesion - T.STAGNANT_COHESION_HIT);
@@ -1746,11 +1837,16 @@ export class SocietyEngine {
   private conquest(day: number, rng: Rng): void {
     const list = this.alive.slice();
     for (const q of list) {
-      if (q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < 3 || q.vigor < T.CONQUEST_MIN_VIGOR) continue;
+      if (q.died || !q.capital || q.vigor < T.CONQUEST_MIN_VIGOR) continue;
+      const qFrag = this.polFrag[q.id];
+      // In the fragmented cluster chiefdoms war over their neighbours too (turnover of the mosaic).
+      const warlike = qFrag >= T.FRAG_WAR_MIN && this.density[q.capital.cell] >= T.DENSE_CLASS;
+      if (POLITY_STAGE_INDEX[q.stage] < (warlike ? 2 : 3)) continue;
       if (q.legitimacy < 38 || q.overext > 0.35) continue;
       if ((day - q.lastConquest) / DAYS_PER_YEAR < T.CONQUEST_COOLDOWN_YEARS) continue;
-      if (!rng.chance(T.CONQUEST_CHANCE * (q.vigor - 1) * 4)) continue;
+      if (!rng.chance(T.CONQUEST_CHANCE * (q.vigor - 1) * 4 * (warlike ? 1 + T.FRAG_WAR * qFrag : 1))) continue;
       const qc = q.capital;
+      const conquestKm = T.CONQUEST_KM * (1 - T.FRAG_RANGE * qFrag);
       let best: Polity | null = null;
       let bestScore = 0;
       for (const p of this.alive) {
@@ -1759,8 +1855,11 @@ export class SocietyEngine {
         if (q.pop < p.pop * T.CONQUEST_RATIO || p.vigor > q.vigor * 0.85) continue;
         if ((day - p.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
         const km = kmBetween(qc.lon, qc.lat, p.capital.lon, p.capital.lat);
-        if (km > T.CONQUEST_KM) continue;
-        const score = (q.pop / p.pop) * (1 - km / (T.CONQUEST_KM * 1.2)) * (q.vigor - p.vigor + 0.2);
+        if (km > conquestKm) continue;
+        // In fragmented lands a crown swallows only a little more than it can govern: the winner
+        // overreaches and later breaks apart (collapse, secession) under new names.
+        if (qFrag > 0.25 && q.settlements.length + p.settlements.length > q.capacity * (1 + T.FRAG_WAR_SLACK)) continue;
+        const score = (q.pop / p.pop) * (1 - km / (conquestKm * 1.2)) * (q.vigor - p.vigor + 0.2);
         if (score > bestScore) {
           bestScore = score;
           best = p;
@@ -1806,15 +1905,24 @@ export class SocietyEngine {
     for (const p of this.alive) {
       if (p.died || !p.capital || p.settlements.length > T.ABSORB_SMALL || POLITY_STAGE_INDEX[p.stage] > 3) continue;
       if ((day - p.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS || p.settlements.some((s) => s.mobile)) continue;
+      // Roll first (the odds below never exceed ABSORB_CHANCE × 1.3): most years nothing happens,
+      // so the O(alive) search for an overlord is skipped (yearly budget with ~390 crowns).
+      const roll = rng.next();
+      if (roll >= T.ABSORB_CHANCE * 1.3) continue;
       const pc = p.capital;
       let best: Polity | null = null;
       let bestScore = 0;
       for (const q of this.alive) {
         if (q === p || q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < Math.max(2, POLITY_STAGE_INDEX[p.stage])) continue;
         if (q.pop < p.pop * T.ABSORB_RATIO || q.overext > 0.6) continue;
+        const absorbKm = T.ABSORB_KM * (1 - T.FRAG_RANGE * this.polFrag[q.id]);
+        // Cheap latitude gate before the great-circle distance (most pairs are far apart).
+        const dLat = q.capital.lat - pc.lat;
+        if (dLat * KM_PER_DEG > absorbKm || -dLat * KM_PER_DEG > absorbKm) continue;
         const km = kmBetween(pc.lon, pc.lat, q.capital.lon, q.capital.lat);
-        if (km > T.ABSORB_KM) continue;
-        const score = (q.pop / p.pop) * (1 - km / (T.ABSORB_KM * 1.2)) * (this.cultDist(p.culture, q.culture) <= 0.4 ? 1 : 0.35);
+        if (km > absorbKm) continue;
+        if (this.polFrag[q.id] > 0.25 && q.settlements.length + p.settlements.length > q.capacity) continue;
+        const score = (q.pop / p.pop) * (1 - km / (absorbKm * 1.2)) * (this.cultDist(p.culture, q.culture) <= 0.4 ? 1 : 0.35);
         if (score > bestScore) {
           bestScore = score;
           best = q;
@@ -1822,7 +1930,7 @@ export class SocietyEngine {
       }
       if (!best) continue;
       const kin = this.cultDist(p.culture, best.culture) <= 0.4;
-      if (!rng.chance(T.ABSORB_CHANCE * (kin ? 1 : 0.35) * clamp(best.legitimacy / 55, 0.3, 1.3))) continue;
+      if (roll >= T.ABSORB_CHANCE * (kin ? 1 : 0.35) * clamp(best.legitimacy / 55, 0.3, 1.3)) continue;
       const at = this.placeOf(p);
       const cells: number[] = [];
       this.collectCells(p, cells);
@@ -1954,6 +2062,10 @@ export class SocietyEngine {
     for (const p of list) {
       if (p.died || (p.stage !== "band" && p.stage !== "tribe") || !p.capital) continue;
       if (this.alive.length >= T.SOFT_ALIVE) return;
+      {
+        const [n, cap] = this.classRoom(p.capital.cell);
+        if (n >= (cap * T.SOFT_ALIVE) / T.MAX_ALIVE) continue;
+      }
       if ((day - p.lastExodus) / DAYS_PER_YEAR < T.EXODUS_COOLDOWN_YEARS) continue;
       const src = this.largest(p.settlements)!;
       if (src.trek || src.pop < (p.stage === "band" ? 380 : 1200)) continue;
@@ -2186,7 +2298,7 @@ export class SocietyEngine {
           `${yearPhrase(year)}, em ${s0.name} e arredores murmura-se contra ${withArticle(this.nm(m))}; o povo já não paga o tributo de bom grado.`,
         );
       }
-      if (this.alive.length >= T.MAX_ALIVE) continue;
+      if (this.alive.length >= T.MAX_ALIVE || this.roomLeft(m.capital.cell) <= 0) continue;
       if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
       const ready = low.filter((s) => s.lowMonths >= T.LOYALTY_LOW_MONTHS);
       if (!ready.length) continue;
@@ -2216,8 +2328,11 @@ export class SocietyEngine {
         if (grp.some((x) => kmBetween(x.lon, x.lat, s.lon, s.lat) <= 160)) grp.push(s);
       }
       const gpop = grp.reduce((s, x) => s + x.pop, 0);
-      const room = clamp(1 - this.alive.length / T.MAX_ALIVE, 0, 1);
-      const pr = Math.min(0.6, (gpop / Math.max(1, m.urban)) * (1 - m.cohesion / 100) * T.SECESSION_SCALE * (0.3 + room));
+      const room = clamp(this.roomLeft(grp[0].cell) / this.classRoom(grp[0].cell)[1], 0, 1);
+      const pr = Math.min(
+        0.6,
+        (gpop / Math.max(1, m.urban)) * (1 - m.cohesion / 100) * T.SECESSION_SCALE * (0.3 + room) * (1 + T.FRAG_SECESSION * this.polFrag[m.id]),
+      );
       if (!rng.chance(pr)) continue;
       this.secede(m, grp, day, year, rng);
     }
@@ -2296,19 +2411,23 @@ export class SocietyEngine {
   private birthsCollapse(day: number, year: number, rng: Rng): void {
     const list = this.alive.slice();
     for (const m of list) {
-      if (m.died || !m.capital || POLITY_STAGE_INDEX[m.stage] < 2 || m.settlements.length < T.COLLAPSE_MIN_SETTLEMENTS) continue;
-      if (m.legitimacy >= T.COLLAPSE_LEGIT) continue;
+      if (m.died || !m.capital || POLITY_STAGE_INDEX[m.stage] < 2) continue;
+      // Fragmented crowns (Old World cluster) break apart smaller and sooner.
+      const mFrag = this.polFrag[m.id];
+      if (m.settlements.length < Math.round(T.COLLAPSE_MIN_SETTLEMENTS * (1 - T.FRAG_COLLAPSE_SIZE * mFrag))) continue;
+      if (m.legitimacy >= T.COLLAPSE_LEGIT + T.FRAG_COLLAPSE_LEGIT * mFrag) continue;
       // Without legitimacy a crown can only hold what a lesser one could (GDD: size > 1.5× capacity).
       const lesser = T.CAPACITY_SETTLEMENTS[POLITY_STAGE_INDEX[m.stage] - 1];
-      if (m.settlements.length < lesser * T.COLLAPSE_SIZE && m.overext < 0.5) continue;
+      if (m.settlements.length < lesser * T.COLLAPSE_SIZE * (1 - T.FRAG_COLLAPSE_SIZE * mFrag) && m.overext < 0.5) continue;
       if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
-      if (this.alive.length + 3 > T.MAX_ALIVE || !rng.chance(T.COLLAPSE_CHANCE)) continue;
+      if (this.alive.length + 3 > T.MAX_ALIVE || this.roomLeft(m.capital.cell) < 3 || !rng.chance(T.COLLAPSE_CHANCE * (1 + T.FRAG_COLLAPSE_CHANCE * mFrag))) continue;
       this.collapse(m, day, year, rng);
     }
   }
 
   private collapse(m: Polity, day: number, year: number, rng: Rng): void {
-    const k = clamp(Math.round(m.settlements.length / T.COLLAPSE_SETTLEMENTS_PER_SUCCESSOR), 2, 5);
+    const perSuccessor = T.COLLAPSE_SETTLEMENTS_PER_SUCCESSOR * (1 - T.FRAG_COLLAPSE_SPLIT * this.polFrag[m.id]);
+    const k = clamp(Math.round(m.settlements.length / perSuccessor), 2, 5);
     // Seams first: every distinct people with a real share of the towns becomes its own successor,
     // led from its biggest town; then farthest-point seeds starting from the capital.
     const seeds: Settlement[] = [m.capital!];
@@ -2446,6 +2565,7 @@ export class SocietyEngine {
       for (const s of m.settlements) if (s.pop >= s.cap * 0.85) pressured++;
       const pressure = pressured / Math.max(1, m.settlements.length);
       if (!rng.chance(T.COLONY_CHANCE * (0.3 + pressure) * (m.lume > 0 ? 1.3 : 1))) continue;
+      if (this.roomLeft(m.capital.cell) <= T.COLONY_ROOM) continue;
       const src = m.settlements[rng.int(0, m.settlements.length - 1)];
       const coastal = g.coastKm[src.cell] < 50;
       const site = this.findSite(rng, src.lon, src.lat, T.COLONY_KM, T.COLONY_MIN_FERT, coastal ? T.COLONY_SEA_KM_COASTAL : T.LAND_SEA_KM, 50);

@@ -61,13 +61,29 @@ vec3 plOklabToLin(vec3 o) {
 // Realm wash ("colour" blend in OKLab): the terrain keeps its luminance (relief, light, forests) while its
 // chroma plane is pulled toward the realm hue at a fixed, moderate chroma (0.085 inside, ~0.12 where the
 // pigment pools at the border). The pull is strong enough that a complementary terrain never ends grey.
-vec3 plWash(vec3 col, vec3 C, float a, float pool, float rim, float wet) {
+// 0..1: how much a realm colour (linear) sits in the maquete's water hues (teal → blue, OKLCH ~183–273°)
+float plWaterK(vec3 Clin) {
+  vec3 o = plOklab(Clin);
+  float h = degrees(atan(o.z, o.y));
+  h += h < 0.0 ? 360.0 : 0.0;
+  return (1.0 - smoothstep(25.0, 45.0, abs(h - 228.0))) * smoothstep(0.03, 0.06, length(o.yz));
+}
+// waterCut 0..1: a water-hued realm's pigment band is laid thinner (else, once the interior wash recedes at
+// close zoom, a blue band along the border on sand reads as a lake shore)
+vec3 plWash(vec3 col, vec3 C, float a, float pool, float rim, float wet, float waterCut) {
   vec3 t = plOklab(col);
   vec3 r = plOklab(C);
   float cr = length(r.yz);
   vec2 dir = cr > 1e-4 ? r.yz / cr : vec2(0.0);
-  float target = mix(0.085, 0.12, pool) + 0.025 * wet;
+  float target = mix(0.085, mix(0.12, 0.065, waterCut), pool) + 0.025 * wet;
   float k = clamp(a * 1.2, 0.0, 0.94);
+  // camouflage guard: a realm whose hue matches the ground under it (an ochre realm on desert sand, a green
+  // one on forest) would vanish — there the pigment is laid richer and a touch deeper, so it still reads
+  // as a wash on the land
+  float tc = length(t.yz);
+  float same = cr > 1e-4 && tc > 1e-4 ? dot(t.yz / tc, dir) : 0.0;
+  float camo = smoothstep(0.72, 0.95, same) * smoothstep(0.02, 0.05, tc);
+  target *= 1.0 + 0.7 * camo;
   vec2 ab = mix(t.yz, dir * target, k);
   // chroma floor: a complementary terrain/realm pair would cancel to grey — keep the blend's chroma
   float cFloor = min(mix(length(t.yz), target, k), target) * 0.92;
@@ -77,7 +93,8 @@ vec3 plWash(vec3 col, vec3 C, float a, float pool, float rim, float wet) {
   float L = t.x;
   L = mix(L, clamp(r.x, L - 0.05, L + 0.04), 0.15 * k);       // a whisper of the pigment's value
   L -= (0.04 * pool + 0.03 * rim + 0.03 * wet) * k;           // pooled pigment / granulation edge
-  L = max(L, t.x - 0.05 - 0.02 * wet);
+  L -= 0.045 * camo * k;                                      // camouflaged: a deeper glaze
+  L = max(L, t.x - 0.05 - 0.02 * wet - 0.045 * camo);
   return plOklabToLin(vec3(L, ab));
 }
 
@@ -262,7 +279,8 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     a += 0.35 * clamp(ring, 0.0, 1.0);
     a = clamp(a, 0.0, 0.95) * vis * oldPaint * shore;
     float wet = ia.g * ia.g;
-    col = plWash(col, C, a, pool, rim * (0.6 + 0.8 * grain), wet);
+    float waterCut = plWaterK(C) * (0.35 + 0.65 * closeK);
+    col = plWash(col, C, a, pool, rim * (0.6 + 0.8 * grain), wet, waterCut);
 
     // ---- contested hatch ----
     float hatch = plHatch(xz + (vec2(worldNoise(xz, 4.0, 461), worldNoise(xz, 4.0, 463)) - 0.5) * 6.0 * kmpp, kmpp);
@@ -290,7 +308,11 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     line *= 0.78 + 0.22 * worldNoise(xz, 8.0, 479);                      // dry-brush density
     if (top <= 0.0) line *= sec >= 0.0 ? 1.0 : 0.0;                       // unowned side: only next to a polity
     vec3 lineCol = ink;
-    if (top > 0.0) { vec3 Ci = plColLin(top); lineCol = mix(ink, Ci / max(max(Ci.r, max(Ci.g, Ci.b)), 0.05) * 0.16, 0.55); }
+    if (top > 0.0) {
+      vec3 Ci = plColLin(top);
+      // water-hued realms keep a plain dark ink line (a blue line on sand reads as a shoreline)
+      lineCol = mix(ink, Ci / max(max(Ci.r, max(Ci.g, Ci.b)), 0.05) * 0.16, mix(0.55, 0.15, plWaterK(Ci)));
+    }
     // a new border during a crack exists only where the crack has reached
     float crackVis = 0.0;
     if (crackAny && (sec == oldAny || top == oldAny)) {

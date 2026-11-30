@@ -8,7 +8,7 @@
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, Quality, RenderLayer } from "../core/contract";
 import { RENDER_ORDER, W, Z_DRAW_NORTH, Z_DRAW_SOUTH } from "../core/contract";
-import { buildLakes, buildLumeField, buildRiverTiles, clearSdfSlivers, demoteInlandOcean, REPAIR_DEBUG, extendRiversToWater, repairSdf, extendRiversThroughSlivers, riverRankLimit, type RiverTile } from "./builders";
+import { buildLakes, buildLumeField, buildRiverTiles, clearSdfSlivers, demoteInlandOcean, REPAIR_DEBUG, extendRiversToWater, joinTributaryMouths, repairSdf, extendRiversThroughSlivers, riverRankLimit, type RiverTile } from "./builders";
 import { LAKE_FRAG, LAKE_VERT } from "./lakeShaders";
 import { RIVER_FRAG, RIVER_VERT } from "./riverShaders";
 import { SEA_FRAG, SEA_VERT } from "./seaShaders";
@@ -86,6 +86,8 @@ export class WaterLayer implements RenderLayer {
     if (slivers) repairSdf(world, 1, slivers.changedG);
     this.repairMs = performance.now() - tRep;
     extendRiversToWater(world, world.rivers);
+    // confluences the simplified data left a few hundred m apart (a stub beside the river in a town)
+    const joined = joinTributaryMouths(world, world.rivers);
     const lakes = buildLakes(world, labels);
     if (lakes) {
       this.lakeGeo = lakes.geo;
@@ -138,7 +140,7 @@ export class WaterLayer implements RenderLayer {
       }
     };
     mk(buildRiverTiles(world.riversCoarse, 0, 0), this.riverCoarseMat, this.coarse);
-    mk(buildRiverTiles(world.rivers, 40, 30, (rank) => riverSmoothing(rank, ctx.quality === "low")), this.riverFullMat, this.full);
+    mk(buildRiverTiles(world.rivers, 40, 30, (rank) => riverSmoothing(rank, ctx.quality === "low"), joined), this.riverFullMat, this.full);
     this.buildMs = performance.now() - t0;
   }
 

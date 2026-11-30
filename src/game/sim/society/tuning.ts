@@ -4,12 +4,59 @@
  */
 
 // ---- World start (GDD §4 "Mundo inicial") ----
-export const SEED_BANDS = 150;
-export const SEED_CULTURES = 40;
+export const SEED_BANDS = 215;
+export const SEED_CULTURES = 56;
 /** Minimum spacing of the seed bands (weighted Poisson-disk). */
 export const SEED_SPACING_KM = 250;
 /** Minimum spacing of culture hearths (cradles). */
 export const CULTURE_SPACING_KM = 650;
+/**
+ * Old World cluster (GDD §4 "Aglomerado do Velho Mundo", society/density.ts): in the dense core
+ * (density 1) seed bands sit only DENSE_SPACING_KM apart, the darts land DENSE_SEED_WEIGHT× more
+ * often and culture hearths are spaced by CULTURE_SPACING_KM × (1 − DENSE_CULTURE_SHRINK).
+ */
+export const DENSE_SPACING_KM = 155;
+export const DENSE_SEED_WEIGHT = 5;
+export const DENSE_CULTURE_SHRINK = 0.5;
+/**
+ * Alive-polity budgets: crowns whose capital has density ≥ DENSE_CLASS share DENSE_MAX_ALIVE, the
+ * rest of the world MAX_ALIVE − DENSE_MAX_ALIVE (births are gated per class, so the cluster never
+ * starves the other continents of new civs).
+ */
+export const DENSE_CLASS = 0.45;
+export const DENSE_MAX_ALIVE = 165;
+/**
+ * Geographic fragmentation (frag 0..1 per crown, from the density and ruggedness — peninsulas,
+ * islands, ragged coasts, mountains — of its land): span of control × (1 − FRAG_CAPACITY·frag),
+ * reach in days × (1 − FRAG_REACH·frag), secession odds × (1 + FRAG_SECESSION·frag), conquest
+ * and vassalage range × (1 − FRAG_RANGE·frag). Beyond FRAG_SPAN_KM from the capital, towns of a
+ * fragmented realm lose loyalty (no crown holds the whole cluster together for long).
+ */
+export const FRAG_CAPACITY = 0.5;
+export const FRAG_REACH = 0.3;
+export const FRAG_SECESSION = 2.2;
+export const FRAG_RANGE = 0.45;
+export const FRAG_SPAN_KM = 650;
+export const FRAG_SPAN_LOYALTY = 2.2;
+/**
+ * Turnover of the fragmented mosaic (the cluster keeps its density but its crowns come and go every
+ * few centuries): succession-crisis odds × (1 + FRAG_CRISIS·frag); the stagnation breaker starts
+ * after STAGNANT_YEARS × (1 − FRAG_STAGNANT·frag) at × (1 + FRAG_CRISIS·frag) its odds; collapse
+ * needs only COLLAPSE_MIN_SETTLEMENTS × (1 − FRAG_COLLAPSE_SIZE·frag) towns and legitimacy below
+ * COLLAPSE_LEGIT + FRAG_COLLAPSE_LEGIT·frag (odds × (1 + FRAG_COLLAPSE_CHANCE·frag)); chiefdoms of the dense class may conquer too (frag ≥ FRAG_WAR_MIN), at
+ * × (1 + FRAG_WAR·frag) the odds, and may swallow up to capacity × (1 + FRAG_WAR_SLACK) towns, so
+ * the winner overreaches and later breaks apart under new names.
+ */
+export const FRAG_CRISIS = 4;
+export const FRAG_STAGNANT = 0.55;
+export const FRAG_COLLAPSE_SIZE = 0.55;
+export const FRAG_COLLAPSE_LEGIT = 18;
+export const FRAG_COLLAPSE_CHANCE = 2;
+/** A fragmented crown breaks into more, smaller successors: towns per successor × (1 − this·frag). */
+export const FRAG_COLLAPSE_SPLIT = 0.4;
+export const FRAG_WAR_MIN = 0.3;
+export const FRAG_WAR = 1;
+export const FRAG_WAR_SLACK = 0.35;
 export const SEED_MIN_FERTILITY = 0.18;
 export const SEED_POP: readonly [number, number] = [320, 820];
 /**
@@ -187,8 +234,8 @@ export const CONQUEST_COOLDOWN_YEARS = 35;
 export const CONQUEST_MIN_VIGOR = 1.12;
 
 // ---- Births ----
-export const MAX_ALIVE = 260;
-export const SOFT_ALIVE = 175;
+export const MAX_ALIVE = 390;
+export const SOFT_ALIVE = 260;
 /** Colonies have their own gate: room left under MAX_ALIVE. */
 export const COLONY_ROOM = 6;
 /** Secession odds scale (GDD p = popGroup/popPolity × (1 − cohesion/100) × this). */

@@ -36,6 +36,9 @@ export interface Settlement {
   lowMonths: number;
   /** Travel days to the capital (yearly). */
   days: number;
+  /** Great-circle km to its polity's capital, cached for the capital settlement id capKmOf. */
+  capKm: number;
+  capKmOf: number;
   /** Band camp that roams (stage 0). */
   mobile: boolean;
   homeLon: number;

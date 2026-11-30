@@ -2,6 +2,7 @@
 import { WORLD_GLSL } from "../core/glsl";
 import { POLITICAL_TERRAIN_GLSL } from "../political/glsl";
 import { GESSO_GLSL } from "../fog/glsl";
+import { SHORE_GLSL } from "../water/shoreGlsl";
 
 export const TERRAIN_VERT = WORLD_GLSL + /* glsl */ `
 attribute vec4 iNode;      // x0, z0, size, level
@@ -38,7 +39,7 @@ void main() {
 }
 `;
 
-export const TERRAIN_FRAG = WORLD_GLSL + POLITICAL_TERRAIN_GLSL + GESSO_GLSL + /* glsl */ `
+export const TERRAIN_FRAG = WORLD_GLSL + POLITICAL_TERRAIN_GLSL + GESSO_GLSL + SHORE_GLSL + /* glsl */ `
 varying vec3 vWorld;
 varying vec2 vLL;
 varying float vHeightKm;
@@ -124,7 +125,8 @@ void main() {
   vec4 surf = surfaceAt(ll);               // R/G at LOD 0 (matches coastSdfKm in the water layers)
   float coastKm = decodeSdfKm(surf.r);
   vec4 surfS = tkSurfaceSmooth(ll);
-  float shoreKm = decodeSdfKm(surfS.g);   // bicubic: beaches never show texel steps
+  // bicubic: beaches never show texel steps; lake shores get the water layer's coves (shoreGlsl.ts)
+  float shoreKm = tkLakeShoreKm(decodeSdfKm(surfS.g), coastKm, wp.xz, uWidthKm);
   float ice = surf.b;
   float hill = surfS.a / 0.70588;         // Imhof, 1 = flat (bicubic: no texel checker in flat deserts)
   vec3 clim = climateAtSmooth(ll);
@@ -296,7 +298,9 @@ void main() {
   float snowW = mix(2.5, 0.7, closeK);
   float snowAA = fwidth(snowArg) * 0.75;
   float snow = smoothstep(-snowW - snowAA, snowW + snowAA, snowArg) * landNow;
-  vec3 nSnow = normalize(mix(N, normalize(nGeo + N), 0.35 * facetK));
+  // (no mesh facets on ice caps: on their bright, smooth sheets the LOD node borders showed as long
+  // straight seams)
+  vec3 nSnow = normalize(mix(N, normalize(nGeo + N), 0.35 * facetK * (1.0 - smoothstep(0.15, 0.45, ice))));
   float snowSteep = mix(realSlope, max(realSlope, 1.0 - nSnow.y), 0.6 * closeK);
   float shed = smoothstep(0.42, 0.62, snowSteep + (worldNoise(wp.xz, 8.0, 115) - 0.5) * 0.18);
   snow *= 1.0 - shed * 0.8;
@@ -320,22 +324,45 @@ void main() {
   // glacier ice: an opaque, raised firn dome (not a glassy pool). The ice mask is read as a low dome
   // height, so the cap is lit from the key light like relief: bright crown, soft cool shade on the far
   // side, pale blue only in the crevasse strokes near the margin up close.
-  float ice2 = iceMask(ll + vec2(texel.x, 0.0)) - iceMask(ll - vec2(texel.x, 0.0));
-  float iceN2 = iceMask(ll + vec2(0.0, texel.y)) - iceMask(ll - vec2(0.0, texel.y));
-  vec3 nDome = normalize(nSnow + vec3(-ice2 * 0.25 * uShadeExag / dxKm, 0.0, iceN2 * 0.25 * uShadeExag / dzKm));
+  // (gradient from the cubic mask: the bilinear one kinks at every texel column into straight seams)
+  vec2 iceGrad = vec2(0.0);
+  if (ice > 0.0) {
+    float iE = tkSurfaceSmooth(ll + vec2(texel.x, 0.0)).b, iW = tkSurfaceSmooth(ll - vec2(texel.x, 0.0)).b;
+    float iN = tkSurfaceSmooth(ll + vec2(0.0, texel.y)).b, iS = tkSurfaceSmooth(ll - vec2(0.0, texel.y)).b;
+    iceGrad = vec2((iE - iW) / dxKm, -(iN - iS) / dzKm) * smoothstep(0.0, 0.06, ice);   // mask change per km, +x east, +z south
+  }
+  vec3 nDome = normalize(nSnow + vec3(-iceGrad.x, 0.0, -iceGrad.y) * 0.25 * uShadeExag);
   float kDome = dot(nDome, uKeyLightDir) / max(uKeyLightDir.y, 0.1);
   float domeLit = smoothstep(0.35, 1.05, kDome + (worldNoise(wp.xz, 16.0, 119) - 0.5) * 0.06);
-  float crev = smoothstep(0.72, 0.86, adaptiveNoise(wp.xz, 14.0, vec2(1.0, 4.0), 187)) * closeK
+  // crevasses: a ridged, isotropic crack network (stretched dashes read as ripples on a lake)
+  float crev = smoothstep(0.92, 0.985, 1.0 - abs(2.0 * adaptiveNoise(wp.xz, 22.0, vec2(1.0), 187) - 1.0)) * closeK
              * smoothstep(0.5, 0.62, iceArg) * smoothstep(0.92, 0.7, iceArg);
   vec3 iceCol = mix(C(196., 210., 230.), C(250., 251., 252.), domeLit);
   iceCol = mix(iceCol, C(255., 250., 240.), smoothstep(0.95, 1.25, kDome) * 0.5);   // sunlit crown
-  iceCol = mix(iceCol, C(150., 186., 222.), crev * 0.35);
+  iceCol = mix(iceCol, C(140., 176., 216.), crev * 0.38);
   // ablation zone: the outer belt of the cap is old grey-blue ice streaked with dust, the crown firn
   // white; the belt follows the lobed margin, so the cap reads as a glacier, never as a frozen pool
   float abl = smoothstep(0.78, 0.52, iceArg) * (0.75 + 0.5 * worldNoise(wp.xz, 6.0, 191));
   iceCol = mix(iceCol, iceCol * C(214., 214., 212.) * vec3(0.96, 1.0, 1.04), clamp(abl, 0.0, 1.0) * 0.55);
-  // firn texture: wind-blown streaks and soft swells so the cap is never a flat sheet
-  iceCol *= 0.93 + 0.1 * adaptiveNoise(wp.xz, 30.0, vec2(1.0, 2.5), 189) + 0.05 * (worldFbm(wp.xz, 3.0, 193) - 0.5);
+  // firn texture: soft swells so the cap is never a flat sheet (isotropic: streaks read as ripples)
+  iceCol *= 0.93 + 0.1 * adaptiveNoise(wp.xz, 30.0, vec2(1.0), 189) + 0.05 * (worldFbm(wp.xz, 3.0, 193) - 0.5);
+  // Raised-sheet margin (so the cap never reads as a frozen pool): the cap is shaded as a pillow whose
+  // flanks rise over a few km inside the margin — lit, near-white shoulders toward the key light, cool
+  // blue-grey ones away from it — and it throws a soft contact shadow onto the land on its shade side.
+  float pT = clamp((iceArg - 0.5) / 0.38, 0.0, 1.0);
+  float pD = 6.0 * pT * (1.0 - pT) / 0.38;                                    // d pillow / d mask
+  vec2 pSlope = iceGrad * pD * 1.6;                                           // km of rise per km
+  vec3 nP = normalize(vec3(-pSlope.x, 1.0, -pSlope.y) + (nSnow - vec3(0.0, 1.0, 0.0)) * 0.5);
+  float kP = dot(nP, uKeyLightDir) / max(uKeyLightDir.y, 0.1);
+  iceCol *= mix(0.8, 1.06, smoothstep(0.35, 1.15, kP));
+  iceCol = mix(iceCol, iceCol * C(196., 214., 240.), smoothstep(0.75, 0.3, kP) * 0.6);
+  vec2 kXZ = normalize(uKeyLightDir.xz + vec2(1e-4, 0.0));
+  float towardLight = smoothstep(0.0, 0.6, dot(normalize(iceGrad + vec2(1e-6, 0.0)), kXZ));
+  float iceGn = length(iceGrad) + 1e-4;
+  float edgeKm = (iceArg - 0.5) / iceGn;                                      // > 0 inside the cap
+  float shW = max(kmpp * 6.0, 1.2);
+  float contact = smoothstep(-shW, -shW * 0.05, edgeKm) * (1.0 - iceM) * towardLight * smoothstep(0.05, 0.25, ice) * landNow;
+  col *= 1.0 - contact * 0.3;
   col = mix(col, mix(snowCol, iceCol, iceM), snow);
 
   // ---- beaches / wet line ----
@@ -381,6 +408,9 @@ void main() {
   float b = keyShade * 3.0;
   float bq = (floor(b) + smoothstep(0.3, 0.7, fract(b))) / 3.0;
   keyShade = mix(keyShade, bq, mix(0.4, 0.18, closeK));
+  // ice sheets are bright: their shaded flanks stay pale (a deep lilac shade on a smooth cap read as
+  // the dark water of a lake); the crown keeps its full light
+  keyShade = mix(keyShade, max(keyShade, 0.72 + 0.28 * keyShade), iceM * 0.75);
   float cav = sat01(1.0 - curv * 35.0 * landNow);
   float ridge = sat01(-curv * 30.0) * landNow;
 

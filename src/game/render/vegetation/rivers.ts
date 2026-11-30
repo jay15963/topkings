@@ -4,6 +4,7 @@
  * Built lazily once from WorldAssets.rivers. Pure TS (no three.js / window).
  */
 import { HALF_W, W, Z_NORTH, Z_SOUTH, project, type River } from "../core/contract";
+import { relaxRiverPath } from "../water/riverWidth";
 
 /** Bucket size, scene km (must exceed the largest corridor half-width queried). */
 const BIN_KM = 40;
@@ -38,23 +39,29 @@ export class RiverIndex {
     const rank = new Uint8Array(n);
     const p = { x: 0, z: 0 };
     let k = 0;
+    const rx: number[] = [], rz: number[] = [], sx: number[] = [], sz: number[] = [];
     for (const r of rivers) {
       if (r.lake) continue;
       const wn = Math.min(1, Math.max(0, r.width / 2));
       // same width model as the river ribbons (rankKm), half of it
       const h = 0.5 * 6 * Math.pow(0.78, r.rank) * (0.75 + 0.5 * wn);
+      // the water layer's corner-relaxed centre line (its ribbons round the data's spikes by up to ~3 km)
       const pts = r.points;
-      project(pts[0][0], pts[0][1], p);
-      let px = p.x, pz = p.z;
-      for (let i = 1; i < pts.length; i++) {
-        project(pts[i][0], pts[i][1], p);
-        if (Math.abs(p.x - px) < HALF_W) {
-          x0[k] = px; z0[k] = pz; x1[k] = p.x; z1[k] = p.z;
+      rx.length = 0;
+      rz.length = 0;
+      for (const q of pts) {
+        project(q[0], q[1], p);
+        rx.push(p.x);
+        rz.push(p.z);
+      }
+      relaxRiverPath(rx, rz, rx.length, sx, sz);
+      for (let i = 1; i < sx.length; i++) {
+        if (Math.abs(sx[i] - sx[i - 1]) < HALF_W) {
+          x0[k] = sx[i - 1]; z0[k] = sz[i - 1]; x1[k] = sx[i]; z1[k] = sz[i];
           half[k] = h;
           rank[k] = r.rank;
           k++;
         }
-        px = p.x; pz = p.z;
       }
     }
     // counting sort into bins (each segment goes into every bin its bbox ± 1 bin touches)

@@ -90,15 +90,21 @@ float veioCoreKm(float s) { return mix(0.16, 0.36, s); }
 float veioCorePx(float s, float kpp) { return max(veioCoreKm(s) / max(kpp, 1e-5), mix(0.45, 0.7, s)); }
 
 // Travelling motes: one stream at a screen-stable spacing (two octaves cross-faded so zooming never swims).
+// Each mote is a small bead centred in its cell: its size is capped to a fraction of the cell (in px) and it is
+// windowed to zero well before the cell edges, so a mote can never fill its cell and draw as a hard-ended block
+// (up close the thread is ~20 px wide and an uncapped bead used to cover the whole ribbon quad).
 float motes(float s, float dpx, float spacingKm, float rate, float seed, float rPx) {
   float ph = s / spacingKm - uAnimTime * rate;
   float cell = floor(ph);
   float h = lumeHash(cell * 1.731 + seed * 91.7);
-  float present = step(0.42, h);
-  float local = fract(ph) - (0.3 + 0.4 * lumeHash(cell * 3.17 + seed));
-  float dl = local * spacingKm / max(vKpp, 1e-4);
-  float r = rPx * (0.7 + 0.6 * h);
-  return present * exp(-(dl * dl * 0.35 + dpx * dpx) / (r * r));
+  float present = smoothstep(0.38, 0.46, h);
+  float local = fract(ph) - (0.3 + 0.4 * lumeHash(cell * 3.17 + seed));   // |local| ≥ 0.3 at the cell edges
+  float cellPx = spacingKm / max(vKpp, 1e-4);
+  float dl = local * cellPx;
+  float r = min(rPx * (0.75 + 0.5 * h), 0.09 * cellPx);   // across radius (px)
+  float rl = min(r * 1.7, 0.11 * cellPx);                  // along radius: a short teardrop of light
+  float win = 1.0 - smoothstep(0.16, 0.28, abs(local));
+  return present * win * exp(-(dl * dl) / (rl * rl) - (dpx * dpx) / (r * r));
 }
 
 void main() {
@@ -124,12 +130,14 @@ void main() {
   float flow = mix(flowA, flowB, fo);
 
   // travelling motes, two octaves (screen-stable spacing), each a small bead riding the thread
-  float mTarget = 70.0 * uKmPerPixel;
+  // (never closer than ~6 km: up close the thread is wide and motes need room to read as beads, not a dashed line)
+  float mTarget = max(70.0 * uKmPerPixel, 6.0);
   float mlo = exp2(floor(log2(mTarget)));
   float mf = fract(log2(mTarget));
   float rPx = core * 1.5 + 1.0;
   float m = mix(motes(vS, dpx, mlo, 0.9, vSeed, rPx), motes(vS, dpx, 2.0 * mlo, 0.45, vSeed, rPx), mf);
   m += 0.6 * mix(motes(vS, dpx, mlo * 1.37, -0.5, vSeed + 3.0, rPx * 0.8), motes(vS, dpx, 2.74 * mlo, -0.25, vSeed + 3.0, rPx * 0.8), mf);
+  m *= 1.0 - smoothstep(vPx * 0.6, vPx, dpx);   // never reach the ribbon's long edges
 
   // tubular gold leaf with a shading normal across the thread
   float across = clamp(vAcross * vPx / max(core, 0.5), -1.0, 1.0);
@@ -155,6 +163,93 @@ void main() {
   ${LUME_TAIL}
 }
 `;
+
+type P2 = { x: number; z: number };
+
+// Interior vertices closer than this to the previous kept vertex are merged: the traced data has
+// near-duplicate pairs (a 2–6 km leg between 50 km legs) that would fold the curve into a hard elbow.
+const MERGE_KM = 12;
+// Corner relaxation: Jacobi passes pulling each interior vertex toward its neighbours' midpoint (harder
+// the sharper it turns), each shift capped so the thread stays on the traced route.
+const RELAX_PASSES = 3;
+const RELAX_MAX_KM = 9;
+
+/**
+ * Smooth Veio centre line (scene km): merge near-duplicate vertices, relax sharp corners, then a
+ * centripetal Catmull–Rom curve through the result sampled every `step` km. Endpoints never move
+ * (the thread still flows into both Nascentes). Deterministic, no allocation-sensitive state.
+ */
+function smoothVeioPath(raw: readonly P2[], step: number): P2[] {
+  if (raw.length < 2) return raw.slice();
+  const last = raw[raw.length - 1];
+  const k: P2[] = [raw[0]];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const p = raw[i];
+    const q = k[k.length - 1];
+    if (Math.hypot(p.x - q.x, p.z - q.z) >= MERGE_KM && Math.hypot(p.x - last.x, p.z - last.z) >= MERGE_KM) k.push(p);
+  }
+  k.push(last);
+  // corner relaxation (endpoints fixed)
+  let cur = k.map((p) => ({ x: p.x, z: p.z }));
+  for (let it = 0; it < RELAX_PASSES; it++) {
+    const nxt = cur.map((p) => ({ x: p.x, z: p.z }));
+    for (let i = 1; i < cur.length - 1; i++) {
+      const a = cur[i - 1];
+      const b = cur[i];
+      const c = cur[i + 1];
+      const ux = b.x - a.x;
+      const uz = b.z - a.z;
+      const vx = c.x - b.x;
+      const vz = c.z - b.z;
+      const l = Math.hypot(ux, uz) * Math.hypot(vx, vz);
+      if (!(l > 0)) continue;
+      const cos = (ux * vx + uz * vz) / l;
+      const sharp = Math.min(1, Math.max(0, (0.97 - cos) / 1.2)); // 0 for ~14° turns … 1 past ~125°
+      const w = 0.15 + 0.5 * sharp;
+      let x = b.x + w * (0.5 * (a.x + c.x) - b.x);
+      let z = b.z + w * (0.5 * (a.z + c.z) - b.z);
+      const dx = x - k[i].x;
+      const dz = z - k[i].z;
+      const d = Math.hypot(dx, dz);
+      if (d > RELAX_MAX_KM) {
+        x = k[i].x + (dx * RELAX_MAX_KM) / d;
+        z = k[i].z + (dz * RELAX_MAX_KM) / d;
+      }
+      nxt[i] = { x, z };
+    }
+    cur = nxt;
+  }
+  // centripetal Catmull–Rom, sampled every ~step km
+  const n = cur.length;
+  const out: P2[] = [cur[0]];
+  for (let i = 0; i < n - 1; i++) {
+    const p1 = cur[i];
+    const p2 = cur[i + 1];
+    const p0 = i > 0 ? cur[i - 1] : { x: 2 * p1.x - p2.x, z: 2 * p1.z - p2.z };
+    const p3 = i + 2 < n ? cur[i + 2] : { x: 2 * p2.x - p1.x, z: 2 * p2.z - p1.z };
+    const len = Math.hypot(p2.x - p1.x, p2.z - p1.z);
+    const t0 = 0;
+    const t1 = t0 + Math.max(1e-4, Math.sqrt(Math.hypot(p1.x - p0.x, p1.z - p0.z)));
+    const t2 = t1 + Math.max(1e-4, Math.sqrt(len));
+    const t3 = t2 + Math.max(1e-4, Math.sqrt(Math.hypot(p3.x - p2.x, p3.z - p2.z)));
+    const lerp = (a: P2, b: P2, ta: number, tb: number, t: number): P2 => {
+      const u = (t - ta) / (tb - ta);
+      return { x: a.x + (b.x - a.x) * u, z: a.z + (b.z - a.z) * u };
+    };
+    const segs = Math.max(1, Math.ceil(len / step));
+    for (let s = 1; s < segs; s++) {
+      const t = t1 + ((t2 - t1) * s) / segs;
+      const a1 = lerp(p0, p1, t0, t1, t);
+      const a2 = lerp(p1, p2, t1, t2, t);
+      const a3 = lerp(p2, p3, t2, t3, t);
+      const b1 = lerp(a1, a2, t0, t2, t);
+      const b2 = lerp(a2, a3, t1, t3, t);
+      out.push(lerp(b1, b2, t1, t2, t));
+    }
+    out.push(p2);
+  }
+  return out;
+}
 
 export class VeiosMesh {
   readonly mesh: THREE.Mesh;
@@ -186,16 +281,8 @@ export class VeiosMesh {
     const idx: number[] = [];
     veios.forEach((v, vi) => {
       if (v.points.length < 2) return;
-      // project (unwrapped lon → continuous x) and densify
-      const raw = v.points.map(([lon, lat]) => project(lon, lat));
-      const pts: { x: number; z: number }[] = [raw[0]];
-      for (let i = 1; i < raw.length; i++) {
-        const a = raw[i - 1];
-        const b = raw[i];
-        const d = Math.hypot(b.x - a.x, b.z - a.z);
-        const n = Math.max(1, Math.ceil(d / step));
-        for (let k = 1; k <= n; k++) pts.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n });
-      }
+      // project (unwrapped lon → continuous x), round the corners and densify along a smooth curve
+      const pts = smoothVeioPath(v.points.map(([lon, lat]) => project(lon, lat)), step);
       let minX = Infinity;
       let maxX = -Infinity;
       for (const p of pts) {

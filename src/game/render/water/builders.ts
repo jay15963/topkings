@@ -7,7 +7,7 @@
 import * as THREE from "three";
 import type { River, WorldAssets } from "../core/contract";
 import { project } from "../core/contract";
-import { smoothRiverPath } from "./riverWidth";
+import { relaxRiverPath, resampleRiverPath } from "./riverWidth";
 
 /** JS mirror of GLSL riverRankLimit (visible width km above which a rank is hidden). */
 export function riverRankLimit(rank: number): number {
@@ -45,6 +45,7 @@ class Acc {
   pos = new Grow(new Float32Array(4096)); // x, z, along km (Float32)
   miter = new Grow(new Uint16Array(4096)); // half: miter x, z (scaled for joins)
   info = new Grow(new Uint16Array(8192)); // half: side ±1, weight, rank, total km
+  end = new Grow(new Uint16Array(4096)); // half: km left to the river's end (capped at 60)
   idx = new Grow(new Uint32Array(8192));
   n = 0;
   minX = Infinity;
@@ -68,6 +69,7 @@ export function buildRiverTiles(
   binLonDeg: number,
   binLatDeg: number,
   smooth?: (rank: number) => readonly [number, number],
+  joined?: ReadonlySet<River>,
 ): RiverTile[] {
   const tiles = new Map<string, Acc>();
   const rx: number[] = [];
@@ -97,31 +99,119 @@ export function buildRiverTiles(
       if ((o && o !== r) || (ends.get(k) ?? 0) > 0) contSet.add(r);
     }
   }
+  // Relaxed (corner-rounded) polylines first, so a tributary whose mouth sits on a vertex of its parent
+  // can be moved with that vertex (relaxRiverPath shifts interior vertices by up to ~3 km).
+  interface Pre {
+    r: River;
+    x: number[];
+    z: number[];
+    k0: string;
+    k1: string;
+    bb: [number, number, number, number]; // min/max lon, min/max lat
+  }
+  const pre: Pre[] = [];
+  const moved = new Map<string, { r: River; x: number; z: number }>();
   for (const r of rivers) {
     if (r.lake || r.points.length < 2) continue;
     rx.length = 0;
     rz.length = 0;
+    const keys: string[] = [];
     let minLon = Infinity;
     let maxLon = -Infinity;
     let minLat = Infinity;
     let maxLat = -Infinity;
-    for (const [lon, lat] of r.points) {
+    for (const q of r.points) {
+      const [lon, lat] = q;
       project(lon, lat, p);
       const k = rx.length;
       if (k > 0 && Math.hypot(p.x - rx[k - 1], p.z - rz[k - 1]) < 1e-3) continue;
       rx.push(p.x);
       rz.push(p.z);
+      keys.push(pkey(q));
       minLon = Math.min(minLon, lon);
       maxLon = Math.max(maxLon, lon);
       minLat = Math.min(minLat, lat);
       maxLat = Math.max(maxLat, lat);
     }
     if (rx.length < 2) continue;
-    let xs: number[] = rx;
-    let zs: number[] = rz;
+    const x: number[] = [];
+    const z: number[] = [];
+    if (smooth) relaxRiverPath(rx, rz, rx.length, x, z);
+    else {
+      for (let i = 0; i < rx.length; i++) {
+        x.push(rx[i]);
+        z.push(rz[i]);
+      }
+    }
+    if (smooth) for (let i = 1; i < x.length - 1; i++) if (!moved.has(keys[i])) moved.set(keys[i], { r, x: x[i], z: z[i] });
+    pre.push({ r, x, z, k0: keys[0], k1: keys[keys.length - 1], bb: [minLon, maxLon, minLat, maxLat] });
+  }
+  // tributaries joinTributaryMouths led onto their parent's RAW course: put the mouth on the parent's
+  // relaxed course instead (relaxation moves it by up to ~1 km), so the confluence stays closed
+  if (smooth && joined && joined.size) {
+    const CELL = 20;
+    const gk = (x: number, z: number) => Math.floor(x / CELL) * 100003 + Math.floor(z / CELL);
+    const segs = new Map<number, [Pre, number][]>();
+    for (const q of pre) {
+      for (let k = 1; k < q.x.length; k++) {
+        if (Math.abs(q.x[k] - q.x[k - 1]) > CELL) continue;
+        const key = gk(0.5 * (q.x[k] + q.x[k - 1]), 0.5 * (q.z[k] + q.z[k - 1]));
+        let a = segs.get(key);
+        if (!a) segs.set(key, (a = []));
+        a.push([q, k]);
+      }
+    }
+    for (const q of pre) {
+      if (!joined.has(q.r)) continue;
+      const n = q.x.length;
+      const tx = q.x[n - 1];
+      const tz = q.z[n - 1];
+      let best = 2.5;
+      let bx = tx;
+      let bz = tz;
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const [o, k] of segs.get(gk(tx + i * CELL, tz + j * CELL)) ?? []) {
+            if (o === q || o.r.rank > q.r.rank) continue;
+            const ax = o.x[k - 1] - tx;
+            const az = o.z[k - 1] - tz;
+            const dx = o.x[k] - o.x[k - 1];
+            const dz = o.z[k] - o.z[k - 1];
+            const l2 = dx * dx + dz * dz;
+            let u = l2 > 0 ? -(ax * dx + az * dz) / l2 : 0;
+            u = u < 0 ? 0 : u > 1 ? 1 : u;
+            const dd = Math.hypot(ax + dx * u, az + dz * u);
+            if (dd < best) {
+              best = dd;
+              bx = tx + ax + dx * u;
+              bz = tz + az + dz * u;
+            }
+          }
+        }
+      }
+      q.x[n - 1] = bx;
+      q.z[n - 1] = bz;
+    }
+  }
+  for (const q of pre) {
+    const r = q.r;
+    const [minLon, maxLon, minLat, maxLat] = q.bb;
+    let xs: number[] = q.x;
+    let zs: number[] = q.z;
     if (smooth) {
+      // mouths / heads on another river's relaxed vertex follow it
+      const m0 = moved.get(q.k0);
+      if (m0 && m0.r !== r) {
+        xs[0] = m0.x;
+        zs[0] = m0.z;
+      }
+      const m1 = moved.get(q.k1);
+      if (m1 && m1.r !== r) {
+        xs[xs.length - 1] = m1.x;
+        zs[zs.length - 1] = m1.z;
+      }
       const [stepKm, maxSub] = smooth(r.rank);
-      smoothRiverPath(rx, rz, rx.length, stepKm, maxSub, sx, sz);
+      resampleRiverPath(q.x, q.z, q.x.length, stepKm, maxSub, sx, sz);
       xs = sx;
       zs = sz;
     }
@@ -203,6 +293,7 @@ export function buildRiverTiles(
         t.info.push(hW);
         t.info.push(hR);
         t.info.push(hT);
+        t.end.push(half(Math.min(60, total - along[i])));
       }
       if (xs[i] < t.minX) t.minX = xs[i];
       if (xs[i] > t.maxX) t.maxX = xs[i];
@@ -228,6 +319,7 @@ export function buildRiverTiles(
     g.setAttribute("position", new THREE.BufferAttribute(t.pos.view().slice(), 3));
     g.setAttribute("aMiter", new THREE.Float16BufferAttribute(t.miter.view(), 2));
     g.setAttribute("aInfo", new THREE.Float16BufferAttribute(t.info.view(), 4));
+    g.setAttribute("aEnd", new THREE.Float16BufferAttribute(t.end.view(), 1));
     const iv = t.idx.view();
     g.setIndex(t.n > 65535 ? new THREE.BufferAttribute(iv.slice(), 1) : new THREE.BufferAttribute(Uint16Array.from(iv), 1));
     const m = 60; // km margin: ribbon width + relief lean
@@ -825,4 +917,109 @@ export function extendRiversToWater(world: WorldAssets, rivers: River[]): number
     n++;
   });
   return n;
+}
+
+/** Farthest gap (km) between a tributary's last point and its parent's course that joinTributaryMouths closes. */
+const JOIN_REACH_KM = 1.5;
+
+/**
+ * Close the small gaps the simplified river data leaves at confluences: a tributary whose last point
+ * stops short of the river it flows into (up to JOIN_REACH_KM off its course, between two of its
+ * vertices) gets one more point on that course. Invisible as hairlines, the gap showed once a town
+ * digs both out to quayed canals (a canal ending in a stub beside the river). Mutates `rivers`
+ * in place (like extendRiversToWater, so the town plans' and the trees' river clearances join too);
+ * run it after extendRiversToWater. Skips tails at or near open water, lakes, and joins to a smaller
+ * river or onto another river's own mouth. Deterministic. Returns the tributaries joined (pass them to
+ * buildRiverTiles, which re-seats their mouths on the parent's relaxed course).
+ */
+export function joinTributaryMouths(world: WorldAssets, rivers: River[]): Set<River> {
+  const img = world.textures.surface.image as { data: Uint8Array; width: number; height: number };
+  const d = img?.data;
+  const SW = img?.width ?? 0;
+  const SH = img?.height ?? 0;
+  const KM = 150 / 127;
+  const waterKm = (lon: number, lat: number) => {
+    if (!d) return 1e9;
+    const x = Math.floor(((lon + 180) / 360) * SW);
+    const y = Math.min(SH - 1, Math.max(0, Math.floor(((90 - lat) / 180) * SH)));
+    const o = (y * SW + ((x + SW) % SW)) * 4;
+    return Math.min(d[o] - 128, d[o + 1] - 128) * KM;
+  };
+  const key = (lon: number, lat: number) => `${Math.round(lon * 1e4)},${Math.round(lat * 1e4)}`;
+  const onOther = new Map<string, number>();
+  rivers.forEach((r, ri) => {
+    if (r.lake) return;
+    for (const q of r.points) if (!onOther.has(key(q[0], q[1]))) onOther.set(key(q[0], q[1]), ri);
+  });
+  // segments in 0.5° buckets
+  const CELL = 0.5;
+  const ck = (i: number, j: number) => i * 4096 + j;
+  const grid = new Map<number, number[]>(); // packed (river << 12 | segment index)
+  rivers.forEach((r, ri) => {
+    if (r.lake) return;
+    const p = r.points;
+    for (let k = 1; k < p.length; k++) {
+      if (Math.abs(p[k][0] - p[k - 1][0]) > 180) continue;
+      const i0 = Math.floor((Math.min(p[k][0], p[k - 1][0]) + 180) / CELL);
+      const i1 = Math.floor((Math.max(p[k][0], p[k - 1][0]) + 180) / CELL);
+      const j0 = Math.floor((Math.min(p[k][1], p[k - 1][1]) + 90) / CELL);
+      const j1 = Math.floor((Math.max(p[k][1], p[k - 1][1]) + 90) / CELL);
+      for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
+          let a = grid.get(ck(i, j));
+          if (!a) grid.set(ck(i, j), (a = []));
+          a.push(ri * 4096 + k);
+        }
+      }
+    }
+  });
+  const out = new Set<River>();
+  rivers.forEach((r, ri) => {
+    if (r.lake || r.points.length < 2 || r.points.length >= 4096) return;
+    const [lon, lat] = r.points[r.points.length - 1];
+    const o = onOther.get(key(lon, lat));
+    if (o !== undefined && o !== ri) return; // already on another river's vertex
+    if (waterKm(lon, lat) < 2.5) return; // a mouth at the sea or a lake
+    const kx = Math.max(0.05, Math.cos((lat * Math.PI) / 180)) * 111.195;
+    const ky = 111.195;
+    let best = JOIN_REACH_KM;
+    let bx = 0;
+    let by = 0;
+    const ci = Math.floor((lon + 180) / CELL);
+    const cj = Math.floor((lat + 90) / CELL);
+    const seen = new Set<number>();
+    for (let i = ci - 1; i <= ci + 1; i++) {
+      for (let j = cj - 1; j <= cj + 1; j++) {
+        for (const s of grid.get(ck(i, j)) ?? []) {
+          if (seen.has(s)) continue;
+          seen.add(s);
+          const oi = Math.floor(s / 4096);
+          if (oi === ri) continue;
+          const other = rivers[oi];
+          if (other.rank > r.rank) continue; // only into a river at least as large
+          const k = s % 4096;
+          const a = other.points[k - 1];
+          const b = other.points[k];
+          const ax = (a[0] - lon) * kx;
+          const ay = (a[1] - lat) * ky;
+          const dx = (b[0] - a[0]) * kx;
+          const dy = (b[1] - a[1]) * ky;
+          const l2 = dx * dx + dy * dy;
+          let u = l2 > 0 ? -(ax * dx + ay * dy) / l2 : 0;
+          u = u < 0 ? 0 : u > 1 ? 1 : u;
+          if (k === other.points.length - 1 && u > 0.98) continue; // onto the other's own mouth
+          const dist = Math.hypot(ax + dx * u, ay + dy * u);
+          if (dist < best) {
+            best = dist;
+            bx = a[0] + (b[0] - a[0]) * u;
+            by = a[1] + (b[1] - a[1]) * u;
+          }
+        }
+      }
+    }
+    if (best >= JOIN_REACH_KM || best < 0.02) return;
+    r.points.push([bx, by]);
+    out.add(r);
+  });
+  return out;
 }

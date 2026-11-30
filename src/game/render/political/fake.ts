@@ -10,6 +10,7 @@ import type { WorldAssets } from "../../world/types";
 import {
   FIELD_FLAG,
   SIM_CELLS,
+  SIM_CELL_KM_Y,
   SIM_H,
   SIM_W,
   simLatOf,
@@ -20,31 +21,9 @@ import {
   type TransferFx,
 } from "../../sim/types";
 import type { PolityLite, PoliticalInput } from "./input";
+import { oklchToSrgb } from "./palette";
 
 const SYL = ["ka", "ru", "to", "ma", "ve", "ssa", "ith", "ra", "ol", "en", "dra", "mi", "su", "no", "ké", "lô", "vã", "zu", "tal", "ri", "an", "ço", "bé", "ur", "ões", "ín"];
-
-/** OKLCH → sRGB 0..255 (gamut-clipped). */
-export function oklchToSrgb(l: number, c: number, hDeg: number): RGB {
-  const h = (hDeg * Math.PI) / 180;
-  const a = c * Math.cos(h);
-  const b = c * Math.sin(h);
-  const l_ = l + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = l - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = l - 0.0894841775 * a - 1.291485548 * b;
-  const L = l_ * l_ * l_;
-  const M = m_ * m_ * m_;
-  const S = s_ * s_ * s_;
-  const lin = [
-    4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S,
-    -1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S,
-    -0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S,
-  ];
-  return lin.map((v) => {
-    const x = Math.min(1, Math.max(0, v));
-    const g = x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
-    return Math.round(g * 255);
-  }) as RGB;
-}
 
 function mulberry(seed: number): () => number {
   let s = seed >>> 0;
@@ -147,7 +126,11 @@ export class FakePolitics {
   private pending: TransferFx[] = [];
   private seq = 0;
 
-  constructor(assets: WorldAssets) {
+  /** `?polfake=dense`: the Old World cluster of GDD §4 (many small neighbouring realms). */
+  private dense: boolean;
+
+  constructor(assets: WorldAssets, dense = false) {
+    this.dense = dense;
     for (let c = 0; c < SIM_CELLS; c++) {
       const lat = simLatOf(c);
       if (lat > 78 || lat < -56) continue;
@@ -187,33 +170,56 @@ export class FakePolitics {
     return p;
   }
 
+  /** Dense mode: the Old World arc (Mediterranean, Fertile Crescent, Europe, Nile) and a few Asian cradles. */
+  private static inCluster(lon: number, lat: number): boolean {
+    if (lon > -11 && lon < 62 && lat > 24 && lat < 64) return true; // Europe, Mediterranean, Near East
+    if (lon > 24 && lon < 36 && lat > 12 && lat <= 24) return true; // the Nile
+    if (lon > 66 && lon < 90 && lat > 18 && lat < 34) return true; // the Indus / Ganges
+    if (lon > 104 && lon < 122 && lat > 24 && lat < 40) return true; // the Yellow / Yangtze rivers
+    return false;
+  }
+
   private seedWorld(): void {
     const r = this.rnd;
     const heap = new Heap();
     const limit: number[] = [];
     const seeds: number[] = [];
-    let tries = 0;
-    while (seeds.length < 70 && tries++ < 20000) {
-      const c = Math.floor(r() * SIM_CELLS);
-      if (!this.land[c]) continue;
-      const cx = c % SIM_W;
-      const cy = (c / SIM_W) | 0;
-      let ok = true;
-      for (const s of seeds) {
-        const dx = Math.abs(cx - (s % SIM_W));
-        const ddx = Math.min(dx, SIM_W - dx);
-        const dy = cy - ((s / SIM_W) | 0);
-        if (ddx * ddx + dy * dy < 14 * 14) {
-          ok = false;
-          break;
+    // [count, min spacing (cells), cost limit range, cluster only]
+    const passes: [number, number, number, number, boolean][] = this.dense
+      ? [
+          [160, 5, 12, 34, true],
+          [60, 14, 7, 34, false],
+        ]
+      : [[70, 14, 7, 34, false]];
+    for (const [count, spacing, lim0, lim1, cluster] of passes) {
+      let tries = 0;
+      let made = 0;
+      while (made < count && tries++ < 40000) {
+        const c = Math.floor(r() * SIM_CELLS);
+        if (!this.land[c]) continue;
+        if (cluster !== FakePolitics.inCluster(simLonOf(c), simLatOf(c))) continue;
+        const cx = c % SIM_W;
+        const cy = (c / SIM_W) | 0;
+        let ok = true;
+        for (const s of seeds) {
+          const dx = Math.abs(cx - (s % SIM_W));
+          const ddx = Math.min(dx, SIM_W - dx);
+          const dy = cy - ((s / SIM_W) | 0);
+          // the spacing is measured in km (x cells shrink with latitude)
+          const kx = Math.cos((simLatOf(c) * Math.PI) / 180);
+          if ((ddx * kx) ** 2 + dy * dy < spacing * spacing) {
+            ok = false;
+            break;
+          }
         }
+        if (!ok) continue;
+        seeds.push(c);
+        made++;
+        const p = this.newPolity(seeds.length * 137.508);
+        p.capital = c;
+        limit[p.id] = (lim0 + r() * (lim1 - lim0)) * 10;
+        heap.push(0, c, p.id);
       }
-      if (!ok) continue;
-      seeds.push(c);
-      const p = this.newPolity(seeds.length * 137.508);
-      p.capital = c;
-      limit[p.id] = (7 + r() * 34) * 10;
-      heap.push(0, c, p.id);
     }
     const out = [0, 0, 0];
     while (heap.pop(out)) {
@@ -494,7 +500,10 @@ export class FakePolitics {
     }
   }
 
-  private stageOf(area: number): PolityStage {
+  private stageOf(area: number, capital: number): PolityStage {
+    if (this.dense && FakePolitics.inCluster(simLonOf(capital), simLatOf(capital))) {
+      return area < 3 ? "band" : area < 6 ? "tribe" : area < 30 ? "chiefdom" : area < 110 ? "kingdom" : "empire";
+    }
     return area < 15 ? "band" : area < 40 ? "tribe" : area < 150 ? "chiefdom" : area < 500 ? "kingdom" : "empire";
   }
 
@@ -543,7 +552,7 @@ export class FakePolitics {
     this.oneShot.fill(0);
     const polities: PolityLite[] = [];
     for (const p of [...this.polities.values()].sort((a, b) => a.id - b.id)) {
-      const stage = this.stageOf(p.area);
+      const stage = this.stageOf(p.area, p.capital);
       const m = mom.get(p.id)!;
       let label: LabelSpec | null = null;
       if (stage !== "band" && stage !== "tribe" && m[0] > 0) {
@@ -564,9 +573,16 @@ export class FakePolitics {
         const bend = Math.sqrt(Math.max(0.5, syy)) * 0.18;
         const cx = m[6] + mx;
         const toLL = (x: number, y: number): [number, number] => [-180 + ((x + 0.5) * 360) / SIM_W, 90 - ((y + 0.5) * 180) / SIM_H];
+        // cap height like the sim's labels (sim/world/labels.ts): fits the realm's thickness and length
+        const ev2 = Math.max(0.25, (sxx * k * k + syy) / 2 - Math.sqrt(((sxx * k * k - syy) / 2) ** 2 + (sxy * k) ** 2));
+        const thickKm = 2 * Math.sqrt(ev2) * SIM_CELL_KM_Y;
+        const lengthKm = 2 * half * SIM_CELL_KM_Y;
+        const letters = Math.max(3, p.name.length);
         label = {
           points: [toLL(cx - ux, my - uy), toLL(cx, my - bend), toLL(cx + ux, my + uy)],
-          sizeKm: Math.min(260, Math.max(36, Math.sqrt(n) * 39 * 0.11)),
+          sizeKm: this.dense
+            ? Math.min(420, Math.max(18, Math.min(thickKm * 0.9, lengthKm / (letters * 0.85))))
+            : Math.min(260, Math.max(36, Math.sqrt(n) * 39 * 0.11)),
           text: p.name.toLocaleUpperCase("pt-BR"),
         };
       }

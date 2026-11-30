@@ -2,6 +2,8 @@
 import { WORLD_GLSL } from "../core/contract";
 import { WATER_COMMON_GLSL } from "./glsl";
 import { TOWN_GLSL } from "./town";
+import { SHORE_GLSL } from "./shoreGlsl";
+import { RIVER_CANAL_HALF_KM, RIVER_QUAY_KM } from "./riverWidth";
 
 /** Visible-width limit (km) above which rivers of a rank are hidden; mirrored in RIVER_RANK_LIMIT (JS). */
 export const RIVER_RANK_GLSL = /* glsl */ `
@@ -24,14 +26,18 @@ float riverMinPx(float rank, float weight, float viewWidthKm) {
 `;
 
 export const RIVER_VERT = WORLD_GLSL + RIVER_RANK_GLSL + RIVER_WIDTH_GLSL + /* glsl */ `
+const float TK_CANAL_GEO_KM = ${(RIVER_CANAL_HALF_KM + RIVER_QUAY_KM).toFixed(4)};
 attribute vec2 aMiter;     // miter (x, z) scaled for joins
 attribute vec4 aInfo;      // side ±1, stroke weight 0.15..2, rank 0..11, total length km
+attribute float aEnd;      // km left to the river's end (≤ 60)
+varying vec2 vEnds;        // km from the head (large for a continuation piece), km to the end
 uniform float uSetFade;    // 0..1 (coarse/full set switch)
 varying vec3 vWorld;
 varying float vAlong;
 varying float vSidePx;     // signed distance from the centre line, CSS px
 varying float vHalfPx;     // half visible width, CSS px
 varying float vAlpha;
+varying float vFade;       // vAlpha without the thin-stroke fade (a town canal is never faint)
 varying float vKmpp;
 varying vec2 vCentre;      // scene xz of the centre line (same on both sides of a cross-section)
 varying vec2 vGroundXZ;    // scene xz on the ground, before the pull toward the camera
@@ -60,6 +66,9 @@ void main() {
   float widthPx = wKm / kmpp * taper;
   // never thinner than 1.25 px (thinner strokes fade by alpha): a sub-pixel stroke aliases into dashes
   float halfGeo = 0.5 * max(widthPx, 1.25) + 1.0;         // +1 px for anti-aliasing
+  // room for the quayed canal any river becomes inside a town core (the fragment shader decides where;
+  // a long straight segment may cross a whole town between two vertices). Cheap: ≤ ~10 px at 50 km.
+  if (uWidthKm < 1500.0) halfGeo = max(halfGeo, TK_CANAL_GEO_KM / kmpp + 1.0);
   vec2 xz = c.xz + aMiter * side * halfGeo * kmpp;
   vec3 p = vec3(xz.x, groundY(xz), xz.y);
   // pull toward the camera along the view ray: no z-fighting with the terrain facets, no screen shift.
@@ -74,6 +83,8 @@ void main() {
   vSidePx = side * halfGeo;
   vHalfPx = 0.5 * max(widthPx, 1.25);
   vAlpha = a * min(1.0, widthPx / 1.25);
+  vFade = a;
+  vEnds = vec2(cont ? 1e3 : alongKm, aEnd);
   vKmpp = kmpp;
   vCentre = c.xz;
   vGroundXZ = xz;
@@ -81,47 +92,65 @@ void main() {
 }
 `;
 
-export const RIVER_FRAG = WORLD_GLSL + WATER_COMMON_GLSL + TOWN_GLSL + /* glsl */ `
+export const RIVER_FRAG = WORLD_GLSL + WATER_COMMON_GLSL + SHORE_GLSL + TOWN_GLSL + /* glsl */ `
 varying vec3 vWorld;
 varying float vAlong;
 varying float vSidePx;
 varying float vHalfPx;
 varying float vAlpha;
+varying float vFade;
 varying float vKmpp;
 varying vec2 vCentre;
 varying vec2 vGroundXZ;
+varying vec2 vEnds;
 
 vec3 RC(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 
 void main() {
+  // (derivatives first, in uniform control flow)
+  float fw = clamp(abs(dFdx(vSidePx)) + abs(dFdy(vSidePx)), 0.35, 2.5);
   if (vAlpha < 0.003) discard;
   vec3 wp = vWorld;
   vec2 ll = xzToLonLat(wp.xz);
   float kmpp = vKmpp;
   float s = abs(vSidePx);
-  // Towns: where the centre line runs through a settlement's core the river is a quayed canal
+  // Towns: where the centre line runs through a settlement's core EVERY river is a quayed canal
   // (RIVER_CANAL_HALF_KM of water + RIVER_QUAY_KM of stone each side, riverWidth.ts) that the town
-  // bridges (cities layer), easing back to the full bed over several km outside it. Evaluated on the
-  // centre line (vCentre), so both banks narrow together and the ribbon stays one continuous strip.
+  // bridges (cities layer): a wide river narrows to it and eases back to its full bed over several km
+  // outside; a brook or hairline tributary is dug out to it inside the core (never a thin blue line
+  // wandering across streets and walls). Evaluated on the centre line (vCentre), so both banks change
+  // together and the ribbon stays one continuous strip.
   float town = 0.0;
   float halfPx = vHalfPx;
   if (uWidthKm < 1500.0) {
-    float hk = townRiverHalfKm(xzToLonLat(vCentre), vHalfPx * kmpp, town);
+    float bedKm = vHalfPx * kmpp;
+    float hk = townRiverHalfKm(xzToLonLat(vCentre), bedKm, town);
+    // a stream dug out to a canal tapers back to its own bed at a source or a mouth inside the town
+    // (a tributary whose parent is not a canal there would otherwise end in a square, wide stub)
+    if (hk > bedKm) {
+      float ends = smoothstep(0.05, 0.75, min(vEnds.x, vEnds.y));
+      hk = mix(bedKm, hk, ends);
+      town *= ends;
+    }
     halfPx = max(hk / kmpp, min(vHalfPx, 0.625));
   }
-  // analytic box coverage of the pixel across the stroke (thin strokes stay continuous, no dashes)
-  float cover = clamp(min(s + 0.5, halfPx) - max(s - 0.5, -halfPx), 0.0, 1.0);
+  // analytic box coverage of the pixel's real footprint across the stroke: a device pixel spans
+  // |d/dx| + |d/dy| of the side distance (≈1.41 px on a diagonal, not 1), so thin diagonal strokes no
+  // longer pulse pixel by pixel into a twisted-rope / dotted line
+  float cover = clamp((min(s + 0.5 * fw, halfPx) - max(s - 0.5 * fw, -halfPx)) / fw, 0.0, 1.0);
   if (cover < 0.004) discard;
   // fade where the river reaches the sea or a lake (the open water takes over)
   // (sampled where the ribbon lies on the ground, not at its camera-pulled position: that one sits up to
   // a km toward the eye and let ribbons run on over the shallows; also clipped by the sea SDF itself)
-  vec4 surfG = surfaceAt(xzToLonLat(vGroundXZ));
-  float shoreKm = min(decodeSdfKm(surfG.g), decodeSdfKm(surfG.r));
+  // (the lake surface's own shore: cubic SDF + coves, shoreGlsl.ts, so a river meets the lake edge)
+  vec4 surfG = tkShoreSurface(xzToLonLat(vGroundXZ));
+  float coastG = decodeSdfKm(surfG.r);
+  float shoreKm = min(tkLakeShoreKm(decodeSdfKm(surfG.g), coastG, vGroundXZ, uWidthKm), coastG);
   float mouth = smoothstep(-kmpp * 0.5, kmpp * 1.5 + 0.5, shoreKm);
   if (mouth < 0.004) discard;
 
   // 0 centre … 1 bank; a stroke only a pixel or two wide takes one even colour (no alternating pixels)
-  float xr = mix(0.55, s / max(halfPx, 0.7), smoothstep(1.0, 2.2, halfPx));
+  float xr = mix(0.55, s / max(halfPx, 0.7), smoothstep(2.2, 3.8, halfPx));
   vec3 deep = WC(30., 116., 196.);
   vec3 shallow = WC(78., 186., 222.);
   vec3 col = mix(deep, shallow, smoothstep(0.15, 0.98, xr));
@@ -169,7 +198,7 @@ void main() {
   }
   col += WC(255., 236., 200.) * sp * 1.2 * smoothstep(1.0, 0.5, xr);
 
-  float alpha = vAlpha * cover * mouth;
+  float alpha = mix(vAlpha, vFade, clamp(town, 0.0, 1.0)) * cover * mouth;
   gl_FragColor = vec4(col, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

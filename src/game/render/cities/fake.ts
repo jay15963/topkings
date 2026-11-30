@@ -67,6 +67,12 @@ const SITES: FakeSite[] = [
   { lon: 47.0, lat: 31.0, stage: 1, polity: 2, style: S("reed"), flags: 0 },
   { lon: 70.0, lat: 48.0, stage: 0, polity: 6, style: S("hide"), flags: SETTLEMENT_FLAG.mobile },
   { lon: 72.0, lat: 47.2, stage: 0, polity: 6, style: S("hide"), flags: SETTLEMENT_FLAG.mobile },
+  // plan variety showcase: an Aegean harbour city, a river city on the Rhine, a herders' town in the
+  // southern steppe, a hill town in the Apennines
+  { lon: 23.66, lat: 37.95, stage: 4, polity: 5, style: S("stone"), flags: SETTLEMENT_FLAG.coastal | SETTLEMENT_FLAG.temple },
+  { lon: 6.96, lat: 50.94, stage: 4, polity: 3, style: S("timber"), flags: SETTLEMENT_FLAG.river | SETTLEMENT_FLAG.temple },
+  { lon: -69.2, lat: -45.5, stage: 3, polity: 6, style: S("hide"), flags: SETTLEMENT_FLAG.temple },
+  { lon: 12.39, lat: 43.11, stage: 3, polity: 2, style: S("stone"), flags: SETTLEMENT_FLAG.temple },
 ];
 
 export const FAKE_COLORS: Record<number, RGB> = {

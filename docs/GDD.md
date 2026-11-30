@@ -146,6 +146,16 @@ Bando → Tribo (1–4 aldeias, 2k+ pop, 6 dias) → Chefia (3+ assentamentos, 2
 
 Mais os nascimentos mágicos: **Revolta do Profeta**, **União por Mandato**, **Cisma**, **Crepúsculo de um Nume**, **Êxodo dos Hereges**.
 
+### Povos que chegam (decisão 2026-11-29, pedido do usuário)
+O mundo nunca fica parado: durante toda a Era do Lume **novos bandos surgem** (povos errantes vindos de terras ainda vazias, de montanhas, estepes e florestas) e procuram onde se assentar. **No Ano 0 (o Silêncio) param de surgir.**
+- **Onde surgem:** ao redor das civilizações existentes, nas terras livres a algumas centenas de km da fronteira, com mais frequência onde a terra vizinha é fértil e ainda livre, e onde há fronteira longa com o vazio. Também surgem, mais raros, em regiões vazias e férteis longe de todos. A taxa é por **frente de fronteira livre**, então uma civilização **isolada** recebe vizinhos com o tempo; a soma mundial tem teto para não lotar o mapa.
+- **Cada bando tem sua própria cultura** (nova, derivada de uma vizinha ou sorteada da região) e língua; nome e bandeira próprios.
+- **Assentar dentro de uma civilização — sempre na borda:** o bando só pode se fixar em células **da faixa de fronteira** (nunca no miolo, nunca em salpicos aleatórios), coladas à borda externa e contíguas. Assim a civ ganha população e uma **nova minoria cultural** naquela borda; essa minoria traz **pressão de separação** (lealdade menor, revoltas, secessão) que a civ precisa administrar (M2: integrar, conceder autonomia, reprimir). Se um dia se separar, sai **um pedaço contíguo da borda — sem fronteiras retalhadas (border gore)**.
+- **Assentar fora — nasce uma civ nova:** se houver terra livre boa, o bando se fixa ali e vira um novo Bando/Tribo independente, vizinho da civ.
+- **Escolha** (determinística, por seed): força relativa, fertilidade, hospitalidade cultural e espaço livre decidem entre entrar na civ ou fundar uma nova.
+- **Leitura no mapa e na Crônica:** a chegada aparece como um acampamento em movimento com trilha pontilhada; a Crônica registra "Chegam os X às margens de Y" / "Os X se assentam na fronteira de Y" / "Os X fundam um povo novo". A minoria aparece no modo **Culturas** como uma mancha de cor na borda.
+- Não muda a regra dos nascimentos acima: êxodos, colapsos e secessões continuam; isto **soma** vida ao mundo.
+
 ### Lealdade (fonte única de verdade das revoltas)
 Por assentamento, por mês: `+0,04·legitimidade − 1,5·max(0, dias/alcance − 1) − 0,8·distânciaCultural − 0,5·sobreextensão − cansaço de guerra − impostos + 0,3·guarnição + 1·ligado por estrada`. Abaixo de 25 por 5 anos → agrupamento por flood-fill → secessão com probabilidade `(popGrupo/popPolity) × (1 − coesão/100)`. Mínimo de 30 anos de vida por polity; **prenúncio** visível (brilho de inquietação, ícone "fermentando") 5–20 anos antes.
 

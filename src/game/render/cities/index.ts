@@ -61,6 +61,8 @@ interface Town {
   plan: TownPlan | null;
   seen: number;
   visible: boolean;
+  /** The civ's Nume (temple form); 0 = none yet. */
+  nume: number;
   /** Its estandarte is drawn (zoomed out: the miniature is too small to read). */
   marked: boolean;
   /** Level of detail drawn (0 landmarks, 1 houses, 2 close-up). */
@@ -204,6 +206,12 @@ class CitiesLayer implements RenderLayer {
     this.ctx = ctx;
     this.object.name = "cities";
     this.riverClear = new RiverClearance(ctx.assets.rivers);
+    // dev hook: list the real towns whose plan contains a feature (harbour, citadel, archgate, …)
+    if (typeof window !== "undefined") {
+      (window as unknown as Record<string, unknown>).__topkingsCities = {
+        find: (feature: string, minStage = 2) => this.debugFind(feature, minStage),
+      };
+    }
     this.maxInstances = ctx.quality === "low" ? 9000 : ctx.quality === "mid" ? 18000 : 30000;
     this.slotData = new Float32Array(SLOTS_PER_ROW * 2 * 4 * this.slotRows);
     this.slotTex = this.makeSlotTex();
@@ -263,7 +271,7 @@ class CitiesLayer implements RenderLayer {
     });
     this.marks = new Batch(buildPuffKit(), ["iA", "iB"], markMat, MARK_ORDER, "cities.marks");
     // the town ground goes under the rivers (a river crossing the town stays visible, its banks bridged)
-    this.grounds = new Batch(buildFieldKit(14), ["iA", "iB", "iD"], groundMat, RENDER_ORDER.rivers - 1, "cities.grounds");
+    this.grounds = new Batch(buildFieldKit(14), ["iA", "iB", "iD", "iC", "iE"], groundMat, RENDER_ORDER.rivers - 1, "cities.grounds");
     this.shadows = new Batch(buildPuffKit(), ["iA", "iB", "iD"], shadowMat, RENDER_ORDER.cities - 1, "cities.shadows");
     for (const b of [this.grounds, this.fields, this.shadows, this.box, this.round, this.puffs, this.marks]) this.object.add(b.mesh);
   }
@@ -307,6 +315,9 @@ class CitiesLayer implements RenderLayer {
 
   // ---------------------------------------------------------------- data in
 
+  /** Polity → its Nume (temple form of its towns). */
+  private numeOf = new Map<number, number>();
+
   private source(f: FrameInfo): { block: SettlementBlock; colors: (id: number) => [number, number, number] } | null {
     const snap = this.ctx.sim.snapshot;
     if (snap && snap.settlements.count > 0) {
@@ -314,6 +325,8 @@ class CitiesLayer implements RenderLayer {
       this.lastVersion = snap.seq;
       const map = new Map<number, PolityInfo>();
       for (const p of snap.polities) map.set(p.id, p);
+      this.numeOf.clear();
+      for (const p of snap.polities) this.numeOf.set(p.id, p.numeId);
       return {
         block: snap.settlements,
         colors: (id) => {
@@ -358,6 +371,7 @@ class CitiesLayer implements RenderLayer {
           tz: this.xz.z,
           col: [col[0], col[1], col[2]],
           tcol: col,
+          nume: this.numeFor(block.polityId[i]),
           plan: null,
           seen: stamp,
           visible: false,
@@ -405,6 +419,13 @@ class CitiesLayer implements RenderLayer {
         }
         t.flags = block.flags[i];
         t.polity = block.polityId[i];
+        // a town that changes faith (conquest, conversion) rebuilds its temple
+        const nume = this.numeFor(t.polity);
+        if (nume !== t.nume && t.stage >= 3) {
+          t.plan = null;
+          this.dirty = true;
+        }
+        t.nume = nume;
         t.tcol = colors(t.polity);
         t.seen = stamp;
         // wrap-safe target (camps crossing ±180)
@@ -539,6 +560,31 @@ class CitiesLayer implements RenderLayer {
     return out;
   }
 
+  private numeFor(polity: number): number {
+    // fake data has no Numes: each fake polity gets its own temple form
+    return this.fake ? polity : this.numeOf.get(polity) ?? 0;
+  }
+
+  /** Dev hook: towns (stage ≥ minStage, biggest first) whose plan has the feature tag; "*" lists all. */
+  private debugFind(feature: string, minStage: number) {
+    const out: { id: number; lon: number; lat: number; stage: number; style: number; features: string[] }[] = [];
+    const list = [...this.towns.values()].filter((t) => t.stage >= minStage && !(t.flags & SETTLEMENT_FLAG.mobile));
+    list.sort((a, b) => b.stage - a.stage);
+    for (const t of list.slice(0, 2500)) {
+      const plan = this.planOf(t);
+      // stage-bound tags ("archgate@2-2") count only when the town's current stage shows them
+      const has = plan.features.some((f) => {
+        if (f === feature) return true;
+        if (!f.startsWith(feature + "@")) return false;
+        const [lo, hi] = f.slice(feature.length + 1).split("-").map(Number);
+        return t.stage >= lo && t.stage <= hi;
+      });
+      if (feature === "*" || has) out.push({ id: t.id, lon: t.lon, lat: t.lat, stage: t.stage, style: t.style, features: plan.features });
+      if (out.length >= 60) break;
+    }
+    return out;
+  }
+
   private planOf(t: Town): TownPlan {
     if (t.plan) return t.plan;
     const style = SETTLEMENT_STYLES[t.style] ?? "timber";
@@ -581,7 +627,52 @@ class CitiesLayer implements RenderLayer {
       if (d < 160 && d > 4) near.push({ d, a: Math.atan2(dz, dx) });
     }
     near.sort((p, q) => p.d - q.d);
+    // the river's course through the town (an oval town stretches along it)
+    let riverDir: number | undefined;
+    {
+      let best = 7;
+      for (const sg of segs) {
+        let px = ax + ox;
+        px += W * Math.round((sg[0] - px) / W);
+        const ex = sg[2] - sg[0];
+        const ez = sg[3] - sg[1];
+        const l2 = ex * ex + ez * ez;
+        if (l2 <= 0) continue;
+        const u = Math.max(0, Math.min(1, ((px - sg[0]) * ex + (az + oz - sg[1]) * ez) / l2));
+        const d = Math.hypot(sg[0] + ex * u - px, sg[1] + ez * u - (az + oz));
+        if (d < best) {
+          best = d;
+          riverDir = Math.atan2(ez, ex);
+        }
+      }
+    }
+    // ground height as the close zooms shape it (hills: a citadel / acropolis)
+    const heightAt = (dx: number, dz: number) => {
+      unproject(ax + dx + ox, az + dz + oz, this.ll);
+      return this.ctx.assets.groundKmAt(this.ll.lon, this.ll.lat, 60);
+    };
+    // temple form: the Nume's (stable per Nume), else the culture's style tradition
+    const temple = t.nume > 0 ? Math.floor(((Math.imul(t.nume, 2654435761) >>> 0) / 4294967296) * 5) : -1;
+    // open water as the water layer draws it: the sea always (its coast follows the land mask), a lake
+    // only inside its drawn shore (all-water SDF; the coarse mask can be far wider than the lake drawn)
+    // only inside its drawn shore AND below the town: the lake surface sits at a low shore level and the
+    // terrain above it shows as a sand rim (a shallow reservoir's mask can reach the walls, all dry sand)
+    let townKm = NaN;
+    const openWater = (dx: number, dz: number) => {
+      const a = this.ctx.assets;
+      if (Number.isNaN(townKm)) {
+        unproject(ax + ox, az + oz, this.ll);
+        townKm = a.groundKmAt(this.ll.lon, this.ll.lat, 60);
+      }
+      unproject(ax + dx + ox, az + dz + oz, this.ll);
+      if (a.coastDistKm(this.ll.lon, this.ll.lat) < 2) return true;
+      return a.shoreDistKm(this.ll.lon, this.ll.lat) < -0.6 && a.groundKmAt(this.ll.lon, this.ll.lat, 60) < townKm - 0.008;
+    };
     const plan = buildTownPlan(t.id, style, (dx, dz) => land(dx + ox, dz + oz), {
+      riverDir,
+      openWater,
+      heightAt,
+      temple,
       wet: segs.length ? (dx, dz, canal) => wet(dx + ox, dz + oz, canal) : undefined,
       isRiverBed: segs.length ? (dx, dz) => bed(dx + ox, dz + oz) : undefined,
       canal: t.canal,
@@ -666,7 +757,8 @@ class CitiesLayer implements RenderLayer {
         if (!alive && !(animStage && wasAlive)) continue;
         const born = alive && animStage && !wasAlive && ps >= 0 ? t.growAt : LONG_AGO;
         const dies = alive ? NEVER : t.growAt + 1.2;
-        this.grounds.push([g.dx, g.dz, g.rot, t.slot], [g.r, g.stage, style, (t.id % 97) / 97], [born, dies, 0, 0]);
+        const sh = g.shape;
+        this.grounds.push([g.dx, g.dz, g.rot, t.slot], [g.r, g.stage, style, (t.id % 97) / 97], [born, dies, 0, 0], [sh[0], sh[1], sh[2], sh[3]], [sh[4], sh[5], sh[6], sh[7]]);
         budget--;
       }
       for (const fl of plan.fields) {
@@ -867,6 +959,7 @@ class CitiesLayer implements RenderLayer {
   }
 
   dispose(): void {
+    if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsCities;
     for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows, this.marks]) b.dispose();
     for (const m of this.mats) m.dispose();
     this.slotTex.dispose();

@@ -1,6 +1,7 @@
 /** Lakes: flat water at each lake's shore level, clipped by the all-water SDF; freeze in winter. */
 import { WORLD_GLSL } from "../core/contract";
 import { WATER_COMMON_GLSL } from "./glsl";
+import { SHORE_GLSL } from "./shoreGlsl";
 
 export const LAKE_VERT = WORLD_GLSL + /* glsl */ `
 attribute float aLakeKm;   // lake surface, km before exaggeration (same shaping as groundKm)
@@ -20,7 +21,7 @@ void main() {
 }
 `;
 
-export const LAKE_FRAG = WORLD_GLSL + WATER_COMMON_GLSL + /* glsl */ `
+export const LAKE_FRAG = WORLD_GLSL + WATER_COMMON_GLSL + SHORE_GLSL + /* glsl */ `
 varying vec3 vWorld;
 varying float vLakeKm;
 
@@ -28,9 +29,10 @@ void main() {
   vec3 wp = vWorld;
   vec2 ll = xzToLonLat(wp.xz);
   float kmpp = kmPerPixelAt(wp);
-  vec4 surf = surfaceAt(ll);
+  // cubic SDF + organic coves up close (the terrain's beaches use the same shore, shoreGlsl.ts)
+  vec4 surf = tkShoreSurface(ll);
   float coastKm = decodeSdfKm(surf.r);
-  float shoreKm = decodeSdfKm(surf.g);
+  float shoreKm = tkLakeShoreKm(decodeSdfKm(surf.g), coastKm, wp.xz, uWidthKm);
   float aa = max(kmpp * 1.2, 0.2);
   float lakeA = smoothstep(aa, -aa, shoreKm) * smoothstep(-aa, aa, coastKm);
   if (lakeA < 0.004) discard;

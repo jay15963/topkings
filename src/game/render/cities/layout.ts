@@ -108,6 +108,8 @@ export interface Ground {
   /** Radius km. */
   r: number;
   stage: number;
+  /** The town outline: radius factor at 8 directions rot + k·45° (the ground follows the walls). */
+  shape: number[];
 }
 
 export interface TownPlan {
@@ -117,6 +119,11 @@ export interface TownPlan {
   fields: Field[];
   emitters: Emitter[];
   grounds: Ground[];
+  /**
+   * Debug tags of what this plan contains (plan form, citadel, castle, harbour, archgate, bridge-intra,
+   * pasture, temple-N; stage-bound ones carry "@min-max"): lets dev hooks find real towns showing each.
+   */
+  features: string[];
 }
 
 
@@ -186,6 +193,11 @@ const STYLE: Record<SettlementStyle, StyleSpec> = {
 
 const TAU = Math.PI * 2;
 
+function smoothstep01(x: number) {
+  const t = x < 0 ? 0 : x > 1 ? 1 : x;
+  return t * t * (3 - 2 * t);
+}
+
 function rangeOf(r: number, lo: number, hi: number) {
   return lo + (hi - lo) * r;
 }
@@ -206,7 +218,35 @@ export interface PlanOptions {
   capital?: boolean;
   /** Directions (radians, atan2(dz, dx) in scene axes) toward neighbouring towns: roads leave that way. */
   roads?: number[];
+  /** Direction of a river running through / beside the town (an oval town stretches along it). */
+  riverDir?: number;
+  /** Ground height (km) as drawn up close: a hill inside the walls carries a citadel / acropolis. */
+  heightAt?: (dx: number, dz: number) => number;
+  /** Temple form 0..4 (the Nume's); −1 / absent = the style's tradition. */
+  temple?: number;
+  /**
+   * Is the point (km from the plan origin) open water AS DRAWN (all-water SDF, past the lake coves)?
+   * The coarse land mask marks some lakes far wider than the water layer draws them (a dry sand rim):
+   * a harbour needs real water off its quays.
+   */
+  openWater?: LandTest;
 }
+
+/** Town plan forms: organic oval (follows a river / coast), squared grid, walled polygon. */
+const FORM_ORGANIC = 0;
+const FORM_GRID = 1;
+const FORM_POLY = 2;
+/** Chance of a grid / polygon plan per style (the rest grow organically). */
+const FORM_P: Record<SettlementStyle, [number, number]> = {
+  adobe: [0.5, 0.25],
+  stone: [0.3, 0.45],
+  timber: [0.12, 0.4],
+  stilts: [0.15, 0],
+  hide: [0, 0],
+  reed: [0, 0.1],
+};
+/** Temple forms: gold dome, stepped terrace (ziggurat), colonnade, tiered tower, standing stones. */
+export const TEMPLE_FORMS = 5;
 
 interface Avenue {
   /** Polyline from the heart outward (plan km), with the radius from the heart of each point. */
@@ -226,11 +266,19 @@ interface HouseRec {
 export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTest, opts: PlanOptions = {}): TownPlan {
   const rng = createRng((id * 2654435761) >>> 0 || 1);
   const sp = STYLE[style];
+  // the town's plan form, its axis and its outline (deterministic per id / style / site)
+  const fr = rng();
+  const [pGrid, pPoly] = FORM_P[style];
+  const form = fr < pGrid ? FORM_GRID : fr < pGrid + pPoly ? FORM_POLY : FORM_ORGANIC;
+  // loose styles (tents, reed) scatter their huts instead of building terraced blocks
+  const loose0 = style === "hide" || style === "reed";
   const parts: Part[] = [];
   const fields: Field[] = [];
   const emitters: Emitter[] = [];
   const grounds: Ground[] = [];
-  const cityRot = rng() * TAU;
+  const rot0 = rng() * TAU;
+  // a grid town lays its streets along the river (or squared to nothing in particular)
+  const cityRot = form === FORM_GRID && opts.riverDir !== undefined ? opts.riverDir : rot0;
   const ca = Math.cos(cityRot);
   const sa = Math.sin(cityRot);
   const overWater = style === "stilts";
@@ -315,52 +363,170 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
   const heart = local(hu, hv);
   const [hx, hz] = heart;
 
-  // ---- walls: an irregular ring (noisy radius; pulled in along a coast) ----
-  const ph = [rng() * TAU, rng() * TAU, rng() * TAU];
-  const amp = 0.05 + rng() * 0.05;
-  const wallShape = (a: number) => 0.55 * Math.sin(2 * a + ph[0]) + 0.3 * Math.sin(3 * a + ph[1]) + 0.15 * Math.sin(5 * a + ph[2]);
-  const wallR = (base: number, a: number) => base * (1 - amp + amp * wallShape(a));
-
-  // ---- main streets / roads: 3–6 gently winding avenues from the plaza, toward the neighbours ----
-  const dirs: { a: number; far: boolean }[] = [];
-  for (const a of opts.roads ?? []) {
-    if (dirs.length >= 4) break;
-    if (dirs.some((d) => Math.abs(Math.atan2(Math.sin(a - d.a), Math.cos(a - d.a))) < 0.62)) continue;
-    dirs.push({ a, far: true });
-  }
-  if (dirs.length === 0) {
-    const n0 = 3 + Math.floor(rng() * 2);
-    for (let k = 0; k < n0; k++) dirs.push({ a: cityRot + (k / n0) * TAU + (rng() - 0.5) * 0.35, far: false });
-  }
-  for (let guard = 0; guard < 6; guard++) {
-    dirs.sort((p, q) => p.a - q.a);
-    let gi = 0;
-    let gap = 0;
-    for (let k = 0; k < dirs.length; k++) {
-      const a0 = dirs[k].a;
-      const a1 = k + 1 < dirs.length ? dirs[k + 1].a : dirs[0].a + TAU;
-      if (a1 - a0 > gap) {
-        gap = a1 - a0;
-        gi = k;
+  // ---- the shore around the heart: how far the dry land runs in each direction ----
+  const SHORE_N = 32;
+  const shoreR: number[] = [];
+  let seaA = 0;
+  let seaR = 1e9;
+  for (let i = 0; i < SHORE_N; i++) {
+    const a = (i / SHORE_N) * TAU;
+    let R = 1e9;
+    if (!overWater) {
+      for (let r = 0.6; r <= 11; r += 0.2) {
+        if (!isLand(hx + Math.cos(a) * r, hz + Math.sin(a) * r)) {
+          R = r;
+          break;
+        }
       }
     }
-    if ((dirs.length >= 3 && gap <= 2.3) || dirs.length >= 6) break;
-    dirs.push({ a: dirs[gi].a + gap * (0.5 + (rng() - 0.5) * 0.2), far: false });
-  }
-  const avenues: Avenue[] = [];
-  for (const d of dirs) {
-    const bend = (0.06 + rng() * 0.12) * (rng() < 0.5 ? -1 : 1);
-    const freq = 0.22 + rng() * 0.3;
-    const pph = rng() * TAU;
-    const end = ROAD_END[4] + (d.far ? ROAD_FAR : 0);
-    const av: Avenue = { x: [], z: [], r: [], far: d.far };
-    for (let r = 0; r <= end + 1e-6; r += 0.35) {
-      const a = d.a + bend * (Math.sin(r * freq + pph) - Math.sin(pph)) * Math.min(1, r / 2.5);
-      av.x.push(hx + Math.cos(a) * r);
-      av.z.push(hz + Math.sin(a) * r);
-      av.r.push(r);
+    shoreR.push(R);
+    if (R < seaR) {
+      seaR = R;
+      seaA = a;
     }
-    avenues.push(av);
+  }
+
+  // ---- the outline: organic oval (stretched along the river or the shore), squared grid, or a walled
+  // polygon of straight runs between corner towers. F(a) = radius factor (max 1.04, so the town stays
+  // inside the water layer's clearance) applied to every wall, the houses' rings, the fields, the ground.
+  const ph = [rng() * TAU, rng() * TAU, rng() * TAU];
+  const amp = form === FORM_ORGANIC ? 0.05 + rng() * 0.05 : 0.015;
+  const wallShape = (a: number) => 0.55 * Math.sin(2 * a + ph[0]) + 0.3 * Math.sin(3 * a + ph[1]) + 0.15 * Math.sin(5 * a + ph[2]);
+  const axisA = opts.riverDir ?? (seaR < 9 ? seaA + Math.PI / 2 : rot0);
+  const ecc = form === FORM_ORGANIC ? (opts.riverDir !== undefined ? 1.4 + rng() * 0.35 : seaR < 9 ? 1.3 + rng() * 0.3 : 1.15 + rng() * 0.35) : form === FORM_POLY ? 1 + rng() * 0.25 : 1;
+  const aspect = form === FORM_GRID ? 1 + rng() * 0.3 : 1;
+  const polyN = 5 + Math.floor(rng() * 4);
+  const polyC: [number, number][] = [];
+  for (let i = 0; i < polyN; i++) {
+    const a = cityRot + ((i + (rng() - 0.5) * 0.55) / polyN) * TAU;
+    const rr = 0.86 + rng() * 0.2;
+    polyC.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+  }
+  const rawF = (a: number) => {
+    const da = a - axisA;
+    const oval = 1 / Math.hypot(Math.cos(da), Math.sin(da) * ecc);
+    if (form === FORM_GRID) {
+      const t = a - cityRot;
+      const p = 6;
+      return Math.pow(Math.pow(Math.abs(Math.cos(t)), p) + Math.pow(Math.abs(Math.sin(t)) * aspect, p), -1 / p) * (1 - amp + amp * wallShape(a));
+    }
+    if (form === FORM_POLY) {
+      // the ray from the heart meets the polygon's edge
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+      let best = 1e9;
+      for (let i = 0; i < polyN; i++) {
+        const [x0, z0] = polyC[i];
+        const [x1, z1] = polyC[(i + 1) % polyN];
+        const ex = x1 - x0;
+        const ez = z1 - z0;
+        const den = dx * ez - dz * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const t = (x0 * ez - z0 * ex) / den;
+        const u = (x0 * dz - z0 * dx) / den;
+        if (t > 0 && u >= -1e-6 && u <= 1 + 1e-6) best = Math.min(best, t);
+      }
+      return (best < 1e8 ? best : 1) * Math.pow(oval, 0.6);
+    }
+    return oval * (1 - amp + amp * wallShape(a));
+  };
+  const F_N = 256;
+  const fTab = new Float32Array(F_N + 1);
+  let fMax = 0;
+  for (let i = 0; i < F_N; i++) {
+    fTab[i] = rawF((i / F_N) * TAU);
+    fMax = Math.max(fMax, fTab[i]);
+  }
+  for (let i = 0; i < F_N; i++) fTab[i] *= 1.04 / fMax;
+  fTab[F_N] = fTab[0];
+  /** Outline factor in direction a (from the heart). */
+  const F = (a: number) => {
+    const u = ((((a / TAU) % 1) + 1) % 1) * F_N;
+    const i = Math.floor(u);
+    return fTab[i] + (fTab[i + 1] - fTab[i]) * (u - i);
+  };
+  const wallR = (base: number, a: number) => base * F(a);
+
+  // ---- main streets / roads. Organic and polygon towns: 3–6 gently winding avenues from the plaza
+  // toward the neighbours. Grid towns: two straight crossing axes (four gates), the roads beyond the
+  // walls bending toward the neighbours.
+  const avenues: Avenue[] = [];
+  if (form === FORM_GRID) {
+    const roads = opts.roads ?? [];
+    for (let k = 0; k < 4; k++) {
+      const a0 = cityRot + (k * Math.PI) / 2;
+      // the nearest neighbour road within ±70° of this axis takes it over beyond the walls
+      let target = a0;
+      let far = false;
+      let bestD = 1.22;
+      for (const a of roads) {
+        const d = Math.abs(Math.atan2(Math.sin(a - a0), Math.cos(a - a0)));
+        if (d < bestD) {
+          bestD = d;
+          target = a;
+          far = true;
+        }
+      }
+      const end = ROAD_END[4] + (far ? ROAD_FAR : 0);
+      const straight = wallR(OUTER_R, a0) + 0.7;
+      const dT = Math.atan2(Math.sin(target - a0), Math.cos(target - a0));
+      const av: Avenue = { x: [hx], z: [hz], r: [0], far };
+      let px = hx;
+      let pz = hz;
+      for (let s = 0.35; s <= end * 1.4; s += 0.35) {
+        const h = a0 + dT * smoothstep01((s - straight) / 3.5);
+        px += Math.cos(h) * 0.35;
+        pz += Math.sin(h) * 0.35;
+        const r = Math.hypot(px - hx, pz - hz);
+        if (r <= av.r[av.r.length - 1] + 0.05) break;
+        av.x.push(px);
+        av.z.push(pz);
+        av.r.push(r);
+        if (r > end) break;
+      }
+      avenues.push(av);
+    }
+  } else {
+    const dirs: { a: number; far: boolean }[] = [];
+    for (const a of opts.roads ?? []) {
+      if (dirs.length >= 4) break;
+      if (dirs.some((d) => Math.abs(Math.atan2(Math.sin(a - d.a), Math.cos(a - d.a))) < 0.62)) continue;
+      dirs.push({ a, far: true });
+    }
+    if (dirs.length === 0) {
+      const n0 = 3 + Math.floor(rng() * 2);
+      for (let k = 0; k < n0; k++) dirs.push({ a: cityRot + (k / n0) * TAU + (rng() - 0.5) * 0.35, far: false });
+    }
+    for (let guard = 0; guard < 6; guard++) {
+      dirs.sort((p, q) => p.a - q.a);
+      let gi = 0;
+      let gap = 0;
+      for (let k = 0; k < dirs.length; k++) {
+        const a0 = dirs[k].a;
+        const a1 = k + 1 < dirs.length ? dirs[k + 1].a : dirs[0].a + TAU;
+        if (a1 - a0 > gap) {
+          gap = a1 - a0;
+          gi = k;
+        }
+      }
+      if ((dirs.length >= 3 && gap <= 2.3) || dirs.length >= 6) break;
+      dirs.push({ a: dirs[gi].a + gap * (0.5 + (rng() - 0.5) * 0.2), far: false });
+    }
+    for (const d of dirs) {
+      // organic towns: lanes that wander; polygon towns: straighter streets between the gates
+      const bend = (form === FORM_POLY ? 0.04 + rng() * 0.08 : 0.1 + rng() * 0.18) * (rng() < 0.5 ? -1 : 1);
+      const freq = 0.22 + rng() * 0.3;
+      const pph = rng() * TAU;
+      const end = ROAD_END[4] + (d.far ? ROAD_FAR : 0);
+      const av: Avenue = { x: [], z: [], r: [], far: d.far };
+      for (let r = 0; r <= end + 1e-6; r += 0.35) {
+        const a = d.a + bend * (Math.sin(r * freq + pph) - Math.sin(pph)) * Math.min(1, r / 2.5);
+        av.x.push(hx + Math.cos(a) * r);
+        av.z.push(hz + Math.sin(a) * r);
+        av.r.push(r);
+      }
+      avenues.push(av);
+    }
   }
   /** Distance (km) to the nearest avenue (only pieces starting within `upToR` of the heart); `tan.a` = its direction. */
   const tan = { a: 0 };
@@ -421,11 +587,160 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
     }
   }
 
+  const dryDisc = (x: number, z: number, half: number, stage: number) => {
+    for (const [ox, oz] of [[0, 0], [half, half], [-half, half], [half, -half], [-half, -half], [half * 1.3, 0], [-half * 1.3, 0], [0, half * 1.3], [0, -half * 1.3]]) {
+      if (!okAt(x + ox, z + oz, stage)) return false;
+    }
+    return true;
+  };
+  /** Areas houses give way to from a stage on (palace, citadel, harbour warehouses): x, z, radius, stage. */
+  const keepOut: [number, number, number, number][] = [];
+  if (palace) keepOut.push([palace[0], palace[1], 1.0, palMin]);
+  /** The first stage from which (x, z) is kept clear of houses (99 = never). */
+  const keptOut = (x: number, z: number) => {
+    let ms = 99;
+    for (const [kx, kz, kr, ks] of keepOut) if (Math.hypot(x - kx, z - kz) < kr) ms = Math.min(ms, ks);
+    return ms;
+  };
+
+  // ---- a citadel: on the highest knoll inside the walls (an acropolis carrying the Nume's temple),
+  // else, for some walled polygon towns, a castle anchoring a corner of the walls ----
+  let acro: [number, number] | null = null;
+  let castle: [number, number] | null = null;
+  if (opts.heightAt && !loose0) {
+    const h0 = opts.heightAt(hx, hz);
+    let best = 0.028;
+    for (const r of [1.5, 2.1, 2.7, 3.3]) {
+      for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * TAU + r;
+        const x = hx + Math.cos(a) * r;
+        const z = hz + Math.sin(a) * r;
+        if (r > wallR(WALL_R, a) - 0.95) continue;
+        if (avDist(x, z, 8) < 0.78) continue;
+        if (palace && Math.hypot(x - palace[0], z - palace[1]) < 1.7) continue;
+        if (!dryDisc(x, z, 0.62, 3)) continue;
+        const prom = opts.heightAt(x, z) - h0;
+        if (prom > best) {
+          best = prom;
+          acro = [x, z];
+        }
+      }
+    }
+  }
+  if (!acro && form === FORM_POLY && rng() < 0.65) {
+    for (let k = 0; k < polyN && !castle; k++) {
+      const [cx0, cz0] = polyC[k];
+      const a = Math.atan2(cz0, cx0);
+      const R = wallR(WALL_R, a) - 0.78;
+      const x = hx + Math.cos(a) * R;
+      const z = hz + Math.sin(a) * R;
+      if (avDist(x, z, 8) < 0.72 || (palace && Math.hypot(x - palace[0], z - palace[1]) < 1.6)) continue;
+      if (dryDisc(x, z, 0.5, 3)) castle = [x, z];
+    }
+  }
+  const features: string[] = [form === FORM_GRID ? "grid" : form === FORM_POLY ? "polygon" : "organic"];
+  if (acro) features.push("citadel");
+  if (castle) features.push("castle");
+  if (acro) keepOut.push([acro[0], acro[1], 1.1, 3]);
+  if (castle) keepOut.push([castle[0], castle[1], 0.8, 3]);
+
+  // ---- harbour district (a coastal cidade): quays along the shore, warehouses, a mole with a lighthouse ----
+  // the sim's coastal flag is coarse (it marks towns tens of km inland, and misses some on the shore):
+  // the plan trusts the shore it actually sees — open water within the walls on several rays
+  const wetRays = shoreR.filter((R, i) => R < wallR(WALL_R, (i / SHORE_N) * TAU) + 1.5).length;
+  // …and the water must really be drawn off the quays (not a sand rim the coarse mask calls lake)
+  const drawnWater = !opts.openWater || [0, -0.25, 0.25].every((o) => opts.openWater!(hx + Math.cos(seaA + o) * (seaR + 2.2), hz + Math.sin(seaA + o) * (seaR + 2.2)));
+  const harbour = !overWater && drawnWater && seaR > 1.6 && seaR < wallR(WALL_R, seaA) + 1.0 && (wetRays >= 3 || (!!opts.coastal && wetRays >= 1));
+  if (harbour) features.push("harbour");
+  if (harbour) {
+    const da = 0.34 / seaR;
+    const shoreAt = (a: number) => {
+      for (let r = Math.max(0.6, seaR - 1.6); r <= seaR + 1.6; r += 0.05) {
+        if (!isLand(hx + Math.cos(a) * r, hz + Math.sin(a) * r)) return r;
+      }
+      return -1;
+    };
+    const sidePts: [number, number, number][][] = [[], []];
+    for (let sd = 0; sd < 2; sd++) {
+      for (let k = sd === 0 ? 0 : 1; k <= 9; k++) {
+        const a = seaA + (sd === 0 ? k : -k) * da;
+        const r = shoreAt(a);
+        if (r < 0 || r > wallR(WALL_R, a) + 1.0) break;
+        sidePts[sd].push([hx + Math.cos(a) * (r - 0.07), hz + Math.sin(a) * (r - 0.07), a]);
+      }
+    }
+    const pts = [...sidePts[1].reverse(), ...sidePts[0]];
+    let wh = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, z0] = pts[i - 1];
+      const [x1, z1] = pts[i];
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      if (len > 0.9) continue;
+      const ra = Math.atan2(z1 - z0, x1 - x0);
+      const mx = (x0 + x1) / 2;
+      const mz = (z0 + z1) / 2;
+      P({ geo: GEO_BOX, dx: mx, dz: mz, rot: ra, w: len + 0.03, d: 0.1, h: 0.007, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, lod: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+      // warehouses behind the quay (long gabled sheds facing the water), a timber crane in front
+      if (i % 2 === 1 && wh < 6) {
+        const a = pts[i][2];
+        const wx = mx - Math.cos(a) * 0.36;
+        const wz = mz - Math.sin(a) * 0.36;
+        if (okAt(wx, wz, 3) && avDist(wx, wz) > STREET + 0.24) {
+          wh++;
+          keepOut.push([wx, wz, 0.36, 3]);
+          P({ geo: GEO_BOX, dx: wx, dz: wz, rot: ra, w: 0.44, d: 0.2, h: 0.03, roofH: 0.022, mat: MAT.house, shape: 0, stilt: 0, lod: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+          P({ geo: GEO_BOX, dx: mx, dz: mz, rot: ra, w: 0.02, d: 0.02, h: 0.056, roofH: 0, mat: MAT.wood, shape: 0, stilt: 0, lod: 2, minStage: 3, maxStage: 4, order: order[3]++ });
+          P({ geo: GEO_BOX, dx: mx + Math.cos(a) * 0.05, dz: mz + Math.sin(a) * 0.05, rot: a, w: 0.16, d: 0.018, h: 0.008, roofH: 0, mat: MAT.wood, shape: 0, stilt: 0, lift: 0.05, lod: 2, minStage: 3, maxStage: 4, order: order[3]++ });
+        }
+      }
+    }
+    // the mole: out to sea, then bending to shelter the basin; a lighthouse with a fire at its head
+    const r0 = shoreAt(seaA);
+    if (r0 > 0) {
+      const sx = hx + Math.cos(seaA) * r0;
+      const sz = hz + Math.sin(seaA) * r0;
+      const sgn = rng() < 0.5 ? 1 : -1;
+      let px = sx;
+      let pz = sz;
+      let head: [number, number] | null = null;
+      for (let k = 0; k < 9; k++) {
+        const h = k < 5 ? seaA : seaA + sgn * 1.2;
+        const nx = px + Math.cos(h) * 0.19;
+        const nz = pz + Math.sin(h) * 0.19;
+        if (k > 0 && (isLand(nx, nz) || wet(nx, nz, false))) break;
+        px = nx;
+        pz = nz;
+        P({ geo: GEO_BOX, dx: px, dz: pz, rot: h, w: 0.22, d: 0.1, h: 0.009, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, lod: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+        head = [px, pz];
+      }
+      if (head) {
+        P({ geo: GEO_ROUND, dx: head[0], dz: head[1], rot: 0, w: 0.15, d: 0.15, h: 0.15, roofH: 0.03, mat: MAT.tower, shape: SHAPE.cone, stilt: 0, lod: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+        E({ dx: head[0], dz: head[1], h: 0.155, kind: 1, lod: 0, minStage: 3, maxStage: 4 });
+        E({ dx: head[0], dz: head[1], h: 0.17, kind: 4, lod: 0, minStage: 3, maxStage: 4 });
+        // ships moored in the sheltered basin
+        let ships = 0;
+        for (let k = 0; k < 10 && ships < 5; k++) {
+          const t = 0.3 + (k % 5) * 0.16;
+          const off = (0.22 + Math.floor(k / 5) * 0.2) * sgn;
+          const bx = sx + Math.cos(seaA) * t - Math.sin(seaA) * off;
+          const bz = sz + Math.sin(seaA) * t + Math.cos(seaA) * off;
+          if (isLand(bx, bz) || isLand(bx + Math.cos(seaA) * 0.12, bz + Math.sin(seaA) * 0.12)) continue;
+          ships++;
+          const ba = seaA + (rng() - 0.5) * 0.5;
+          P({ geo: GEO_BOX, dx: bx, dz: bz, rot: ba, w: 0.24, d: 0.07, h: 0.009, roofH: 0, mat: MAT.hull, shape: 0, stilt: 0, lod: 1, minStage: 3, maxStage: 4, order: order[3]++ });
+          P({ geo: GEO_BOX, dx: bx, dz: bz, rot: ba + Math.PI / 2, w: 0.08, d: 0.004, h: 0.06, roofH: 0, mat: MAT.flag, shape: 1, stilt: 0.012, lift: 0.007, lod: 1, minStage: 3, maxStage: 4, order: order[3]++ });
+        }
+      }
+    }
+  }
+
   // ---- houses on a jittered street grid between the avenues, growing outward ----
   interface Cell {
     dx: number;
     dz: number;
+    /** True radius from the heart (plaza rings) and the outline-normalised one (growth rings). */
     r: number;
+    rn: number;
     key: number;
     rot: number;
     /** Some lot corner lies in the full river bed (fine only where the river is a canal). */
@@ -435,7 +750,7 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
   const c = sp.cell;
   // lots in blocks (3 × 2 lots, the long side along u) separated by lanes: rows of terraced houses
   // that read as streets; loose styles (tents, reed) keep a scattered grid
-  const loose = style === "hide" || style === "reed";
+  const loose = loose0;
   const BU = loose ? 1 : 3;
   const BV = loose ? 1 : 2;
   const lane = loose ? 0 : 0.16;
@@ -452,9 +767,11 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
       const r = Math.hypot(u - hu, v - hv);
       const jr = rng();
       const jo = rng();
-      if (r > HOUSE_R[4] || r < 0.55) continue;
+      if (r > HOUSE_R[4] * 1.05 || r < 0.55) continue;
       const [dx, dz] = local(u, v);
       const a = Math.atan2(dz - hz, dx - hx);
+      const rn = r / F(a);
+      if (rn > HOUSE_R[4]) continue;
       if (Math.abs(r - wallR(WALL_R, a)) < 0.36 || Math.abs(r - wallR(PALISADE_R, a)) < 0.26 || r > wallR(OUTER_R, a) - 0.32) continue;
       // the avenues stay clear; lots along them turn to face the street
       const ad = avDist(dx, dz, HOUSE_R[4] + 1);
@@ -467,7 +784,7 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
       if (corners.some(([x, z]) => !okAt(x, z, 4))) continue;
       const bed = [[dx, dz], ...corners].some(([x, z]) => wet(x, z, false));
       const rot = Number.isNaN(facing) ? cityRot + (jo - 0.5) * (loose ? 0.5 : 0.04) : facing + (jo - 0.5) * 0.06;
-      cells.push({ dx, dz, r, key: r + (jr - 0.5) * 0.8, rot, bed });
+      cells.push({ dx, dz, r, rn, key: rn + (jr - 0.5) * 0.8, rot, bed });
     }
   }
   cells.sort((a, b) => a.key - b.key);
@@ -523,7 +840,7 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
   const byStage: HouseRec[][] = [[], [], [], [], []];
   for (const cell of cells) {
     let s = 1;
-    while (s <= 4 && (cell.r > HOUSE_R[s] || count >= HOUSE_N[s])) s++;
+    while (s <= 4 && (cell.rn > HOUSE_R[s] || count >= HOUSE_N[s])) s++;
     if (s > 4) continue;
     // a lot in the river's full bed is only buildable where the river is a canal at that stage
     if (cell.bed && !inCore(cell.dx, cell.dz, s)) continue;
@@ -531,7 +848,7 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
     let maxStage = 4;
     // the plaza clears as the town grows
     for (let k = 4; k >= s; k--) if (cell.r < PLAZA_R[k] + 0.12) maxStage = Math.min(maxStage, k - 1);
-    if (palace && Math.hypot(cell.dx - palace[0], cell.dz - palace[1]) < 1.0) maxStage = Math.min(maxStage, palMin - 1);
+    maxStage = Math.min(maxStage, keptOut(cell.dx, cell.dz) - 1);
     if (maxStage < s) continue;
     const core = s >= 3 && cell.r < 3.0 && style !== "hide" && style !== "reed";
     byStage[s].push(addHouse(cell.dx, cell.dz, cell.rot, s, maxStage, core, s <= 1 || loose));
@@ -564,7 +881,7 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
             if (avDist(x, z) < STREET + c * 0.4) continue;
             const a = Math.atan2(z - hz, x - hx);
             if (Math.hypot(x - hx, z - hz) < wallR(base, a) + 0.35) continue;
-            if (palace && Math.hypot(x - palace[0], z - palace[1]) < 1.0) continue;
+            if (keptOut(x, z) <= 4) continue;
             const f = Math.min(1, Math.max(0.04, 0.1 + ((u - 0.45) / (SUBURB_KM - 0.45)) * 0.82 + row * 0.12 + (jf - 0.5) * 0.12));
             suburbs.push({ ...addHouse(x, z, ta, s, s, false, loose), f });
           }
@@ -613,48 +930,116 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
       }
       pts.push({ x, z });
     }
+    // Each segment spans from the midpoint with its previous point to the midpoint with the next; it is
+    // sub-sampled (a canal is narrower than a segment) and split into dry runs. Where a run meets a
+    // river the wall ends on the bank: a squat tower on each bank and, over a canal, an arched water
+    // gate between them (never a wall drawn across the water).
     let k = 0;
-    let lastDry: [number, number] | null = null;
-    let inRiver = false;
+    let bankA: [number, number] | null = null;
+    let wetRun = false;
+    const SUB = 10;
+    const drawn: [number, number][] = [];
+    const bankTower = (x: number, z: number) => {
+      if (mat === MAT.wood) P({ geo: GEO_ROUND, dx: x, dz: z, rot: 0, w: thick * 2.2, d: thick * 2.2, h: h * 1.5, roofH: 0.012, mat: MAT.wood, shape: SHAPE.cone, stilt: 0, minStage, maxStage, order: order[minStage]++ });
+      else P({ geo: GEO_ROUND, dx: x, dz: z, rot: 0, w: thick * 2.5, d: thick * 2.5, h: h * 1.8, roofH: 0.026, mat: MAT.tower, shape: SHAPE.cone, stilt: 0, minStage, maxStage, order: order[minStage]++ });
+    };
+    const waterGate = (bx: number, bz: number) => {
+      if (!bankA) return;
+      const [lx, lz] = bankA;
+      const span = Math.hypot(bx - lx, bz - lz);
+      bankTower(lx, lz);
+      bankTower(bx, bz);
+      if (span < 1.6 && span > 0.04) {
+        // the arch: a masonry (timber for a palisade) span carried high over the water
+        P({ geo: GEO_BOX, dx: (bx + lx) * 0.5, dz: (bz + lz) * 0.5, rot: Math.atan2(bz - lz, bx - lx), w: span + thick, d: thick * 1.4, h: h * 0.5, roofH: 0, mat: mat === MAT.wood ? MAT.wood : MAT.masonry, shape: 0, stilt: h * 1.05, lod: 0, minStage, maxStage, order: order[minStage]++ });
+        if (mat !== MAT.wood) E({ dx: (bx + lx) * 0.5, dz: (bz + lz) * 0.5, h: h * 1.2, kind: 4, lod: 2, minStage, maxStage });
+        const tag = `archgate@${minStage}-${maxStage}`;
+        if (!features.includes(tag)) features.push(tag);
+      }
+    };
     for (let i = 0; i < nSeg; i++) {
       const { x, z } = pts[i];
       const nxt = pts[(i + 1) % nSeg];
       const prv = pts[(i + nSeg - 1) % nSeg];
       // gates where the avenues leave the town
       if (avDist(x, z, base + 2) < STREET + 0.2) {
-        lastDry = null;
-        inRiver = false;
-        continue;
-      }
-      if (wetAt(x, z, minStage)) {
-        inRiver = inRiver || overWater || isLand(x, z);
+        bankA = null;
+        wetRun = false;
         continue;
       }
       if (!overWater && !isLand(x, z)) {
-        lastDry = null;
-        inRiver = false;
+        bankA = null;
+        wetRun = false;
         continue;
       }
-      if (inRiver && lastDry) {
-        // a water gate over the canal: an arch carried on two squat towers
-        const [lx, lz] = lastDry;
-        const span = Math.hypot(x - lx, z - lz);
-        if (span < 1.4) {
-          P({ geo: GEO_BOX, dx: (x + lx) * 0.5, dz: (z + lz) * 0.5, rot: Math.atan2(z - lz, x - lx), w: span + thick, d: thick * 1.3, h: h * 0.45, roofH: 0, mat: MAT.masonry, shape: 0, stilt: h * 0.95, lod: 0, minStage, maxStage, order: order[minStage]++ });
-          if (mat !== MAT.wood) {
-            for (const [tx, tz] of [[lx, lz], [x, z]]) {
-              P({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: thick * 2.4, d: thick * 2.4, h: h * 1.7, roofH: 0.024, mat: MAT.tower, shape: SHAPE.cone, stilt: 0, minStage, maxStage, order: order[minStage]++ });
-            }
+      const sx = (prv.x + x) * 0.5;
+      const sz = (prv.z + z) * 0.5;
+      const ex = (nxt.x + x) * 0.5;
+      const ez = (nxt.z + z) * 0.5;
+      // dry runs along this segment
+      let runStart = -1;
+      const runs: [number, number][] = [];
+      for (let q = 0; q <= SUB; q++) {
+        const t = q / SUB;
+        const qx = sx + (ex - sx) * t;
+        const qz = sz + (ez - sz) * t;
+        const w = wetAt(qx, qz, minStage);
+        if (!w) {
+          if (runStart < 0) runStart = q;
+          if (wetRun) {
+            // back on the far bank
+            waterGate(qx, qz);
+            wetRun = false;
+            bankA = null;
+          }
+        } else {
+          if (runStart >= 0) runs.push([runStart, q - 1]);
+          runStart = -1;
+          if (!wetRun) {
+            const t0 = Math.max(0, q - 1) / SUB;
+            bankA = [sx + (ex - sx) * t0, sz + (ez - sz) * t0];
+            wetRun = true;
           }
         }
       }
-      inRiver = false;
-      lastDry = [x, z];
-      // the segment follows the irregular outline
-      const len = Math.hypot(nxt.x - x, nxt.z - z) * 0.5 + Math.hypot(x - prv.x, z - prv.z) * 0.5;
-      P({ geo: GEO_BOX, dx: x, dz: z, rot: Math.atan2(nxt.z - prv.z, nxt.x - prv.x), w: Math.min(len, seg * 1.6) + 0.03, d: thick, h, roofH: 0, mat, shape: 0, stilt: 0, minStage, maxStage, order: order[minStage]++ });
-      if (towerEvery > 0 && k++ % towerEvery === 0) {
+      if (runStart >= 0) runs.push([runStart, SUB]);
+      const ra = Math.atan2(nxt.z - prv.z, nxt.x - prv.x);
+      for (const [q0, q1] of runs) {
+        if (q1 - q0 < 1) continue;
+        const t0 = q0 / SUB;
+        const t1 = q1 / SUB;
+        const x0 = sx + (ex - sx) * t0;
+        const z0 = sz + (ez - sz) * t0;
+        const x1 = sx + (ex - sx) * t1;
+        const z1 = sz + (ez - sz) * t1;
+        const len = Math.hypot(x1 - x0, z1 - z0);
+        const full = q0 === 0 && q1 === SUB;
+        P({ geo: GEO_BOX, dx: (x0 + x1) * 0.5, dz: (z0 + z1) * 0.5, rot: full ? ra : Math.atan2(z1 - z0, x1 - x0), w: Math.min(len, seg * 1.6) + (full ? 0.03 : 0), d: thick, h, roofH: 0, mat, shape: 0, stilt: 0, minStage, maxStage, order: order[minStage]++ });
+        drawn.push([(x0 + x1) * 0.5, (z0 + z1) * 0.5]);
+      }
+      if (runs.length === 1 && runs[0][0] === 0 && runs[0][1] === SUB && towerEvery > 0 && form !== FORM_POLY && k++ % towerEvery === 0) {
         P({ geo: GEO_ROUND, dx: x, dz: z, rot: 0, w: thick * 2.2, d: thick * 2.2, h: h * 1.6, roofH: 0.022, mat: MAT.tower, shape: rng() < 0.5 ? SHAPE.flat : SHAPE.cone, stilt: 0, minStage, maxStage, order: order[minStage]++ });
+      }
+    }
+    // polygon walls: a tower on every corner (and halfway along the long runs) where the wall stands
+    if (form === FORM_POLY && towerEvery > 0) {
+      for (let c = 0; c < polyN; c++) {
+        const [c0x, c0z] = polyC[c];
+        const [c1x, c1z] = polyC[(c + 1) % polyN];
+        const a0 = Math.atan2(c0z, c0x);
+        const a1 = Math.atan2(c1z, c1x);
+        const am = Math.atan2(Math.sin(a0) + Math.sin(a1), Math.cos(a0) + Math.cos(a1));
+        const spots: number[] = [a0];
+        if (wallR(base, am) * Math.abs(Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0))) > 2.6) spots.push(am);
+        for (const a of spots) {
+          const R = wallR(base, a);
+          const tx = hx + Math.cos(a) * R;
+          const tz = hz + Math.sin(a) * R;
+          if (!drawn.some(([dx, dz]) => Math.hypot(dx - tx, dz - tz) < seg * 0.75)) continue;
+          if (avDist(tx, tz, base + 2) < STREET + 0.3) continue;
+          const big = a === a0;
+          P({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: thick * (big ? 2.8 : 2.2), d: thick * (big ? 2.8 : 2.2), h: h * (big ? 1.9 : 1.55), roofH: big ? 0.03 : 0.02, mat: MAT.tower, shape: big ? SHAPE.cone : SHAPE.flat, stilt: 0, minStage, maxStage, order: order[minStage]++ });
+        }
       }
     }
     // gatehouses where the avenues cross: two towers and an arched gate block (palisade: a timber gate)
@@ -695,16 +1080,118 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
     P({ geo: GEO_BOX, dx: hx, dz: hz, rot: cityRot, w: 0.62, d: 0.46, h: 0.032, roofH: style === "adobe" ? 0 : 0.036, mat: MAT.temple, shape: 0, stilt: 0, minStage: 2, maxStage: 2, order: 0 });
     P({ geo: GEO_ROUND, dx: hx, dz: hz, rot: 0, w: 0.2, d: 0.2, h: 0.058, roofH: 0.026, mat: MAT.gold, shape: SHAPE.cone, stilt: 0, minStage: 2, maxStage: 2, order: 1 });
   }
-  // temple: stepped base, white drum, gold dome (the Nume's roof) and four gilded spires — never on water
-  if (footDry(hx, hz, 0.68, 3)) {
-    P({ geo: GEO_BOX, dx: hx, dz: hz, rot: cityRot, w: 1.3, d: 1.3, h: 0.01, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, minStage: 3, maxStage: 4, order: 0 });
-    P({ geo: GEO_BOX, dx: hx, dz: hz, rot: cityRot, w: 1.0, d: 1.0, h: 0.022, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, minStage: 3, maxStage: 4, order: 1 });
-    P({ geo: GEO_ROUND, dx: hx, dz: hz, rot: 0, w: 0.72, d: 0.72, h: 0.07, roofH: 0.07, mat: MAT.gold, shape: SHAPE.dome, stilt: 0, minStage: 3, maxStage: 4, order: 2 });
-    for (let i = 0; i < 4; i++) {
-      const [dx, dz] = local(hu + Math.cos((i + 0.5) * Math.PI / 2) * 0.55, hv + Math.sin((i + 0.5) * Math.PI / 2) * 0.55);
-      P({ geo: GEO_ROUND, dx, dz, rot: 0, w: 0.13, d: 0.13, h: 0.1, roofH: 0.035, mat: MAT.gold, shape: SHAPE.cone, stilt: 0, minStage: 3, maxStage: 4, order: 3 + i });
+  // ---- the Nume's temple (cidade on): its form follows the Nume (else the style's tradition) and it
+  // stands on the acropolis when the town has one (the plaza then keeps a gilded column) ----
+  const tForm = opts.temple !== undefined && opts.temple >= 0 ? opts.temple % TEMPLE_FORMS : style === "adobe" ? 1 : style === "stone" ? 2 : style === "hide" || style === "reed" ? 4 : style === "stilts" ? 3 : 0;
+  const temple = (tx: number, tz: number, rot: number) => {
+    const T = (p: Omit<Part, "lift" | "lod" | "fill" | "minStage" | "maxStage" | "order"> & Partial<Pick<Part, "lift" | "lod">>) =>
+      P({ ...p, minStage: 3, maxStage: 4, order: order[3]++ });
+    const at = (u: number, v: number): [number, number] => [tx + u * Math.cos(rot) - v * Math.sin(rot), tz + u * Math.sin(rot) + v * Math.cos(rot)];
+    if (tForm === 1) {
+      // stepped terraces (a ziggurat) with a stair and a gilded shrine on top
+      let lift = 0;
+      for (const [w, hh] of [[1.3, 0.026], [0.98, 0.026], [0.68, 0.024]]) {
+        T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w, d: w, h: hh, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, lift });
+        lift += hh;
+      }
+      const [sx, sz] = at(0, -0.72);
+      T({ geo: GEO_BOX, dx: sx, dz: sz, rot, w: 0.2, d: 0.5, h: 0.026, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0 });
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 0.38, d: 0.3, h: 0.032, roofH: 0, mat: MAT.temple, shape: 0, stilt: 0, lift });
+      T({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: 0.16, d: 0.16, h: 0.02, roofH: 0.03, mat: MAT.gold, shape: SHAPE.dome, stilt: 0, lift: lift + 0.032 });
+    } else if (tForm === 2) {
+      // a colonnade: podium, ring of columns, cella, pitched roof with gilded ridge ends
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 1.3, d: 0.84, h: 0.016, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0 });
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 0.72, d: 0.38, h: 0.05, roofH: 0, mat: MAT.temple, shape: 0, stilt: 0, lift: 0.016 });
+      for (let cI = 0; cI < 7; cI++) {
+        for (const v of [-0.3, 0.3]) {
+          const [cx, cz] = at(-0.51 + cI * 0.17, v);
+          T({ geo: GEO_ROUND, dx: cx, dz: cz, rot: 0, w: 0.05, d: 0.05, h: 0.05, roofH: 0, mat: MAT.masonry, shape: SHAPE.flat, stilt: 0, lift: 0.016, lod: cI === 0 || cI === 6 ? 0 : 1 });
+        }
+      }
+      for (const u of [-0.51, 0.51]) {
+        const [cx, cz] = at(u, 0);
+        T({ geo: GEO_ROUND, dx: cx, dz: cz, rot: 0, w: 0.05, d: 0.05, h: 0.05, roofH: 0, mat: MAT.masonry, shape: SHAPE.flat, stilt: 0, lift: 0.016, lod: 1 });
+      }
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 1.18, d: 0.72, h: 0.008, roofH: 0.04, mat: MAT.temple, shape: 0, stilt: 0, lift: 0.066 });
+      for (const u of [-0.6, 0.6]) {
+        const [cx, cz] = at(u, 0);
+        T({ geo: GEO_ROUND, dx: cx, dz: cz, rot: 0, w: 0.07, d: 0.07, h: 0.01, roofH: 0.03, mat: MAT.gold, shape: SHAPE.cone, stilt: 0, lift: 0.1, lod: 1 });
+      }
+    } else if (tForm === 3) {
+      // a tiered tower: stacked storeys with flared roofs and a gilded spire
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 0.95, d: 0.95, h: 0.014, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0 });
+      let lift = 0.014;
+      for (let k = 0; k < 4; k++) {
+        const w = 0.66 - k * 0.12;
+        T({ geo: GEO_BOX, dx: tx, dz: tz, rot: rot + (k & 1 ? Math.PI / 2 : 0), w, d: w, h: 0.028, roofH: 0.02, mat: MAT.temple, shape: 0, stilt: 0, lift });
+        lift += 0.042;
+      }
+      T({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: 0.07, d: 0.07, h: 0.03, roofH: 0.07, mat: MAT.gold, shape: SHAPE.cone, stilt: 0, lift });
+    } else if (tForm === 4) {
+      // a ring of standing stones around a gilded monolith and the Nume's fire
+      T({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: 1.2, d: 1.2, h: 0.004, roofH: 0, mat: MAT.masonry, shape: SHAPE.flat, stilt: 0 });
+      for (let k = 0; k < 12; k++) {
+        const a = rot + (k / 12) * TAU;
+        const [cx, cz] = at(Math.cos(a - rot) * 0.5, Math.sin(a - rot) * 0.5);
+        T({ geo: GEO_BOX, dx: cx, dz: cz, rot: a + Math.PI / 2, w: 0.09, d: 0.05, h: 0.05 + (k % 3) * 0.008, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, lod: k % 2 });
+        if (k % 2 === 0) {
+          const [lx, lz] = at(Math.cos(a - rot + TAU / 24) * 0.5, Math.sin(a - rot + TAU / 24) * 0.5);
+          T({ geo: GEO_BOX, dx: lx, dz: lz, rot: a + TAU / 24 + Math.PI / 2, w: 0.3, d: 0.06, h: 0.012, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, lift: 0.052, lod: 1 });
+        }
+      }
+      T({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: 0.13, d: 0.13, h: 0.11, roofH: 0.04, mat: MAT.gold, shape: SHAPE.cone, stilt: 0 });
+      const [fx, fz] = at(0.22, 0.1);
+      E({ dx: fx, dz: fz, h: 0.006, kind: 1, lod: 0, minStage: 3, maxStage: 4 });
+    } else {
+      // stepped base, white drum, gold dome and four gilded spires
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 1.3, d: 1.3, h: 0.01, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0 });
+      T({ geo: GEO_BOX, dx: tx, dz: tz, rot, w: 1.0, d: 1.0, h: 0.022, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0 });
+      T({ geo: GEO_ROUND, dx: tx, dz: tz, rot: 0, w: 0.72, d: 0.72, h: 0.07, roofH: 0.07, mat: MAT.gold, shape: SHAPE.dome, stilt: 0 });
+      for (let k = 0; k < 4; k++) {
+        const [dx, dz] = at(Math.cos((k + 0.5) * Math.PI / 2) * 0.55, Math.sin((k + 0.5) * Math.PI / 2) * 0.55);
+        T({ geo: GEO_ROUND, dx, dz, rot: 0, w: 0.13, d: 0.13, h: 0.1, roofH: 0.035, mat: MAT.gold, shape: SHAPE.cone, stilt: 0 });
+      }
     }
+  };
+  /** A walled citadel: curtain ring with towers (the gate toward the town heart) and its keep. */
+  const citadel = (cx: number, cz: number, R: number, withTemple: boolean) => {
+    const toHeart = Math.atan2(hz - cz, hx - cx);
+    const nS = Math.ceil((TAU * R) / 0.22);
+    for (let k = 0; k < nS; k++) {
+      const a = toHeart + ((k + 0.5) / nS) * TAU;
+      const da = Math.abs(Math.atan2(Math.sin(a - toHeart), Math.cos(a - toHeart)));
+      const x = cx + Math.cos(a) * R;
+      const z = cz + Math.sin(a) * R;
+      if (da < 0.3 || !okAt(x, z, 3)) continue;
+      P({ geo: GEO_BOX, dx: x, dz: z, rot: a + Math.PI / 2, w: ((TAU * R) / nS) * 1.08, d: 0.11, h: 0.05, roofH: 0, mat: MAT.stoneWall, shape: 0, stilt: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+      if (k % 3 === 1) P({ geo: GEO_ROUND, dx: x, dz: z, rot: 0, w: 0.2, d: 0.2, h: 0.085, roofH: 0.026, mat: MAT.tower, shape: SHAPE.cone, stilt: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+    }
+    if (withTemple) {
+      temple(cx, cz, toHeart + Math.PI / 2);
+    } else {
+      // the keep: a tall square tower with a banner
+      P({ geo: GEO_BOX, dx: cx, dz: cz, rot: toHeart, w: 0.42, d: 0.42, h: 0.12, roofH: 0.035, mat: MAT.palace, shape: 0, stilt: 0, minStage: 3, maxStage: 4, order: order[3]++ });
+      P({ geo: GEO_BOX, dx: cx, dz: cz, rot: toHeart, w: 0.18, d: 0.006, h: 0.055, roofH: 0, mat: MAT.flag, shape: 0, stilt: 0.06, lift: 0.155, lod: 2, minStage: 3, maxStage: 4, order: order[3]++ });
+      const [hx2, hz2] = [cx + Math.cos(toHeart + 1.2) * 0.25, cz + Math.sin(toHeart + 1.2) * 0.25];
+      P({ geo: GEO_BOX, dx: hx2, dz: hz2, rot: toHeart + 1.2, w: 0.36, d: 0.2, h: 0.05, roofH: 0.03, mat: MAT.palace, shape: 0, stilt: 0, lod: 1, minStage: 3, maxStage: 4, order: order[3]++ });
+    }
+    // the climb from the town: a road from the citadel gate toward the heart
+    const gx = cx + Math.cos(toHeart) * R;
+    const gz = cz + Math.sin(toHeart) * R;
+    const L = Math.min(0.9, Math.max(0.2, Math.hypot(hx - gx, hz - gz) - PLAZA_R[3]));
+    fields.push({ dx: gx + Math.cos(toHeart) * L * 0.5, dz: gz + Math.sin(toHeart) * L * 0.5, rot: toHeart - Math.PI / 2, w: STREET * 1.4, d: L, crop: 5, minStage: 3, maxStage: 4, fillMax: 2 });
+  };
+  if (acro) {
+    citadel(acro[0], acro[1], 0.84, true);
+    // the plaza keeps a gilded column on a stepped plinth
+    if (footDry(hx, hz, 0.2, 3)) {
+      P({ geo: GEO_BOX, dx: hx, dz: hz, rot: cityRot, w: 0.34, d: 0.34, h: 0.012, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, minStage: 3, maxStage: 4, order: 0 });
+      P({ geo: GEO_ROUND, dx: hx, dz: hz, rot: 0, w: 0.08, d: 0.08, h: 0.11, roofH: 0.03, mat: MAT.gold, shape: SHAPE.cone, stilt: 0, lift: 0.012, minStage: 3, maxStage: 4, order: 1 });
+    }
+  } else if (footDry(hx, hz, 0.68, 3)) {
+    temple(hx, hz, cityRot);
   }
+  if (castle) citadel(castle[0], castle[1], 0.52, false);
   // market stalls ringing the plaza (colourful awnings), more as the town grows
   for (let s = 2; s <= 4; s++) {
     const rr = PLAZA_R[s] - 0.22;
@@ -809,9 +1296,43 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
       const ra = Math.atan2(uz, ux);
       const nSpan = Math.max(1, Math.round(L / (b.stone ? 0.6 : 0.4)));
       const sl = L / nSpan;
+      // inside the walls a stone bridge carries the full paved street (a narrower pale deck read as
+      // the paving simply stopping at both banks): street-wide deck, parapets, piers in the water
+      const mx = (b.x0 + b.x1) * 0.5;
+      const mz = (b.z0 + b.z1) * 0.5;
+      const intra = b.stone && Math.hypot(mx - hx, mz - hz) < BUILT_R[b.s0];
+      const deckW = intra ? STREET * 1.9 + 0.06 : b.stone ? 0.24 : 0.14;
+      const nx = -uz / ul;
+      const nz = ux / ul;
       for (let i = 0; i < nSpan; i++) {
         const along2 = -0.12 + sl * (i + 0.5);
-        P({ geo: GEO_BOX, dx: b.x0 + (ux / ul) * along2, dz: b.z0 + (uz / ul) * along2, rot: ra, w: sl + 0.01, d: b.stone ? 0.24 : 0.14, h: b.stone ? 0.008 : 0.004, roofH: 0, mat: b.stone ? MAT.masonry : MAT.deck, shape: 0, stilt: b.stone ? 0.016 : 0.01, lod: 0, minStage: b.s0, maxStage: b.s1, order: order[b.s0]++ });
+        const cx = b.x0 + (ux / ul) * along2;
+        const cz = b.z0 + (uz / ul) * along2;
+        P({ geo: GEO_BOX, dx: cx, dz: cz, rot: ra, w: sl + 0.01, d: deckW, h: b.stone ? 0.008 : 0.004, roofH: 0, mat: b.stone ? MAT.masonry : MAT.deck, shape: 0, stilt: b.stone ? 0.016 : 0.01, lod: 0, minStage: b.s0, maxStage: b.s1, order: order[b.s0]++ });
+        if (!b.stone) continue;
+        // parapets along both edges of the deck
+        for (const sgn of [-1, 1]) {
+          const o = sgn * (deckW * 0.5 - 0.02);
+          P({ geo: GEO_BOX, dx: cx + nx * o, dz: cz + nz * o, rot: ra, w: sl + 0.01, d: 0.035, h: 0.009, roofH: 0, mat: MAT.stoneWall, shape: 0, stilt: 0, lift: 0.024, lod: 1, minStage: b.s0, maxStage: b.s1, order: order[b.s0]++ });
+        }
+        // a cutwater pier under each joint between spans
+        if (i > 0) {
+          const ja = -0.12 + sl * i;
+          P({ geo: GEO_BOX, dx: b.x0 + (ux / ul) * ja, dz: b.z0 + (uz / ul) * ja, rot: ra, w: 0.07, d: deckW + 0.05, h: 0.022, roofH: 0, mat: MAT.masonry, shape: 0, stilt: 0, lod: 1, minStage: b.s0, maxStage: b.s1, order: order[b.s0]++ });
+        }
+      }
+      // inside the walls: a lantern on each bank-end of the bridge (lit at night like the water gates)
+      if (intra && !features.includes(`bridge-intra@${b.s0}-${b.s1}`)) features.push(`bridge-intra@${b.s0}-${b.s1}`);
+      if (intra) {
+        for (const e of [-0.1, L - 0.14]) {
+          for (const sgn of [-1, 1]) {
+            const o = sgn * (deckW * 0.5 - 0.02);
+            const lx = b.x0 + (ux / ul) * e + nx * o;
+            const lz = b.z0 + (uz / ul) * e + nz * o;
+            P({ geo: GEO_ROUND, dx: lx, dz: lz, rot: 0, w: 0.04, d: 0.04, h: 0.03, roofH: 0.012, mat: MAT.stoneWall, shape: SHAPE.cone, stilt: 0, lift: 0.024, lod: 2, minStage: b.s0, maxStage: b.s1, order: order[b.s0]++ });
+            if (sgn > 0) E({ dx: lx, dz: lz, h: 0.06, kind: 4, lod: 2, minStage: b.s0, maxStage: b.s1 });
+          }
+        }
       }
     }
   }
@@ -850,14 +1371,19 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
   }
 
   // ---- the town ground (trampled earth, plaza) per stage ----
-  for (let s = 1; s <= 4; s++) grounds.push({ dx: hx, dz: hz, rot: cityRot, r: BUILT_R[s] + 0.25, stage: s });
+  const outline: number[] = [];
+  for (let k = 0; k < 8; k++) outline.push(F(cityRot + (k * Math.PI) / 4));
+  for (let s = 1; s <= 4; s++) grounds.push({ dx: hx, dz: hz, rot: cityRot, r: BUILT_R[s] + 0.25, stage: s, shape: outline });
 
   // ---- fields by style: patchwork ring, long open-field strips, small irrigated plots, pasture ----
   const edge = [1.2, 1.95, PALISADE_R + 0.3, WALL_R + 0.4, OUTER_R + 0.45];
   const mode = sp.fields;
-  const squared = (mode === 0 || mode === 2) && rng() < 0.45; // some towns lay a squared patchwork
-  const ringStep = mode === 1 ? 0.4 : mode === 2 ? 0.46 : 0.6;
-  const slot = mode === 1 ? 1.15 : mode === 2 ? 0.5 : 0.66;
+  if (mode === 3) features.push("pasture");
+  // some towns lay a squared patchwork (grid towns always do)
+  const squared = form === FORM_GRID || ((mode === 0 || mode === 2) && rng() < 0.45);
+  // pasture (herders): broad fenced paddocks that touch, so they read as a patchwork, not loose tiles
+  const ringStep = mode === 1 ? 0.4 : mode === 2 ? 0.46 : mode === 3 ? 0.74 : 0.6;
+  const slot = mode === 1 ? 1.15 : mode === 2 ? 0.5 : mode === 3 ? 0.95 : 0.66;
   for (let r = 1.35; r < 11; r += ringStep) {
     const nA = Math.max(6, Math.floor((TAU * r) / slot));
     const a0 = rng() * TAU;
@@ -871,13 +1397,15 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
       const jrot2 = rng();
       const jc = rng();
       const jc2 = rng();
-      if (gapR < (mode === 3 ? 0.25 : 0.12)) continue; // meadow gaps
+      if (gapR < (mode === 3 ? 0.07 : 0.12)) continue; // meadow gaps
       const a = a0 + (i / nA) * TAU + (ja - 0.5) * 0.08;
+      // rings follow the town's outline (rr is outline-normalised, fa scales it back to km)
       const rr = r + (jr - 0.5) * 0.14;
-      const dx = hx + Math.cos(a) * rr;
-      const dz = hz + Math.sin(a) * rr;
-      const fw = mode === 1 ? 0.26 + jw * 0.08 : mode === 2 ? 0.3 + jw * 0.1 : 0.38 + jw * 0.22;
-      const fd = ((TAU * rr) / nA) * (mode === 2 ? 0.7 + jd * 0.12 : 0.84 + jd * 0.12);
+      const fa = F(a);
+      const dx = hx + Math.cos(a) * rr * fa;
+      const dz = hz + Math.sin(a) * rr * fa;
+      const fw = mode === 1 ? 0.26 + jw * 0.08 : mode === 2 ? 0.3 + jw * 0.1 : mode === 3 ? 0.66 + jw * 0.08 : 0.38 + jw * 0.22;
+      const fd = ((TAU * rr * fa) / nA) * (mode === 2 ? 0.7 + jd * 0.12 : mode === 3 ? 0.97 + jd * 0.03 : 0.84 + jd * 0.12);
       const rot = squared ? cityRot + (jrot < 0.5 ? 0 : Math.PI / 2) + (jrot2 - 0.5) * 0.06 : a + (jrot - 0.5) * 0.24;
       // the whole field must be dry: never under a river as drawn at the closest zooms
       const cr = Math.cos(rot);
@@ -916,5 +1444,6 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
       fields.push({ dx, dz, rot, w: fw, d: fd, crop, minStage: minS, maxStage: maxS, fillMax });
     }
   }
-  return { heart, parts, fields, emitters, grounds };
+  features.push(`temple-${tForm}`);
+  return { heart, parts, fields, emitters, grounds, features };
 }

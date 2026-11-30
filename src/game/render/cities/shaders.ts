@@ -478,17 +478,45 @@ void main() {
     paddy = mix(paddy, flood, smoothstep(0.92, 1.0, pp));
     col = mix(col, paddy, tropic * (1.0 - hotDry));
   }
+  float detail = fixedSizeDetail(0.05, vWorld);
+  float edge = min(vWD.x * 0.5 - abs(vQ.x), vWD.y * 0.5 - abs(vQ.y));
+  // herders' paddocks (hide style): grazed turf, straw-gold hay meadows, dun winter grazing, mown
+  // swaths, pale rail fences and a flock grazing slowly across
+  bool herd = int(vInfo.z + 0.5) == 4 && crop == 3;
+  if (herd) {
+    float kk = fract(seed * 5.31);
+    float dry = smoothstep(0.42, 0.62, ph) * (1.0 - smoothstep(0.88, 0.98, ph));
+    vec3 grazed = mix(cityC(176., 178., 96.), cityC(196., 176., 104.), dry);
+    vec3 hay = mix(cityC(214., 192., 112.), cityC(222., 196., 124.), dry);
+    vec3 dun = cityC(160., 132., 86.);
+    col = kk < 0.42 ? grazed : kk < 0.78 ? hay : dun;
+    float sw = 0.5 + 0.5 * sin(vQ.y / 0.07 * 6.2831853 + seed * 9.0);
+    col *= 1.0 - 0.09 * sw * detail * step(0.42, kk) * step(kk, 0.78);
+  }
   // snow in winter
   float snow = snowAt(vLL, uMonth);
   col = mix(col, cityC(240., 242., 248.), smoothstep(0.3, 0.7, snow) * 0.85);
-  // furrows and borders (hedges in the temperate north, earth bunds elsewhere)
-  float detail = fixedSizeDetail(0.05, vWorld);
-  float fur = 0.5 + 0.5 * sin(vQ.x / 0.035 * 6.2831853);
-  col *= 1.0 - 0.1 * fur * detail;
-  col *= 1.0 - 0.16 * seam * detail;
-  float edge = min(vWD.x * 0.5 - abs(vQ.x), vWD.y * 0.5 - abs(vQ.y));
-  vec3 hedge = mix(cityC(86., 112., 56.), cityC(150., 120., 84.), hotDry + tropic * 0.5);
-  col = mix(col, hedge, (1.0 - smoothstep(0.02, 0.045, edge)) * 0.85 * max(detail, 0.5));
+  if (herd) {
+    // the flock: small cream fleeces on a 50 m lattice, ambling
+    vec2 g = vQ / 0.05;
+    vec2 gi = floor(g);
+    float hs = fract(sin(dot(gi + seed * 17.0, vec2(127.1, 311.7))) * 43758.5453);
+    vec2 jo = vec2(fract(hs * 13.7), fract(hs * 29.3)) - 0.5;
+    vec2 amble = 0.18 * vec2(sin(uAnimTime * 0.07 + hs * 40.0), cos(uAnimTime * 0.05 + hs * 23.0));
+    float dd = length(fract(g) - 0.5 - jo * 0.5 - amble);
+    float sheep = (1.0 - smoothstep(0.2, 0.3, dd)) * step(hs, 0.22) * detail;
+    col = mix(col, mix(cityC(238., 232., 214.), cityC(74., 62., 54.), step(0.205, hs)), sheep);
+    // pale timber rails
+    col = mix(col, cityC(222., 206., 162.), (1.0 - smoothstep(0.008, 0.02, edge)) * 0.9 * max(detail, 0.6));
+    col = mix(col, col * 0.82, (1.0 - smoothstep(0.02, 0.04, edge)) * (1.0 - smoothstep(0.008, 0.02, edge)) * 0.5);
+  } else {
+    // furrows and borders (hedges in the temperate north, earth bunds elsewhere)
+    float fur = 0.5 + 0.5 * sin(vQ.x / 0.035 * 6.2831853);
+    col *= 1.0 - 0.1 * fur * detail;
+    col *= 1.0 - 0.16 * seam * detail;
+    vec3 hedge = mix(cityC(86., 112., 56.), cityC(150., 120., 84.), hotDry + tropic * 0.5);
+    col = mix(col, hedge, (1.0 - smoothstep(0.02, 0.045, edge)) * 0.85 * max(detail, 0.5));
+  }
   col *= 0.94 + 0.1 * fract(sin(seed * 91.7) * 4375.5);
   // painted light: the relief's hillshade + day/night
   float day = daylightAt(vLL);
@@ -623,18 +651,24 @@ export const GROUND_VERT = LUME_GLSL + SLOTS_GLSL + /* glsl */ `
 attribute vec4 iA;   // dx, dz, rot, slot
 attribute vec4 iB;   // radius km, stage, style, seed
 attribute vec4 iD;   // bornAt, diesAt, 0, 0
+attribute vec4 iC;   // outline radius factors at local angles 0, 45, 90, 135°
+attribute vec4 iE;   // … 180, 225, 270, 315°
 varying vec2 vQ;            // local km (street frame)
 varying vec2 vLL;
 varying vec3 vWorld;
 varying float vFade;
 flat varying vec4 vInfo;    // radius, stage, style, seed
+flat varying vec4 vShA;
+flat varying vec4 vShB;
 void main() {
+  vShA = iC;
+  vShB = iE;
   vec4 s0 = slotTexel(iA.w, 0);
   float t = uAnimTime;
   float grow = smoothstep(0.0, 1.0, clamp((t - iD.x) / 2.5, 0.0, 1.0));
   float die = clamp((t - iD.y) / 1.2, 0.0, 1.0);
   if (t < iD.x || die >= 1.0 || s0.z < 0.5) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
-  vec2 q = position.xz * iB.x * 2.0;
+  vec2 q = position.xz * iB.x * 2.0 * max(max(max(iC.x, iC.y), max(iC.z, iC.w)), max(max(iE.x, iE.y), max(iE.z, iE.w)));
   float c = cos(iA.z), s = sin(iA.z);
   vec2 xz = nearestCopy(s0.xy) + iA.xy + vec2(q.x * c - q.y * s, q.x * s + q.y * c);
   vec3 world = vec3(xz.x, groundY(xz), xz.y);
@@ -656,6 +690,20 @@ varying vec2 vLL;
 varying vec3 vWorld;
 varying float vFade;
 flat varying vec4 vInfo;
+flat varying vec4 vShA;
+flat varying vec4 vShB;
+// the town outline at a local angle: periodic Catmull-Rom through the 8 samples
+float outlineAt(float ang) {
+  float u = mod(ang / 0.78539816, 8.0);
+  int i = int(floor(u));
+  float f = u - float(i);
+  float s[8];
+  s[0] = vShA.x; s[1] = vShA.y; s[2] = vShA.z; s[3] = vShA.w;
+  s[4] = vShB.x; s[5] = vShB.y; s[6] = vShB.z; s[7] = vShB.w;
+  float p0 = s[(i + 7) % 8], p1 = s[i % 8], p2 = s[(i + 1) % 8], p3 = s[(i + 2) % 8];
+  float f2 = f * f, f3 = f2 * f;
+  return 0.5 * (2.0 * p1 + (p2 - p0) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f3);
+}
 float gH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gN(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -678,7 +726,7 @@ void main() {
   float r = length(vQ);
   float ang = atan(vQ.y, vQ.x);
   // ragged, painted edge
-  float edge = R * (0.93 + 0.05 * sin(ang * 6.0 + seed * 40.0) + 0.03 * sin(ang * 13.0 + seed * 17.0) + 0.04 * (gN(vQ * 2.2 + seed * 9.0) - 0.5));
+  float edge = R * outlineAt(ang) * (0.93 + 0.05 * sin(ang * 6.0 + seed * 40.0) + 0.03 * sin(ang * 13.0 + seed * 17.0) + 0.04 * (gN(vQ * 2.2 + seed * 9.0) - 0.5));
   float a = 1.0 - smoothstep(edge * 0.8, edge, r);
   // never over the sea or a lake shore
   a *= smoothstep(-0.2, 1.0, coastSdfKm(vLL));
