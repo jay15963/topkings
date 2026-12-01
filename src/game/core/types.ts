@@ -135,7 +135,48 @@ export type SfxName =
   /** The Lacuna first appears in the sky (500 a.S.). */
   | "lacuna"
   /** Year 0: the choir stops mid-note, silence, a quill scratch. */
-  | "silence";
+  | "silence"
+  // ---- M2a (A Coroa) — docs/M2-SPEC.md §10. Silent until ui-audio voices them in audio/engine/sfx.ts. ----
+  /** Ceremony "Nasce um povo" for the player's house: horn fanfare + wax stamp, fuller than stamp. */
+  | "dynasty"
+  /** War declared (by or against the player): war drums + low horn. */
+  | "warDeclared"
+  /** Peace signed: bells opening + choir breath. */
+  | "peace"
+  /** A unit selected: leather and metal clink, tiny drum tap. */
+  | "armySelect"
+  /** Order confirmed (move/siege/posture): quill stroke + marching drum roll. */
+  | "orderGiven"
+  /** Order refused: dry quill scratch, soft. */
+  | "orderRejected"
+  /** Route preview drawn: quick ink stroke. */
+  | "routeDraw"
+  /** An army raised: drums gathering, many feet. */
+  | "armyRaised"
+  /** Army reached its destination: short horn call. */
+  | "armyArrived"
+  /** Battle begins (card opens): clash swell + war horns. */
+  | "battleStart"
+  /** Reserves committed: rising horns + drums double. */
+  | "battleCommit"
+  /** Retreat sounded: descending horn. */
+  | "battleRetreat"
+  /** Battle won: triumphant brass + bells. */
+  | "battleWon"
+  /** Battle lost: low choir, muffled drum. */
+  | "battleLost"
+  /** Siege begins: hammers, tent ropes, a distant horn. */
+  | "siegeBegin"
+  /** Walls fall: stone crumbling + horn. */
+  | "siegeFell"
+  /** Colonists depart: cart wheels, oxen, a hopeful flute. */
+  | "colonists"
+  /** Prodígio Tormenta: thunder roll + rain hiss + gold shimmer. */
+  | "tormenta"
+  /** Prodígio Tremor: deep rumble + cracking ground. */
+  | "tremor"
+  /** The ruler died: a single deep bell toll. */
+  | "rulerDied";
 
 export type NascenteType = "fornalha" | "encontro" | "agulha" | "fenda" | "veu" | "cicatriz";
 

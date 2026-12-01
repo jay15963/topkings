@@ -41,6 +41,8 @@ let lastProgressAt = -1e9;
 let lastProgressDay = -2;
 let snapshotOwed = false;
 let endedSent = false;
+/** M2a breakpoints: a halt was posted; advance targets are ignored until "haltAck". */
+let haltPosted = false;
 const pendingQueries: Extract<MainToWorker, { type: "query" }>[] = [];
 
 // ---- buffer pool: SNAPSHOT_POOL buffers per size class; settlements blocks recycled ----
@@ -220,6 +222,17 @@ function slice(): void {
     }
   }
   const t = now();
+  // M2a exact auto-pause (docs/M2-SPEC.md §3.3): stop on the breakpoint day, show it, wait for the ack.
+  const h = s.halted;
+  if (h && !haltPosted) {
+    haltPosted = true;
+    target = s.day;
+    post({ type: "progress", simDay: s.day });
+    lastProgressAt = t;
+    lastProgressDay = s.day;
+    if (!sendSnapshot(s, t)) snapshotOwed = true;
+    post({ type: "halted", day: h.day, eventIds: h.eventIds.slice() });
+  }
   if (simulated > 0 && (t - lastProgressAt >= PROGRESS_INTERVAL_MS || s.day >= target)) {
     lastProgressAt = t;
     lastProgressDay = s.day;
@@ -258,7 +271,7 @@ ctx.onmessage = (e) => {
   switch (msg.type) {
     case "init":
       if (sim) return;
-      void Simulation.create({ seed: msg.seed, source: fetchDataSource(msg.basePath), startDay: msg.startDay })
+      void Simulation.create({ seed: msg.seed, source: fetchDataSource(msg.basePath), startDay: msg.startDay, replay: msg.replay })
         .then((s) => {
           sim = s;
           s.onYear = (yearAS, checksum) => post({ type: "checksum", yearAS, checksum });
@@ -276,8 +289,28 @@ ctx.onmessage = (e) => {
         });
       break;
     case "advance":
+      if (haltPosted) break; // in flight before the main thread saw the halt: its clock is rewound
       if (msg.toDay > target) target = Math.floor(msg.toDay);
       if (sim && !running) schedule();
+      break;
+    // ---- M2a (docs/M2-SPEC.md §3) ----
+    case "order":
+      if (!sim) {
+        post({ type: "orderResult", result: { seq: msg.env.seq, ok: false, reason: "invalid", beforeDay: 0 } });
+        break;
+      }
+      // Messages are handled between slices: the sim sits on a whole day boundary here.
+      post({ type: "orderResult", result: sim.submitOrder(msg.env) });
+      snapshotOwed = true;
+      schedule();
+      break;
+    case "setBreakpoints":
+      sim?.setBreakpoints(msg.categories);
+      break;
+    case "haltAck":
+      if (sim) sim.clearHalt();
+      haltPosted = false;
+      schedule();
       break;
     case "setFollow":
       sim?.setFollow(msg.polityId);

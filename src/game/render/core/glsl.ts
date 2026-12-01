@@ -389,6 +389,9 @@ uniform sampler2D tNascenteLive; // RGBA8 N×1: texel i = Nascente i of nascente
 uniform float uNascenteLiveCount;
 uniform sampler2D tSettleClear;  // RGBA8 2048×1024: settlement clearing discs (core/settleClear.ts)
 uniform float uSettleClear;      // 0 = no data
+// ---- M2a hooks (docs/M2-SPEC.md §7) ----
+uniform sampler2D tSimOccupation; // RG8 1024×512 NEAREST: occupier = R + 256·G (0 = free), render-political
+uniform float uOccupation;        // 0 = no occupation data (default)
 
 #define TK_SIM_W 1024.0
 #define TK_SIM_H 512.0
@@ -401,6 +404,12 @@ ivec2 simCell(vec2 ll) {
 }
 // Owner polity id at a cell (0 = none).
 float simOwnerAt(ivec2 c) { vec4 f = texelFetch(tSimField, c, 0); return floor(f.r * 255.0 + 0.5) + 256.0 * floor(f.g * 255.0 + 0.5); }
+// M2a: occupier polity id at a cell (0 = not occupied). Cheap early-out while uOccupation = 0.
+float simOccupierAt(ivec2 c) {
+  if (uOccupation < 0.5) return 0.0;
+  vec4 f = texelFetch(tSimOccupation, c, 0);
+  return floor(f.r * 255.0 + 0.5) + 256.0 * floor(f.g * 255.0 + 0.5);
+}
 // Palette colour (sRGB 0..1) of a polity id.
 vec4 simPolityColor(float id) { return texelFetch(tSimPalette, ivec2(int(mod(id, 256.0)), int(floor(id / 256.0))), 0); }
 // Névoa de gesso: 0 painted … 1 bare white plaster. NO derivatives inside (usable in vertex shaders).

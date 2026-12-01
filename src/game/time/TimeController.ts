@@ -132,6 +132,9 @@ export class TimeController {
   private throttle: TimeThrottle | null = null;
   /** The clock never runs past this day (M1: the Silêncio, Year 0). */
   private endDay = Infinity;
+  /** M2a: GDD §2 "vel. máx. 1 durante a batalha" (null = no cap) and the speed to restore after it. */
+  private speedCap: Speed | null = null;
+  private speedBeforeCap: Speed | null = null;
 
   private readonly chronicleEntries: ChronicleEntry[] = [];
   private chronicleRev = 0;
@@ -181,7 +184,8 @@ export class TimeController {
 
   /** Set the speed; by default also resumes (tap a moon = choose speed and go). */
   setSpeed(speed: Speed, resume = true): void {
-    const s = Math.max(1, Math.min(5, Math.round(speed))) as Speed;
+    let s = Math.max(1, Math.min(5, Math.round(speed))) as Speed;
+    if (this.speedCap !== null && s > this.speedCap) s = this.speedCap;
     const previous = this.speed;
     if (s !== previous) {
       this.speed = s;
@@ -227,6 +231,38 @@ export class TimeController {
     if (!Number.isFinite(day)) return;
     this.day = Math.max(0, Math.min(day, this.endDay));
     this.lastAction.clear();
+    this.bus.emit("time", this.state);
+  }
+
+  /**
+   * M2a: cap the speed (GDD §2 "Batalha do seu exército: vel. máx. 1 durante a batalha"). The speed
+   * in force is lowered to the cap and restored when the cap is lifted (unless the player changed it).
+   */
+  setSpeedCap(cap: Speed | null): void {
+    if (cap === this.speedCap) return;
+    if (cap !== null) {
+      if (this.speedCap === null) this.speedBeforeCap = this.speed;
+      this.speedCap = cap;
+      if (this.speed > cap) this.setSpeed(cap, false);
+      return;
+    }
+    this.speedCap = null;
+    const back = this.speedBeforeCap;
+    this.speedBeforeCap = null;
+    if (back !== null && back > this.speed) this.setSpeed(back, false);
+  }
+
+  get maxSpeed(): Speed {
+    return this.speedCap ?? 5;
+  }
+
+  /**
+   * M2a breakpoints: move the clock back to `day` (the worker halted there; the clock had run ahead of
+   * it by ≤ MAX_LEAD_DAYS). Unlike setDay it keeps the anti-spam memory. Never moves forward.
+   */
+  rewindTo(day: number): void {
+    if (!Number.isFinite(day) || day >= this.day) return;
+    this.day = Math.max(0, day);
     this.bus.emit("time", this.state);
   }
 

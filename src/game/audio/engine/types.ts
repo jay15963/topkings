@@ -16,6 +16,13 @@ export interface AudioScene {
   lacuna?: number;
   /** M1: the Silêncio sweep, 0..1 while it runs (GameRoot's director); undefined/−1 = not begun. */
   silence?: number;
+  /**
+   * M2a: 0 (peace) .. 1 (the player's realm in a hard war): GDD §10 "guerra adensa percussão".
+   * GameRoot derives it from the snapshot's wars/weariness.
+   */
+  war?: number;
+  /** M2a: 0..1 a battle of the player is being fought (battle card open): drums, clash bed. */
+  battle?: number;
 }
 
 export interface AudioVolumes {

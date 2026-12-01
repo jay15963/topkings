@@ -18,8 +18,14 @@ import {
   simCellOf,
   simLatOf,
   simLonOf,
+  type BreakpointCategories,
   type ChronicleEvent,
+  type CrownApi,
+  type WarMode,
   type LineageId,
+  type OrderEnvelope,
+  type OrderRecord,
+  type OrderResult,
   type PolityId,
   type PolityInfo,
   type SettlementBlock,
@@ -32,6 +38,8 @@ import {
   type SocietyApi,
   type TerrainClass,
   type TransferFx,
+  type WarAlert,
+  type WarApi,
 } from "./types";
 import {
   createFogTracker,
@@ -45,6 +53,8 @@ import {
 } from "./world";
 import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
+import { createWar } from "./war";
+import { createCrown } from "./crown";
 
 /** Month start days of the year (GDD calendar; mirrors src/game/time/calendar.ts MONTH_START_DAY). */
 const MONTH_START = new Uint8Array(DAYS_PER_YEAR);
@@ -65,6 +75,8 @@ export interface SimulationOptions {
   societyFactory?: (world: SimWorldApi) => SocietyApi;
   /** Collect per-phase timings (harness). */
   profile?: boolean;
+  /** M2a: player orders to re-apply, each right before its `beforeDay` (deterministic replay). */
+  replay?: OrderRecord[];
 }
 
 /** Buffers the snapshot writer may reuse (returned by the main thread through "release"). */
@@ -86,6 +98,8 @@ export interface SnapshotOptions {
 /** Per-phase timings collected when `profile` is on (ms). */
 export interface SimProfile {
   influence: number[];
+  /** M2a: war.daily + crown.daily per day (ms). */
+  war: number[];
   yearly: number[];
   monthly: number[];
   snapshot: number[];
@@ -111,6 +125,9 @@ export class Simulation {
   readonly field: InfluenceFieldImpl;
   readonly startDay: number;
   readonly profile: SimProfile | null;
+  /** M2a: the military + economy machine (sim-war) and the will (sim-orders). */
+  readonly war: WarApi;
+  readonly crown: CrownApi;
 
   /** Events / transfers drained from the society since the last snapshot. */
   private pendingEvents: ChronicleEvent[] = [];
@@ -139,6 +156,17 @@ export class Simulation {
   private perfMsPerTick = 0;
   private now: () => number = () => 0;
   private worldDay = 0;
+  // ---- M2a: orders, breakpoints (docs/M2-SPEC.md §3) ----
+  /** Replay records not applied yet, sorted by (beforeDay, seq). */
+  private replay: OrderRecord[] = [];
+  private replayAt = 0;
+  private breakpoints = new Set<string>();
+  /** Day after which a breakpoint fired (-1 = none): advance() stops there until clearHalt(). */
+  private haltDay = -1;
+  private haltEvents: number[] = [];
+  private pendingAlerts: WarAlert[] = [];
+  private sentRoutesOnce = false;
+  private sentOccupationRev = -1;
 
   private constructor(opts: SimulationOptions, grid: SimGrid, field: InfluenceFieldImpl) {
     this.seedText = opts.seed.trim().toUpperCase() || "A7F3";
@@ -146,7 +174,7 @@ export class Simulation {
     this.grid = grid;
     this.field = field;
     this.startDay = Math.max(0, Math.floor(opts.startDay ?? 0));
-    this.profile = opts.profile ? { influence: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 } : null;
+    this.profile = opts.profile ? { influence: [], war: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 } : null;
     const dayOf = () => this.worldDay;
     const world: SimWorldApi = {
       grid,
@@ -158,6 +186,26 @@ export class Simulation {
       },
     };
     this.society = (opts.societyFactory ?? createSociety)(world);
+    const bridge = this.society.bridge ?? null;
+    // The war module reads diplomacy through the crown, which is created right after it.
+    let crownRef: CrownApi | null = null;
+    const diplomacy = {
+      atWar: (a: PolityId, b: PolityId) => crownRef?.atWar(a, b) ?? false,
+      warBetween: (a: PolityId, b: PolityId) => crownRef?.warBetween(a, b) ?? 0,
+      warsOf: (p: PolityId) => crownRef?.warsOf(p) ?? 0,
+      weariness: (p: PolityId) => crownRef?.weariness(p) ?? 0,
+      warMode: (w: number): WarMode => crownRef?.warMode(w) ?? "abstract",
+      get playerPolity() {
+        return crownRef?.playerPolity ?? 0;
+      },
+      get playerLineage() {
+        return crownRef?.playerLineage ?? 0;
+      },
+    };
+    this.war = createWar({ world, field, society: this.society, bridge, diplomacy });
+    this.crown = createCrown({ world, field, society: this.society, bridge, war: this.war });
+    crownRef = this.crown;
+    if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
     this.fog = createFogTracker(grid);
     this.labels = createLabelWriter();
   }
@@ -167,6 +215,8 @@ export class Simulation {
     const field = createInfluenceField(grid);
     const sim = new Simulation(opts, grid, field);
     sim.society.init();
+    sim.war.init();
+    sim.crown.init();
     if (sim.startDay > 0) {
       // Silent fast-forward (dev ?day=): history happens, notices are dropped.
       while (sim.day < sim.startDay - 1 && !sim.ended) sim.stepDay(sim.day + 1);
@@ -204,7 +254,7 @@ export class Simulation {
     const target = Math.min(Math.floor(toDay), SILENCE_DAY);
     const t0 = now();
     let n = 0;
-    while (this.day < target && !this.ended) {
+    while (this.day < target && !this.ended && this.haltDay < 0) {
       this.stepDay(this.day + 1);
       n++;
       if ((n & 3) === 0 && now() - t0 >= budgetMs) break;
@@ -216,51 +266,79 @@ export class Simulation {
     return n;
   }
 
-  /** One day in the fixed order of docs/M1-SPEC.md §2.3. */
+  /** One day in the fixed order of docs/M1-SPEC.md §2.3 + docs/M2-SPEC.md §2.3. */
   stepDay(d: number): void {
     const s = this.society;
     const prof = this.profile;
     this.worldDay = d;
+    // 0. M2a: replayed player orders recorded before this day (live orders were applied on arrival).
+    while (this.replayAt < this.replay.length && this.replay[this.replayAt].beforeDay <= d) {
+      const r = this.replay[this.replayAt++];
+      this.crown.submit({ seq: r.seq, order: r.order }, r.beforeDay);
+    }
     s.daily(d);
+    {
+      const t0 = prof ? this.now() : 0;
+      this.war.daily(d);
+      this.crown.daily(d);
+      if (prof) prof.war.push(this.now() - t0);
+    }
     if (d % INFLUENCE_EVERY_DAYS === 0) {
       const t0 = this.now();
       s.fillEmitters(this.field.sink());
       this.field.step(d);
       s.afterInfluence(d);
+      this.war.afterInfluence(d);
       const ms = this.now() - t0;
       this.perfMsPerTick = this.perfMsPerTick ? this.perfMsPerTick * 0.95 + ms * 0.05 : ms;
       if (prof) prof.influence.push(ms);
       this.ticksSinceSnapshot++;
-      this.drainSociety();
-    }
+      this.drainSociety(d);
+    } else if (this.breakpoints.size) this.drainSociety(d); // M2a: exact halts need the same day's events
     const doy = d % DAYS_PER_YEAR;
     if (MONTH_START[doy]) {
       const t0 = prof ? this.now() : 0;
       s.monthly(d);
+      this.war.monthly(d);
+      this.crown.monthly(d);
       if (prof) prof.monthly.push(this.now() - t0);
     }
     if (doy === 0) {
       const t0 = prof ? this.now() : 0;
       s.yearly(d);
-      const h = s.checksum(this.field.checksum(FNV_OFFSET)) >>> 0;
+      this.war.yearly(d);
+      this.crown.yearly(d);
+      // M2a modules fold after the society (the no-op stubs return h unchanged: M1 checksums hold).
+      const h = this.crown.checksum(this.war.checksum(s.checksum(this.field.checksum(FNV_OFFSET)))) >>> 0;
       this.lastChecksum = h;
       if (prof) prof.yearly.push(this.now() - t0);
       this.yearsSinceSnapshot++;
       this.yearsSinceCulture++;
       this.labelsDirty = true;
-      this.drainSociety();
+      this.drainSociety(d);
       this.day = d;
       this.onYear?.(START_YEAR_AS - d / DAYS_PER_YEAR, h);
     }
     this.day = d;
   }
 
-  private drainSociety(): void {
+  private drainSociety(day: number): void {
     const ev = this.society.drainEvents();
+    const bp = this.breakpoints;
+    const lineage = this.crown.playerLineage || this.followLineage;
     if (ev.length) {
       for (const e of ev) {
         this.pendingEvents.push(e);
         if (BIRTH_EVENT_TYPES.includes(e.type)) this.urgent = true;
+        if (bp.size && lineage && bp.has(e.category) && e.lineages.includes(lineage)) this.halt(day, e.id);
+      }
+    }
+    const al = this.war.drainAlerts();
+    if (al.length) {
+      for (const a of al) {
+        this.pendingAlerts.push(a);
+        this.urgent = true;
+        if (bp.has(a.category)) this.halt(day, 0);
       }
     }
     const tr = this.society.drainTransfers();
@@ -269,6 +347,41 @@ export class Simulation {
       this.urgent = true;
       this.labelsDirty = true;
     }
+  }
+
+  private halt(day: number, eventId: number): void {
+    if (this.haltDay < 0) this.haltDay = day;
+    if (eventId) this.haltEvents.push(eventId);
+    this.urgent = true;
+  }
+
+  // ---- M2a: orders and breakpoints (docs/M2-SPEC.md §3) ----
+
+  /**
+   * A player order arrives between two days (the worker handles messages only between slices, so the
+   * sim sits on a whole day): it takes effect before day `day + 1` and is recorded for replays.
+   */
+  submitOrder(env: OrderEnvelope): OrderResult {
+    if (this.ended) return { seq: env.seq, ok: false, reason: "ended", beforeDay: this.day + 1 };
+    const r = this.crown.submit(env, this.day + 1);
+    if (r.ok) this.urgent = true; // show the effect right away (even while paused)
+    return r;
+  }
+
+  /** Leis do Tempo categories that pause (from the main thread). View state: never changes WHAT happens. */
+  setBreakpoints(categories: BreakpointCategories): void {
+    this.breakpoints = new Set(categories);
+  }
+
+  /** The day a breakpoint fired and the events that fired it (null = running freely). */
+  get halted(): { day: number; eventIds: number[] } | null {
+    return this.haltDay < 0 ? null : { day: this.haltDay, eventIds: this.haltEvents };
+  }
+
+  /** The main thread handled the halt: days may run again. */
+  clearHalt(): void {
+    this.haltDay = -1;
+    this.haltEvents = [];
   }
 
   setFollow(polityId: PolityId): void {
@@ -454,14 +567,49 @@ export class Simulation {
       arrivals: s.arrivals ? s.arrivals() : [],
       follow: { polityId: this.followPolity, lineageId: this.followLineage },
       perf: { msPerDay: this.perfMsPerDay, msPerInfluenceTick: this.perfMsPerTick, lagDays: 0 },
+      ...this.crownSnapshot(take),
     };
     this.pendingEvents = [];
+    this.pendingAlerts = [];
     this.pendingTransfers = [];
     this.urgent = false;
     this.ticksSinceSnapshot = 0;
     this.yearsSinceSnapshot = 0;
     if (this.profile) this.profile.snapshot.push(this.now() - t0);
     return snap;
+  }
+
+  /**
+   * M2a snapshot fields (docs/M2-SPEC.md §3.2). The occupation plane travels only when it changed
+   * (and never while the stub's rev stays 0 after the first one is skipped: no dead 1 MB per snapshot).
+   */
+  private crownSnapshot(take: (bytes: number) => ArrayBuffer | null): Partial<SimSnapshot> {
+    const war = this.war;
+    const crown = this.crown;
+    let occupation: Uint16Array | null = null;
+    if (war.occupationRev !== 0 && war.occupationRev !== this.sentOccupationRev) {
+      const b = take(SIM_CELLS * 2);
+      if (b) {
+        occupation = new Uint16Array(b);
+        occupation.set(war.occupation);
+        this.sentOccupationRev = war.occupationRev;
+      }
+    }
+    const routes = war.drainRoutes(!this.sentRoutesOnce);
+    this.sentRoutesOnce = true;
+    const player = crown.playerPolity;
+    return {
+      armies: war.armies(crown.playerLineage || this.followLineage),
+      armyRoutes: routes,
+      battles: war.battles(),
+      sieges: war.sieges(),
+      wars: crown.wars(),
+      alerts: this.pendingAlerts,
+      peaceOffers: crown.peaceOffers(),
+      occupation,
+      realm: player ? war.economy(player) : null,
+      dynasty: crown.dynasty(),
+    };
   }
 
   /** Settlements for queries (cached per day; never the transferred block). */
@@ -524,6 +672,12 @@ export class Simulation {
         return { kind: "legacy", score: this.society.legacy(q.lineageId) };
       case "stats":
         return { kind: "stats", stats: { ...this.society.stats(), checksum: this.lastChecksum } };
+      case "route":
+        return { kind: "route", plan: this.war.plan({ armyId: q.armyId, toLon: q.toLon, toLat: q.toLat }, Math.max(0, this.day)) };
+      case "realm":
+        return { kind: "realm", economy: this.war.economy(q.id) };
+      case "orderLog":
+        return { kind: "orderLog", log: this.crown.orderLog().slice() };
     }
   }
 }

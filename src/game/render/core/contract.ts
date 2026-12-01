@@ -20,9 +20,11 @@ import type {
 } from "three";
 import type { CameraState, TimeState, ZoomBand } from "../../core/types";
 import type { WorldAssets } from "../../world/types";
-import type { LineageId, MapMode, PolityId, SimSnapshot, SimStatic } from "../../sim/types";
+import type { ArmyId, LineageId, MapMode, PolityId, RoutePlan, SimSnapshot, SimStatic } from "../../sim/types";
+import type { UnitPickRegistry } from "./picking";
 
 import { project } from "./projection";
+export { UnitPickRegistry, UNIT_PICK_RADIUS_PX } from "./picking";
 
 export * from "./projection";
 export * from "./clock";
@@ -178,6 +180,14 @@ export interface SharedUniforms {
   /** Settlement clearing discs (lead, core/settleClear.ts): trees never grow in towns. uSettleClear 0 = off. */
   tSettleClear: U<Texture>;
   uSettleClear: U<number>;
+
+  // ---- M2a hooks (docs/M2-SPEC.md §7). Defaults are no-ops; owners only SET values. ----
+  /**
+   * Occupation (render-political uploads SimSnapshot.occupation here): RG8 1024x512 NEAREST, occupier =
+   * R + 256*G (0 = free). GLSL simOccupierAt(ivec2). uOccupation = 1 once data exists (0 = skip).
+   */
+  tSimOccupation: U<Texture>;
+  uOccupation: U<number>;
   // Data textures (see WorldTextures for packing; GLSL accessors in WORLD_DATA_GLSL)
   tElevation: U<DataTexture>;
   tSurface: U<DataTexture>;
@@ -259,6 +269,16 @@ export interface SimFeed {
   readonly silence: number;
   /** Real seconds since the latest snapshot arrived (for easing borders between snapshots). */
   readonly sinceSnapshot: number;
+
+  // ---- M2a (docs/M2-SPEC.md §7) ----
+  /** The player's realm (dynasty), 0 = spectator / not chosen: political draws its gold border accent. */
+  readonly playerPolity: PolityId;
+  /** Unit selected in the HUD (ring + ZOC disc + its route), 0 = none. */
+  readonly selectedArmy: ArmyId;
+  /** Route preview to draw (tap destination → curve + ETA + coloured segments), null = none. */
+  readonly routePreview: RoutePlan | null;
+  /** Game day of the main clock (fractional): units extrapolate along their routes between snapshots. */
+  readonly clockDay: number;
 }
 
 /** Given to factories once. */
@@ -270,6 +290,8 @@ export interface LayerContext {
   reducedMotion: boolean;
   /** M1: the simulation feed (always present; snapshot null until the worker is ready). */
   sim: SimFeed;
+  /** M2a: register drawn units here every update (WorldRenderer answers taps with it). */
+  picks: UnitPickRegistry;
 }
 
 /**
@@ -327,7 +349,33 @@ export const RENDER_ORDER = {
   lacuna: 72,
   /** Year-0 sweep: line of white light, gold leaf peeling up. */
   silence: 85,
+  // ---- M2a ----
+  /** Route ribbons / preview splines draped on the ground (below miniatures). */
+  routes: 19,
+  /** Army miniatures, colonist wagons, siege tent rings (opaque; fixed km size). */
+  armies: 27,
+  /** Battle bubble dome, dust, Tormenta cloud / Tremor crack, siege fires. */
+  battleFx: 49,
 } as const;
+
+/**
+ * Unit scale (GDD §3/§9, user rule 2026-11-29): units have a FIXED km size up to UNIT_BOOST_FROM_WIDTH_KM
+ * of view width; only beyond it they grow slightly (≤ UNIT_BOOST_MAX) to stay readable — always small,
+ * and always smaller than an aldeia (cities/layout.ts STAGE_FOOTPRINT_KM[1] = 5 km; a camp is 3 km).
+ * Past UNIT_PIN_FROM_WIDTH_KM (Atlas) the miniature is not enlarged further: units read through the
+ * screen-space standard pin + strength plate only (UI elements, not structures).
+ * Hit targets are screen-space (UNIT_PICK_RADIUS_PX), never a reason to enlarge the miniature.
+ */
+export const UNIT_BASE_KM = 3;
+export const UNIT_BOOST_FROM_WIDTH_KM = 1500;
+export const UNIT_BOOST_MAX = 1.5;
+/** View width (km) beyond which units are drawn as a screen-space standard pin + plate (miniature hidden). */
+export const UNIT_PIN_FROM_WIDTH_KM = 5000;
+/** Scale factor for a unit miniature at a given visible width (1 = its fixed km size). */
+export function unitScale(widthKm: number): number {
+  if (widthKm <= UNIT_BOOST_FROM_WIDTH_KM) return 1;
+  return Math.min(UNIT_BOOST_MAX, Math.pow(widthKm / UNIT_BOOST_FROM_WIDTH_KM, 0.35));
+}
 
 /** Altitude of the night veil (sky plane) as a fraction of the camera height (atmosphere uses it). */
 export const SKY_VEIL_ALT_FACTOR = 0.3;

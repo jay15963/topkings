@@ -11,6 +11,8 @@ import * as THREE from "three";
 import type { CameraState, SceneStats, TimeState, ZoomBand } from "../core/types";
 import type { WorldData } from "../world/WorldData";
 import type { FrameInfo, LayerContext, PostPipeline, Quality, RenderLayer, SharedUniforms, SimFeed } from "./core/contract";
+import { UnitPickRegistry } from "./core/picking";
+import type { RoutePlan } from "../sim/types";
 import { FIELD_FLAG, SIM_W, type MapMode, type SimSnapshot, type SimStatic } from "../sim/types";
 import {
   DAY_SECONDS,
@@ -35,8 +37,8 @@ export interface WorldRendererOptions {
   onBandChange?: (band: ZoomBand, previous: ZoomBand) => void;
   onCamera?: (camera: CameraState) => void;
   reducedMotion?: boolean;
-  /** M1: single tap/click on the map (no drag) at a ground point. */
-  onTap?: (lon: number, lat: number, clientX: number, clientY: number) => void;
+  /** M1: single tap/click on the map (no drag) at a ground point. M2a: `unitId` = unit under the finger (0 = none). */
+  onTap?: (lon: number, lat: number, clientX: number, clientY: number, unitId: number) => void;
   /** M1: a snapshot is no longer needed by any layer: return its buffers to the worker pool. */
   onSnapshotRelease?: (snapshot: SimSnapshot) => void;
 }
@@ -49,6 +51,10 @@ export interface SimViewState {
   followLineage: number;
   selectedPolity: number;
   silence: number;
+  // M2a
+  playerPolity: number;
+  selectedArmy: number;
+  routePreview: RoutePlan | null;
 }
 
 /** Mutable implementation of the read-only SimFeed contract. */
@@ -145,7 +151,13 @@ export class WorldRenderer {
     selectedPolity: 0,
     silence: 0,
     sinceSnapshot: 0,
+    playerPolity: 0,
+    selectedArmy: 0,
+    routePreview: null,
+    clockDay: 0,
   };
+  /** M2a: drawn units for taps (the armies layer fills it every update). */
+  private readonly picks = new UnitPickRegistry();
   /** True once a rendered frame has run every layer's update() with the current snapshot. */
   private snapshotConsumed = true;
   private onSnapshotRelease?: (snapshot: SimSnapshot) => void;
@@ -230,7 +242,7 @@ export class WorldRenderer {
     this.uniforms.tSettleClear.value = this.settleClear.texture;
     this.rig = new CameraRig(canvas, {
       onTwoFingerTap: () => opts.onTwoFingerTap?.(),
-      onTap: (lon, lat, cx, cy) => opts.onTap?.(lon, lat, cx, cy),
+      onTap: (lon, lat, cx, cy) => opts.onTap?.(lon, lat, cx, cy, this.pickUnitAt(cx, cy)),
       reducedMotion: this.reducedMotion,
       groundY: (x, z) => this.groundYAt(x, z),
     });
@@ -241,6 +253,7 @@ export class WorldRenderer {
       quality: this.quality,
       reducedMotion: this.reducedMotion,
       sim: this.simFeed,
+      picks: this.picks,
     };
     this.onSnapshotRelease = opts.onSnapshotRelease;
     this.terrain = new TerrainLayer(this.ctx);
@@ -337,6 +350,7 @@ export class WorldRenderer {
     this.writeUniforms(fdt, time, paused);
     this.writeView();
     this.simFeed.sinceSnapshot += fdt;
+    this.simFeed.clockDay = time.day;
     this.uniforms.uSilence.value = this.simFeed.silence;
 
     for (const l of this.layers) {
@@ -395,6 +409,28 @@ export class WorldRenderer {
   /** View-side sim state (map mode, reveal, follow, selection, Silêncio progress). Partial updates. */
   setSimView(v: Partial<SimViewState>): void {
     Object.assign(this.simFeed, v);
+  }
+
+  /**
+   * M2a: the unit drawn under a client point (screen-space radius, every wrap copy), 0 = none. Own units
+   * win over foreign ones; a repeated tap on a stack cycles from the currently selected unit (§9.3).
+   */
+  pickUnitAt(clientX: number, clientY: number): number {
+    if (!this.picks.count) return 0;
+    const feed = this.simFeed;
+    const player = feed.playerPolity;
+    const armies = feed.snapshot?.armies;
+    const isOwn = player && armies ? (id: number) => armies.some((a) => a.id === id && a.polityId === player) : undefined;
+    return this.picks.pick(
+      this.rig.camera,
+      this.canvas.getBoundingClientRect(),
+      clientX,
+      clientY,
+      this.frame.view.wrapOffsets,
+      undefined,
+      isOwn,
+      feed.selectedArmy,
+    );
   }
 
   /** Read-only view of the feed (UI/debug). */
@@ -788,6 +824,10 @@ function mergeOneShots(prev: SimSnapshot, next: SimSnapshot): void {
   if (prev.events.length) next.events = prev.events.concat(next.events);
   if (next.fog === null && prev.fog !== null) next.fog = prev.fog.slice();
   if (next.culture === null && prev.culture !== null) next.culture = prev.culture.slice();
+  // M2a one-shots / deltas: routes (render caches them by armyId), alerts, the occupation plane.
+  if (prev.armyRoutes?.length) next.armyRoutes = prev.armyRoutes.concat(next.armyRoutes ?? []);
+  if (prev.alerts?.length) next.alerts = prev.alerts.concat(next.alerts ?? []);
+  if (!next.occupation && prev.occupation) next.occupation = prev.occupation.slice();
   const d = prev.dirty;
   if (!d || prev.field.length !== next.field.length) return;
   const bits = FIELD_FLAG.flipped | FIELD_FLAG.transfer;

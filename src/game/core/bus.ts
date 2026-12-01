@@ -1,12 +1,19 @@
 import type { CameraState, Notice, PauseReason, SfxName, Speed, TimeState, ZoomBand } from "./types";
 import type {
+  ArmyId,
+  BattleId,
   ChronicleEvent,
   LineageId,
   MapMode,
+  Order,
+  OrderResult,
   PolityId,
+  RoutePlan,
+  SiegeId,
   SimSnapshot,
   SimStatic,
   TransferFx,
+  WarAlert,
 } from "../sim/types";
 
 /** All cross-module events. Add new ones here; never emit untyped strings. */
@@ -47,8 +54,11 @@ export interface GameEvents {
   revealWorld: { reveal: boolean };
   /** UI (toggle / key M) → all: political map mode. */
   mapMode: { mode: MapMode };
-  /** Renderer → all: a single tap/click on the map (no drag). UI decides (civ card, follow pick). */
-  mapTap: { lon: number; lat: number; clientX: number; clientY: number };
+  /**
+   * Renderer → all: a single tap/click on the map (no drag). UI decides (civ card, follow pick).
+   * M2a: `unitId` = the army/colonist column under the finger (renderer pick registry), 0 = none.
+   */
+  mapTap: { lon: number; lat: number; clientX: number; clientY: number; unitId?: ArmyId };
   /** Open (polityId > 0) or close (0) the civ card. */
   civSelect: { polityId: PolityId };
   /** UI → HUD: open/close the Chronicle panel (key C, TopBar button, notice long-press). */
@@ -60,6 +70,21 @@ export interface GameEvents {
   silence: { phase: "begin" | "sweep" | "end"; t: number };
   /** The worker cannot keep up: the clock is throttled (effective days/s shown by the Astrolábio). */
   simLag: { lagDays: number; effectiveDaysPerSecond: number };
+
+  // ---- M2a (A Coroa) — docs/M2-SPEC.md §8. ----
+  /** UI → GameRoot → worker: a player order (GameRoot forwards to SimClient.order). */
+  order: { order: Order };
+  /** GameRoot → all: the worker's answer to an order (UI ink note, audio orderGiven/orderRejected). */
+  orderResult: OrderResult;
+  /** UI → renderer/all: select a unit (0 = none). The renderer rings it and shows its ZOC. */
+  armySelect: { armyId: ArmyId };
+  /** UI → renderer: route preview to draw (null = clear). Comes from SimClient.query({kind:"route"}). */
+  routePreview: { plan: RoutePlan | null };
+  /** GameRoot → UI: open the battle / siege card (auto on a player battle; also by tapping a bubble). */
+  battleOpen: { battleId: BattleId };
+  siegeOpen: { siegeId: SiegeId };
+  /** GameRoot → all: a player alert arrived (also reported as a notice through the Leis do Tempo). */
+  warAlert: WarAlert;
 }
 
 type Handler<T> = (payload: T) => void;

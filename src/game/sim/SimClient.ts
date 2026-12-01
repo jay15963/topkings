@@ -16,7 +16,18 @@ import {
   type EndedMsg,
   type WorkerToMain,
 } from "./protocol";
-import type { PolityId, PolityInfo, SimQuery, SimQueryResult, SimSnapshot, SimStatic } from "./types";
+import type {
+  BreakpointCategories,
+  Order,
+  OrderRecord,
+  OrderResult,
+  PolityId,
+  PolityInfo,
+  SimQuery,
+  SimQueryResult,
+  SimSnapshot,
+  SimStatic,
+} from "./types";
 import { snapshotTransferables } from "./protocol";
 
 export interface SimClientOptions {
@@ -25,6 +36,8 @@ export interface SimClientOptions {
   /** Deploy base path (NEXT_PUBLIC_BASE_PATH). */
   basePath: string;
   startDay?: number;
+  /** M2a: player orders to replay (deterministic; dev `?replay=`). */
+  replay?: OrderRecord[];
 }
 
 type Fn<T> = (v: T) => void;
@@ -54,6 +67,12 @@ export class SimClient {
   private lastSent = -1;
   /** Last full PolityInfo per id (the worker sends unchanged identities as compact deltas). */
   private polityCache = new Map<number, PolityInfo>();
+  // ---- M2a: orders and breakpoints ----
+  private nextSeq = 1;
+  private orderWaiters = new Map<number, (r: OrderResult) => void>();
+  private orderFns = new Set<Fn<OrderResult>>();
+  private haltFns = new Set<Fn<{ day: number; eventIds: number[] }>>();
+  private breakpoints: BreakpointCategories = [];
 
   constructor(private readonly opts: SimClientOptions) {
     this.seed = opts.seed;
@@ -88,7 +107,15 @@ export class SimClient {
       // A worker that dies before its first snapshot must not hold the clock (GameRoot waits for ready).
       if (!this.ready) this.fatal = e.message || "worker failed to start";
     };
-    this.post({ type: "init", protocol: SIM_PROTOCOL_VERSION, seed: this.opts.seed, basePath: this.opts.basePath, startDay: this.opts.startDay });
+    this.post({
+      type: "init",
+      protocol: SIM_PROTOCOL_VERSION,
+      seed: this.opts.seed,
+      basePath: this.opts.basePath,
+      startDay: this.opts.startDay,
+      replay: this.opts.replay,
+    });
+    if (this.breakpoints.length) this.post({ type: "setBreakpoints", categories: this.breakpoints });
   }
 
   /** Forward the clock (call every frame with time.state.day). Cheap: only posts when the whole day changed. */
@@ -134,6 +161,47 @@ export class SimClient {
     this.post({ type: "setView", wantCulture: v.wantCulture });
   }
 
+  // ---- M2a (docs/M2-SPEC.md §3) ----
+
+  /**
+   * Send a player order. It takes effect at the worker's next day boundary (also while paused) and
+   * is recorded for replays. Resolves with the validation result (ok / reason pt-BR via ORDER_REJECT_TEXT).
+   */
+  order(order: Order): Promise<OrderResult> {
+    const seq = this.nextSeq++;
+    return new Promise((resolve) => {
+      if (!this.worker || !this.ready) return resolve({ seq, ok: false, reason: "invalid", beforeDay: 0 });
+      this.orderWaiters.set(seq, resolve);
+      this.post({ type: "order", env: { seq, order } });
+    });
+  }
+
+  /** Every order result (UI feedback, audio). */
+  onOrderResult(fn: Fn<OrderResult>): () => void {
+    this.orderFns.add(fn);
+    return () => this.orderFns.delete(fn);
+  }
+
+  /** Leis do Tempo categories that pause: the worker halts exactly on the day such an event happens. */
+  setBreakpoints(categories: BreakpointCategories): void {
+    const same = categories.length === this.breakpoints.length && categories.every((c) => this.breakpoints.includes(c));
+    if (same) return;
+    this.breakpoints = categories.slice();
+    this.post({ type: "setBreakpoints", categories: this.breakpoints });
+  }
+
+  /** The worker stopped on a breakpoint day. The handler pauses/rewinds the clock, then calls haltAck(). */
+  onHalted(fn: Fn<{ day: number; eventIds: number[] }>): () => void {
+    this.haltFns.add(fn);
+    return () => this.haltFns.delete(fn);
+  }
+
+  /** The halt was handled (clock paused and set to `day + 1`, or left running): the worker may go on. */
+  haltAck(day: number): void {
+    this.lastSent = Math.min(this.lastSent, day);
+    this.post({ type: "haltAck" });
+  }
+
   query(query: SimQuery): Promise<SimQueryResult> {
     return new Promise((resolve) => {
       if (!this.worker) return resolve(fallbackResult(query));
@@ -174,6 +242,10 @@ export class SimClient {
   /** Stop the worker and drop every listener. In-flight queries settle with their fallback result. */
   dispose(): void {
     for (const settle of this.pending.values()) settle(null);
+    for (const [seq, settle] of this.orderWaiters) settle({ seq, ok: false, reason: "invalid", beforeDay: 0 });
+    this.orderWaiters.clear();
+    this.orderFns.clear();
+    this.haltFns.clear();
     this.worker?.terminate();
     this.worker = null;
     this.readyFns.clear();
@@ -258,6 +330,17 @@ export class SimClient {
         this.ended = msg;
         for (const fn of this.endFns) fn(msg);
         break;
+      case "orderResult": {
+        const w = this.orderWaiters.get(msg.result.seq);
+        this.orderWaiters.delete(msg.result.seq);
+        w?.(msg.result);
+        for (const fn of this.orderFns) fn(msg.result);
+        break;
+      }
+      case "halted":
+        this.simDay = Math.max(this.simDay, msg.day);
+        for (const fn of this.haltFns) fn(msg);
+        break;
       case "error":
         if (msg.fatal) this.fatal = msg.message;
         console.error(`[sim] worker ${msg.fatal ? "fatal " : ""}error: ${msg.message}`);
@@ -281,5 +364,11 @@ function fallbackResult(q: SimQuery): SimQueryResult {
         kind: "stats",
         stats: { day: 0, polities: { band: 0, tribe: 0, chiefdom: 0, kingdom: 0, empire: 0 }, births: {}, settlements: [], pop: 0, checksum: 0 },
       };
+    case "route":
+      return { kind: "route", plan: { ok: false, points: [], pointKm: [], segments: [], totalKm: 0, etaDays: -1, arriveDay: -1 } };
+    case "realm":
+      return { kind: "realm", economy: null };
+    case "orderLog":
+      return { kind: "orderLog", log: [] };
   }
 }

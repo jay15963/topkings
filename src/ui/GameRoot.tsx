@@ -15,7 +15,8 @@ import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
 import { arrivalSfx, noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
 import { SimClient } from "@/game/sim/SimClient";
-import { BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W } from "@/game/sim/types";
+import { BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, type SimSnapshot } from "@/game/sim/types";
+import { NOTICE_CATEGORIES } from "@/game/time/TimeController";
 import { BASE_PATH } from "@/game/core/paths";
 import { registerServiceWorker } from "@/game/pwa/registerSW";
 import TitleScreen from "./TitleScreen";
@@ -27,6 +28,7 @@ import CivCard from "./hud/CivCard";
 import MapModeToggle from "./hud/MapModeToggle";
 import FollowOnboarding from "./hud/FollowOnboarding";
 import Year0Screen from "./hud/Year0Screen";
+import CrownHud from "./hud/crown/CrownHud";
 import { exposeDebugHandle } from "./hud/hudStore";
 import { attachSimHud } from "./hud/simHud";
 import { capitalizePeopleNames, rememberArrivalPeople } from "./hud/peopleNames";
@@ -107,6 +109,26 @@ class RevealMeter {
     this.lastAt = nowS;
     return Math.max(0, Math.min(1, a));
   }
+}
+
+/**
+ * M2a "A Coroa" view state derived from a snapshot (docs/M2-SPEC.md §8): the player's realm, whether
+ * one of its armies is fighting (GDD §2 "vel. máx. 1 durante a batalha") and how hard the war is
+ * (music: "guerra adensa percussão").
+ */
+function crownView(s: SimSnapshot): { player: number; fighting: boolean; war: number } {
+  const d = s.dynasty;
+  const player = d && d.status === "ruling" ? d.polityId : 0;
+  if (!player) return { player: 0, fighting: false, war: 0 };
+  let fighting = false;
+  for (const b of s.battles ?? [])
+    if (b.state === "fighting" && (b.attacker.polityIds.includes(player) || b.defender.polityIds.includes(player))) fighting = true;
+  let war = 0;
+  for (const w of s.wars ?? []) {
+    const weary = w.attackers.includes(player) ? w.weariness[0] : w.defenders.includes(player) ? w.weariness[1] : -1;
+    if (weary >= 0) war = Math.max(war, 0.5 + 0.5 * weary);
+  }
+  return { player, fighting, war };
 }
 
 /** World seed: ?seed=A7F3, else a fresh 4-hex seed (main-thread randomness is fine: the sim only sees the text). */
@@ -208,6 +230,8 @@ export default function GameRoot() {
     const sfxGate = new SfxGate();
     const revealMeter = new RevealMeter();
     let silenceT = -1;
+    // M2a: player realm (0 = M1 spectator mode), war intensity for the music, battle in progress.
+    let crown = { player: 0, fighting: false, war: 0 };
     // Dev/screenshots: ?silencehold=0.45 freezes the Silêncio sweep at that point (never reaches the end).
     const holdRaw = Number(new URLSearchParams(window.location.search).get("silencehold") ?? "");
     const silenceHold = process.env.NODE_ENV !== "production" && holdRaw > 0 && holdRaw < 1 ? holdRaw : 1;
@@ -219,7 +243,7 @@ export default function GameRoot() {
         onTwoFingerTap: () => time.togglePause("user"),
         onBandChange: (band, previous) => bus.emit("bandChange", { band, previous }),
         onCamera: (camera) => bus.emit("camera", camera),
-        onTap: (lon, lat, clientX, clientY) => bus.emit("mapTap", { lon, lat, clientX, clientY }),
+        onTap: (lon, lat, clientX, clientY, unitId) => bus.emit("mapTap", { lon, lat, clientX, clientY, unitId }),
         onSnapshotRelease: (s) => sim.release(s),
         reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       });
@@ -277,9 +301,42 @@ export default function GameRoot() {
             if (n) time.report(n);
           }
           for (const t of transfers) bus.emit("transfer", t);
+          // ---- M2a: the crown (docs/M2-SPEC.md §8) ----
+          const cv = crownView(s);
+          if (cv.player !== crown.player) {
+            renderer?.setSimView({ playerPolity: cv.player });
+            // Exact auto-pause only once the player governs (M1 spectator mode keeps its behaviour).
+            sim.setBreakpoints(cv.player ? NOTICE_CATEGORIES.filter((c) => time.lawFor(c) === "pause") : []);
+          }
+          if (cv.fighting !== crown.fighting) time.setSpeedCap(cv.fighting ? 1 : null);
+          crown = cv;
+          for (const a of s.alerts ?? []) {
+            bus.emit("warAlert", a);
+            time.report({
+              category: a.category,
+              title: a.title,
+              body: a.body,
+              lon: a.lon,
+              lat: a.lat,
+              sourceKey: `war:${a.kind}:${a.armyId || a.siegeId || a.battleId}`,
+              kind: a.kind,
+            });
+            if (a.kind === "battleStarted" && a.battleId) bus.emit("battleOpen", { battleId: a.battleId });
+            if ((a.kind === "siegeStarted" || a.kind === "besieged") && a.siegeId) bus.emit("siegeOpen", { siegeId: a.siegeId });
+          }
           // The cloud sea opening: wind and paper, at most every REVEAL_GAP_S, sized by the opening.
           const reveal = revealMeter.take(nowS);
           if (reveal !== null && silenceT === -1) audio.play("reveal", { amount: reveal });
+        }),
+        // M2a breakpoints: the worker stopped exactly on the day of a pausing event. If that pause
+        // happened, bring the clock (which may have run ≤ MAX_LEAD_DAYS ahead) back to that day.
+        sim.onHalted(({ day }) => {
+          if (time.state.paused) time.rewindTo(day + 1);
+          sim.haltAck(day);
+        }),
+        sim.onOrderResult((r) => bus.emit("orderResult", r)),
+        time.onLawsChange(() => {
+          if (crown.player) sim.setBreakpoints(NOTICE_CATEGORIES.filter((c) => time.lawFor(c) === "pause"));
         }),
         sim.onLag(({ lagDays }) =>
           bus.emit("simLag", { lagDays, effectiveDaysPerSecond: time.state.effectiveDaysPerSecond }),
@@ -330,6 +387,8 @@ export default function GameRoot() {
             mountainFraction: s.mountainFraction,
             lacuna: sim.latest?.clock.lacuna ?? 0,
             silence: silenceT >= 0 ? silenceT : silenceT === -2 ? 1 : undefined,
+            war: crown.war,
+            battle: crown.fighting ? 1 : 0,
           });
         }
         raf = requestAnimationFrame(frame);
@@ -385,8 +444,17 @@ export default function GameRoot() {
           return;
         }
         const id = polityId || sim.static?.followCandidates[0]?.polityId || 0;
-        if (id) sim.setFollow(id);
+        if (id) {
+          sim.setFollow(id);
+          // M2a: the followed band becomes the player's dynasty (GDD §0 "M1 sem dinastia": "Na M2 o
+          // bando acompanhado vira a dinastia"). Rejected harmlessly by the stub crown.
+          void sim.order({ kind: "foundDynasty", polityId: id });
+        }
       }),
+      // ---- M2a ----
+      bus.on("order", ({ order }) => void sim.order(order)),
+      bus.on("armySelect", ({ armyId }) => rendererRef.current?.setSimView({ selectedArmy: armyId })),
+      bus.on("routePreview", ({ plan }) => rendererRef.current?.setSimView({ routePreview: plan })),
       bus.on("revealWorld", ({ reveal }) => {
         sim.setReveal(reveal);
         rendererRef.current?.setSimView({ reveal });
@@ -477,6 +545,7 @@ export default function GameRoot() {
           <CivCard bus={bus} sim={sim} />
           <FollowOnboarding bus={bus} sim={sim} />
           <Year0Screen bus={bus} sim={sim} />
+          <CrownHud bus={bus} sim={sim} time={time} />
         </div>
       )}
       {phase !== "playing" && (

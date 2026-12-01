@@ -244,6 +244,9 @@ export function EventGlyph({ kind, category = "distant", paint }: { kind?: strin
           <path d="M-11 10.6 L10 10.6" stroke={paint} strokeWidth={0.9} />
         </g>
       );
+    default:
+      // M2a event types (war, dynasty, sieges…): ui-audio draws their own glyphs (docs/M2-SPEC.md §9).
+      return <CategoryGlyph category={category} paint={paint} />;
   }
 }
 

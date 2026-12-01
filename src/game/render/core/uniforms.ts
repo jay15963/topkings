@@ -66,6 +66,9 @@ export function createSharedUniforms(tex: WorldTextures, reducedMotion: boolean)
     uNascenteLiveCount: { value: 0 },
     tSettleClear: { value: tex1(0, 0, 0, 0) },
     uSettleClear: { value: 0 },
+    // M2a hooks: no-op defaults
+    tSimOccupation: { value: tex1(0, 0, 0, 0) },
+    uOccupation: { value: 0 },
     tElevation: { value: tex.elevation },
     tSurface: { value: tex.surface },
     tAux: { value: tex.aux },

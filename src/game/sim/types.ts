@@ -11,6 +11,24 @@ import type { RascunhoKind } from "../core/names";
 
 export type { RascunhoKind };
 
+// M2a "A Coroa" contracts live in ./crownTypes (docs/M2-SPEC.md §4); import them from here.
+export * from "./crownTypes";
+import type {
+  ArmyInfo,
+  ArmyRoute,
+  BattleInfo,
+  DynastyInfo,
+  OrderRecord,
+  PeaceOffer,
+  RealmEconomy,
+  RoutePlan,
+  RouteQuery,
+  SiegeInfo,
+  SocietyBridge,
+  WarAlert,
+  WarInfo,
+} from "./crownTypes";
+
 // ---------------------------------------------------------------------------------------------
 // Grid
 // ---------------------------------------------------------------------------------------------
@@ -554,7 +572,29 @@ export type ChronicleEventType =
   | "nascenteRelit"
   | "lacuna"
   | "minguante"
-  | "silence";
+  | "silence"
+  // ---- M2a "A Coroa" (docs/M2-SPEC.md §4.6) ----
+  /** The player's dynasty is founded (ceremony "Nasce um povo"). */
+  | "dynastyFounded"
+  /** The ruler of the player's house died (Leis do Tempo: succession). */
+  | "rulerDied"
+  /** The heir takes the throne. */
+  | "rulerCrowned"
+  /** The dynasty follows its heir into another polity of the lineage (realm split / fell). */
+  | "heirFollowed"
+  /** No polity of the lineage is left: the house ends (GDD §5 "Fim só quando a linhagem se extingue"). */
+  | "lineageExtinct"
+  | "warDeclared"
+  | "peace"
+  /** A battle ended (named landmark: "Batalha do Vau Cinzento"). */
+  | "battle"
+  | "siegeBegan"
+  | "siegeFell"
+  | "siegeLifted"
+  /** Colonists founded an aldeia for their realm. */
+  | "colonyFounded"
+  /** A Prodígio was worked (Tormenta, Tremor). */
+  | "prodigy";
 
 export type CauseKind =
   | "overpopulation"
@@ -570,7 +610,12 @@ export type CauseKind =
   | "tribute"
   | "growth"
   | "faith"
-  | "fate";
+  | "fate"
+  // ---- M2a ----
+  | "war"
+  | "siege"
+  | "treaty"
+  | "succession";
 
 export interface ChronicleCause {
   kind: CauseKind;
@@ -659,10 +704,12 @@ export const FIELD_FLAG = {
   flipped: 8,
   /** Owner changed by an instant political transfer (secession → crack, union → stamp). */
   transfer: 16,
-  /** Reserved for M2 occupation stripes. */
+  /** M2a: occupied by an enemy at war (occupier id in SimSnapshot.occupation), set/cleared by sim-war. */
   occupied: 32,
   /** Restless: the settlement owning this basin is fermenting (prenúncio glow). */
   unrest: 64,
+  /** M2a: plundered land ("terra saqueada fica esgotada", GDD §7), set/cleared by sim-war. */
+  ravaged: 128,
 } as const;
 
 /** Map modes (GDD §2 keyboard M; HUD toggle). */
@@ -769,6 +816,27 @@ export interface SimSnapshot {
   follow: { polityId: PolityId; lineageId: LineageId };
   /** Perf: mean worker ms per simulated day over the last second, and backlog in days. */
   perf: { msPerDay: number; msPerInfluenceTick: number; lagDays: number };
+
+  // ---- M2a "A Coroa" (docs/M2-SPEC.md §3.2). Optional: fakes and stand-ins may omit them. ----
+  /** Every live unit (armies + colonist columns), sorted by id. ArmyInfo.seen (view only) marks what the player sees. */
+  armies?: ArmyInfo[];
+  /** Routes whose rev changed since the previous snapshot (all of them in the first snapshot). */
+  armyRoutes?: ArmyRoute[];
+  /** Active battles (and ones that ended since the previous snapshot, state "ended", once). */
+  battles?: BattleInfo[];
+  /** Active sieges (fallen/lifted ones once). */
+  sieges?: SiegeInfo[];
+  wars?: WarInfo[];
+  /** Player alerts since the previous snapshot (battle started, army arrived…), oldest first. One-shot. */
+  alerts?: WarAlert[];
+  /** Offers waiting for the player's answer (decision). */
+  peaceOffers?: PeaceOffer[];
+  /** Occupier polity per cell, Uint16 SIM_W×SIM_H (transferred, pooled) — null = unchanged. */
+  occupation?: Uint16Array | null;
+  /** The player's realm economy (null before a dynasty). */
+  realm?: RealmEconomy | null;
+  /** The player's dynasty (null = M1 spectator mode / not chosen). */
+  dynasty?: DynastyInfo | null;
 }
 
 /** Static world info sent once with "ready". */
@@ -794,7 +862,14 @@ export type SimQuery =
   | { kind: "polity"; id: PolityId }
   | { kind: "lineage"; lineageId: LineageId }
   | { kind: "legacy"; lineageId: LineageId }
-  | { kind: "stats" };
+  | { kind: "stats" }
+  // ---- M2a ----
+  /** Route preview for a unit (tap destination → curve + ETA + coloured segments). Pure. */
+  | ({ kind: "route" } & RouteQuery)
+  /** Economy of any realm (civ card). */
+  | { kind: "realm"; id: PolityId }
+  /** Every player order so far (replay export, dev). */
+  | { kind: "orderLog" };
 
 /** What is at a map point (tap → civ card / follow a band). */
 export interface SimHit {
@@ -846,7 +921,10 @@ export type SimQueryResult =
   | { kind: "polity"; detail: PolityDetail | null }
   | { kind: "lineage"; detail: LineageDetail | null }
   | { kind: "legacy"; score: LegacyScore | null }
-  | { kind: "stats"; stats: SimStats };
+  | { kind: "stats"; stats: SimStats }
+  | { kind: "route"; plan: RoutePlan }
+  | { kind: "realm"; economy: RealmEconomy | null }
+  | { kind: "orderLog"; log: OrderRecord[] };
 
 // =============================================================================================
 // Worker-internal contracts: sim-world ↔ sim-society (docs/M1-SPEC.md §2.6). Same TS in the
@@ -940,6 +1018,11 @@ export interface InfluenceField {
   travelDaysTo(polity: PolityId, from: number, maxDays: number, targets: Int32Array, nTargets: number, outDays: Float32Array, visitCap: number): number;
   /** Ownership changes since the last drain, in cell order. */
   drainFlips(fn: (cell: number, from: PolityId, to: PolityId) => void): void;
+  /**
+   * M2a: a cell's FIELD_FLAG bits were changed outside the field (occupied/ravaged by sim-war): include
+   * it in the next texture write (instead of waiting for the 1/8 rolling stripe). Optional until sim-crown adds it.
+   */
+  touch?(cell: number): void;
 }
 
 /** What sim-world gives sim-society. */
@@ -1000,4 +1083,6 @@ export interface SocietyApi {
   lineageDetail(id: LineageId): LineageDetail | null;
   legacy(lineage: LineageId): LegacyScore | null;
   stats(): Omit<SimStats, "checksum">;
+  /** M2a hooks for war/crown (docs/M2-SPEC.md §2.2); absent in stand-in societies. */
+  readonly bridge?: SocietyBridge;
 }

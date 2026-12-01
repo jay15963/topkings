@@ -6,8 +6,13 @@
  * no COOP/COEP). Every message has a `type` discriminant. Additive changes only during M1.
  */
 import type {
+  BreakpointCategories,
   LineageId,
+  OrderEnvelope,
+  OrderRecord,
+  OrderResult,
   PolityId,
+  SimCheckpoint,
   SimQuery,
   SimQueryResult,
   SimSnapshot,
@@ -15,10 +20,19 @@ import type {
   SimStats,
 } from "./types";
 
-export const SIM_PROTOCOL_VERSION = 1;
+/** 2 = M2a (orders, breakpoints, occupation buffer). Worker and client ship together. */
+export const SIM_PROTOCOL_VERSION = 2;
 
 /** The main thread lets the clock run at most this many days ahead of the worker (TimeThrottle). */
 export const MAX_LEAD_DAYS = 20;
+/**
+ * M2a lead caps (docs/M2-SPEC.md §3.5; SimClient.setLeadCap, chosen by GameRoot every frame): while a
+ * player unit is selected or an order mode is open the clock leads by ≤ 2 days (an order lands where
+ * the player sees the unit); while any player army carries ARMY_FLAG.nearHostile, ≤ 4 days (contact and
+ * its auto-pause land almost exactly; the rewind of Decision 15 shrinks to ≤ 4 days).
+ */
+export const MAX_LEAD_DAYS_FOCUS = 2;
+export const MAX_LEAD_DAYS_CONTACT = 4;
 /** Worker slice budget: simulate for at most this many ms before yielding to messages. */
 export const WORKER_SLICE_MS = 12;
 /** Snapshots: at most one per this many ms of wall time (≈10 Hz)… */
@@ -41,6 +55,14 @@ export interface InitMsg {
   basePath: string;
   /** Start at this day (dev ?day=; the worker fast-forwards silently). Default 0. */
   startDay?: number;
+  /** M2a: player orders to re-apply (deterministic replay; each before its `beforeDay`). */
+  replay?: OrderRecord[];
+  /**
+   * M2a save/resume (§2.15): start from this checkpoint instead of day 0 (its `state` buffer is
+   * transferred). The worker checks seed/protocol/versions; on mismatch it posts `error {fatal:false}`
+   * and starts a fresh world. `replay` then holds only records with beforeDay > restore.day.
+   */
+  restore?: SimCheckpoint;
 }
 
 /** Simulate up to (and including) whole day floor(toDay). Never goes back; idempotent. */
@@ -80,7 +102,44 @@ export interface ReleaseMsg {
   buffers: ArrayBuffer[];
 }
 
-export type MainToWorker = InitMsg | AdvanceMsg | SetFollowMsg | SetRevealMsg | SetViewMsg | QueryMsg | ReleaseMsg;
+// ---- M2a (docs/M2-SPEC.md §3) ----
+
+/** A player order. Applied at the worker's next day boundary, recorded, answered with "orderResult". */
+export interface OrderMsg {
+  type: "order";
+  env: OrderEnvelope;
+}
+
+/** Leis do Tempo categories that pause (exact auto-pause: the worker halts on that day). [] = never halt. */
+export interface SetBreakpointsMsg {
+  type: "setBreakpoints";
+  categories: BreakpointCategories;
+}
+
+/** The main thread handled a "halted" message (paused and/or rewound its clock): the worker may go on. */
+export interface HaltAckMsg {
+  type: "haltAck";
+}
+
+/** Ask for a checkpoint at the current day boundary (autosave every 60 s, on pause/hide/portrait). */
+export interface CheckpointRequestMsg {
+  type: "checkpoint";
+  /** Echoed back so the client can match the answer. */
+  rid: number;
+}
+
+export type MainToWorker =
+  | InitMsg
+  | AdvanceMsg
+  | SetFollowMsg
+  | SetRevealMsg
+  | SetViewMsg
+  | QueryMsg
+  | ReleaseMsg
+  | OrderMsg
+  | SetBreakpointsMsg
+  | HaltAckMsg
+  | CheckpointRequestMsg;
 
 // ---------------------------------------------------------------------------------------------
 // worker → main
@@ -132,7 +191,41 @@ export interface ErrorMsg {
   fatal: boolean;
 }
 
-export type WorkerToMain = ReadyMsg | ProgressMsg | SnapshotMsg | QueryResultMsg | ChecksumMsg | EndedMsg | ErrorMsg;
+/** Answer to an "order" (also sent when a queued order is applied). */
+export interface OrderResultMsg {
+  type: "orderResult";
+  result: OrderResult;
+}
+
+/**
+ * The worker stopped after day `day` because of a breakpoint (events `eventIds` of the player's lineage
+ * in a pausing category, or a battle of a player army). Sent right after the snapshot carrying those
+ * events. Advance targets are ignored until "haltAck".
+ */
+export interface HaltedMsg {
+  type: "halted";
+  day: number;
+  eventIds: number[];
+}
+
+/** Answer to "checkpoint" (`checkpoint.state` transferred). Serialization budget ≤ 40 ms on a phone. */
+export interface CheckpointMsg {
+  type: "checkpoint";
+  rid: number;
+  checkpoint: SimCheckpoint;
+}
+
+export type WorkerToMain =
+  | ReadyMsg
+  | ProgressMsg
+  | SnapshotMsg
+  | QueryResultMsg
+  | ChecksumMsg
+  | EndedMsg
+  | ErrorMsg
+  | OrderResultMsg
+  | HaltedMsg
+  | CheckpointMsg;
 
 /** Transfer list helper for a snapshot (every distinct ArrayBuffer it references). */
 export function snapshotTransferables(s: SimSnapshot): ArrayBuffer[] {
@@ -144,6 +237,8 @@ export function snapshotTransferables(s: SimSnapshot): ArrayBuffer[] {
   add(s.field);
   add(s.culture);
   add(s.fog);
+  // M2a: occupier plane (same byte size as culture → same pool class).
+  add(s.occupation);
   const st = s.settlements;
   add(st.id);
   add(st.lon);
