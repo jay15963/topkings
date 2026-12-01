@@ -222,6 +222,24 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
   unrest /= sumW;
   ctrlTop /= max(topW, 1e-4);
 
+  // Culturas map mode: the layer swaps in a culture-tagged field (A bit 128) whose B channel holds the
+  // index (1..255) of a MINORITY culture on that cell (cell culture != the owner's culture; 0 = none);
+  // ctrl is not carried there. The minority colour sits in palette row 255 (texel 65280 + index).
+  float minW = 0.0; float minIdx = 0.0;
+  bool cultTagged = (fl[0] & 128) != 0 || (fl[1] & 128) != 0 || (fl[2] & 128) != 0 || (fl[3] & 128) != 0;
+  if (cultTagged) {
+    ctrlTop = 1.0;
+    float bestMw = 0.0;
+    for (int k = 0; k < 4; k++) {
+      float ix = floor(ct[k] * 255.0 + 0.5);
+      if (ix <= 0.0 || ow[k] != top) continue;
+      float W = 0.0;
+      for (int j = 0; j < 4; j++) W += (ow[j] == top && floor(ct[j] * 255.0 + 0.5) == ix) ? wt[j] : 0.0;
+      if (W > bestMw) { bestMw = W; minIdx = ix; }
+    }
+    minW = bestMw / max(topW, 1e-4);
+  }
+
   // transfer in progress on the top owner's cells (old owner + slot)
   float slot = 0.0, oldId = 0.0, slotAny = 0.0, oldAny = 0.0;
   for (int k = 0; k < 4; k++) {
@@ -251,6 +269,19 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
   if (top > 0.0) {
     vec3 C = plColLin(top);
     C = max(mix(vec3(tkLuma(C)), C, 1.25), vec3(0.0));   // watercolour pigment reads a touch richer than the swatch
+    // ---- minority culture patch (Culturas): a soft painted blob of its own colour, feathered by the
+    // world-anchored wash noise, with pigment pooling just inside its edge like a second wash laid over ----
+    float minPatch = 0.0;
+    if (minIdx > 0.0) {
+      float fe = worldFbm(xz, 1.5, 503) - 0.5;
+      float fe2 = worldNoise(xz, 6.0, 509) - 0.5;
+      float mv = minW + 0.34 * fe + 0.12 * fe2 * smoothstep(12.0, 3.0, kmpp);
+      minPatch = smoothstep(0.30, 0.62, mv);
+      vec3 Cm = plColLin(65280.0 + minIdx);
+      Cm = max(mix(vec3(tkLuma(Cm)), Cm, 1.35), vec3(0.0));
+      C = mix(C, Cm, minPatch * clamp(1.0 - abs(uMapMode - 1.0), 0.0, 1.0));
+      minPatch *= clamp(1.0 - abs(uMapMode - 1.0), 0.0, 1.0);
+    }
     float oldPaint = 1.0;
     if (slot > 0.0) {
       vec3 Cold = oldId > 0.0 ? plColLin(oldId) : C;
@@ -272,6 +303,10 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     float inner = 1.0 - smoothstep(bandPx * 0.6, bandPx * (3.2 + 1.6 * wash), dPx);
     aIn *= mix(1.0, 0.55 * inner, closeK);
     float a = aIn * (0.8 + 0.4 * wash) + 0.45 * max(pool, coastPool) + 0.15 * rim;
+    // the minority blob is laid as a richer wash (it must read at Atlas zoom and survive the close-zoom
+    // fade) with a darker tide-line where its pigment dried
+    float minEdge = minPatch * (1.0 - minPatch) * 4.0;
+    a = max(a, minPatch * (0.62 + 0.18 * wash)) + 0.22 * minEdge;
     a *= mix(0.65, 1.0, smoothstep(0.04, 0.4, ctrlTop));           // the ink thins at the frontier
     a *= 0.85 + 0.3 * grain;
     // the stamp's wet front: darker pigment riding the edge of the spreading ink
@@ -280,7 +315,7 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     a = clamp(a, 0.0, 0.95) * vis * oldPaint * shore;
     float wet = ia.g * ia.g;
     float waterCut = plWaterK(C) * (0.35 + 0.65 * closeK);
-    col = plWash(col, C, a, pool, rim * (0.6 + 0.8 * grain), wet, waterCut);
+    col = plWash(col, C, a, max(pool, 0.7 * minEdge), rim * (0.6 + 0.8 * grain), wet, waterCut);
 
     // ---- contested hatch ----
     float hatch = plHatch(xz + (vec2(worldNoise(xz, 4.0, 461), worldNoise(xz, 4.0, 463)) - 0.5) * 6.0 * kmpp, kmpp);

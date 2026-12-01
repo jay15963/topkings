@@ -6,10 +6,20 @@
  */
 import { useSyncExternalStore } from "react";
 import type { Bus } from "@/game/core/bus";
-import type { ChronicleEvent, LineageId, MapMode, PolityId, PolityInfo, WorldClock } from "@/game/sim/types";
+import type { ChronicleEvent, CultureId, CultureInfo, LineageId, MapMode, PolityId, PolityInfo, RGB, SettlementBlock, WorldClock } from "@/game/sim/types";
 
 /** Keep at most this many events (oldest trivia dropped first). */
 const MAX_EVENTS = 4000;
+
+/** A minority culture inside a polity (civ card). */
+export interface MinorityShare {
+  cultureId: CultureId;
+  /** pt-BR people name, "os toruma". */
+  name: string;
+  color: RGB;
+  /** 0..1 share of the polity's cells. */
+  share: number;
+}
 
 export interface FollowState {
   polityId: PolityId;
@@ -36,6 +46,11 @@ export class SimHud {
   ended = false;
   /** The Crônica panel is open (TopBar button state). */
   chronicleOpen = false;
+
+  /** Latest settlement block and culture table, for the civ card's minorities. */
+  settlements: SettlementBlock | null = null;
+  cultureById = new Map<CultureId, CultureInfo>();
+  private minorityCache: { id: PolityId; day: number; out: MinorityShare[] } | null = null;
 
   eventsVersion = 0;
   stateVersion = 0;
@@ -68,6 +83,10 @@ export class SimHud {
     });
     bus.on("simSnapshot", (s) => {
       this.polities = s.polities;
+      this.settlements = s.settlements;
+      // Dev handle for screenshot scripts: the store that actually receives snapshots.
+      if (process.env.NODE_ENV !== "production") (window as unknown as { __topkingsHud?: SimHud }).__topkingsHud = this;
+      if (s.cultures) this.cultureById = new Map(s.cultures.map((c) => [c.id, c]));
       this.day = s.day;
       this.yearAS = s.yearAS;
       this.clock = s.clock;
@@ -138,6 +157,42 @@ export class SimHud {
     if (this.ended === v) return;
     this.ended = v;
     this.bumpState();
+  }
+
+  /**
+   * Cultures other than the polity's own among its people (GDD §4 "Povos que chegam": border
+   * minorities settled by arriving bands), by share of its settlement population, largest first;
+   * only shares ≥ 2 %. Cached per polity for a game year.
+   */
+  minorities(id: PolityId, ownCulture: CultureId): MinorityShare[] {
+    const c = this.minorityCache;
+    if (c && c.id === id && Math.abs(this.day - c.day) < 365) return c.out;
+    const b = this.settlements;
+    if (!b) return [];
+    const counts = new Map<CultureId, number>();
+    let total = 0;
+    for (let i = 0; i < b.count; i++) {
+      if (b.polityId[i] !== id) continue;
+      const pop = b.pop[i];
+      total += pop;
+      const k = b.cultureId[i];
+      if (k) counts.set(k, (counts.get(k) ?? 0) + pop);
+    }
+    // The majority is never a minority, even when the polity's nominal culture lags behind it.
+    let major = ownCulture;
+    let majorN = -1;
+    for (const [k, n] of counts) if (n > majorN) [major, majorN] = [k, n];
+    const out: MinorityShare[] = [];
+    if (total > 0)
+      for (const [k, n] of counts) {
+        if (k === major || k === ownCulture) continue;
+        const share = n / total;
+        const info = this.cultureById.get(k);
+        if (share >= 0.02 && info) out.push({ cultureId: k, name: info.name, color: info.color, share });
+      }
+    out.sort((a, b2) => b2.share - a.share);
+    this.minorityCache = { id, day: this.day, out };
+    return out;
   }
 
   polity(id: PolityId): PolityInfo | undefined {

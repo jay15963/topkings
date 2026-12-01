@@ -42,6 +42,7 @@ export function createSociety(world: SimWorldApi): SocietyApi & { engine: Societ
     clock: () => e.clock(),
     drainEvents: () => e.drainEvents(),
     drainTransfers: () => e.drainTransfers(),
+    arrivals: () => e.arrivalInfos(),
     lineageOf: (p) => e.lineageOf(p),
     staticInfo: () => e.staticInfo(),
     polityDetail: (id) => e.polityDetail(id),

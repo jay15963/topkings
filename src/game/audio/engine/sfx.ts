@@ -40,6 +40,10 @@ const MIN_GAP: Record<SfxName, number> = {
   silence: 5,
 };
 
+/** Extra one-shots outside SfxName (arrivals are frequent: long gaps keep them a texture, not a din). */
+export type ExtraSfxName = "arrive" | "settle";
+const EXTRA_MIN_GAP: Record<ExtraSfxName, number> = { arrive: 6, settle: 4 };
+
 /** Per-sound loudness trims (tuned by measurement in /lab/audio). */
 const LEVEL: Record<SfxName, number> = {
   pause: 1,
@@ -78,6 +82,7 @@ export class Sfx {
   readonly room: GainNode;
   readonly hall: GainNode;
   private readonly last = new Map<SfxName, number>();
+  private readonly lastExtra = new Map<ExtraSfxName, number>();
   private lastSpeed = 0;
   private awakenAt = -Infinity;
   private readonly moments: Moments;
@@ -174,6 +179,20 @@ export class Sfx {
         this.moments.silence(t, key, g);
         break;
     }
+    return true;
+  }
+
+  /**
+   * Sounds the shared SfxName union does not list yet (owned by core): GDD §4 "Povos que chegam".
+   * Same rate-limit idea as play(); returns false when rate-limited.
+   */
+  playExtra(name: ExtraSfxName, t: number): boolean {
+    const prev = this.lastExtra.get(name) ?? -Infinity;
+    if (t - prev < EXTRA_MIN_GAP[name]) return false;
+    this.lastExtra.set(name, t);
+    const key = this.music.key;
+    if (name === "arrive") this.moments.arrive(t, key, 1);
+    else this.moments.settle(t, key, 1);
     return true;
   }
 

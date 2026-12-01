@@ -12,6 +12,7 @@ import type { Quality, Veio } from "../core/contract";
 import { HALF_W, RENDER_ORDER, W, project } from "../core/contract";
 import { LUME_GLSL, LUME_TAIL, lumeFootprintKm } from "./glsl";
 import { TYPE_INDEX } from "./monuments";
+import { TOWN_GLSL, townUniforms } from "../water/town";
 
 // Vertex spacing along a Veio: fine enough that the ribbon follows the detail relief at the 50 km floor
 // (coarser spacing let the terrain poke through the glow in rectangular blocks).
@@ -35,8 +36,9 @@ varying vec2 vLL;
 varying vec2 vNrm;
 varying vec3 vWorld;
 
-// Core half-width: FIXED in km (a slim thread ~0.3–0.7 km wide), with a minimum on-screen width so it still reads at the Atlas.
-float veioCoreKm(float s) { return mix(0.16, 0.36, s); }
+// Core half-width: FIXED in km (a slim thread ~0.2–0.4 km wide: up close, beside the miniature towns, a broad
+// glowing band read as a road of light), with a minimum on-screen width so it still reads at the Atlas.
+float veioCoreKm(float s) { return mix(0.1, 0.2, s); }
 float veioCorePx(float s, float kpp) { return max(veioCoreKm(s) / max(kpp, 1e-5), mix(0.45, 0.7, s)); }
 
 void main() {
@@ -73,7 +75,7 @@ void main() {
 }
 `;
 
-const FRAG = LUME_GLSL + /* glsl */ `
+const FRAG = LUME_GLSL + TOWN_GLSL + /* glsl */ `
 varying float vAcross;
 varying float vS;
 varying float vPx;
@@ -85,9 +87,36 @@ varying vec2 vNrm;
 varying vec3 vWorld;
 varying float vMon;
 
-// Core half-width: FIXED in km (a slim thread ~0.3–0.7 km wide), with a minimum on-screen width so it still reads at the Atlas.
-float veioCoreKm(float s) { return mix(0.16, 0.36, s); }
+// Core half-width: FIXED in km (a slim thread ~0.2–0.4 km wide: up close, beside the miniature towns, a broad
+// glowing band read as a road of light), with a minimum on-screen width so it still reads at the Atlas.
+float veioCoreKm(float s) { return mix(0.1, 0.2, s); }
 float veioCorePx(float s, float kpp) { return max(veioCoreKm(s) / max(kpp, 1e-5), mix(0.45, 0.7, s)); }
+
+// Settlements: 0 inside a town's built core (+ a short margin), 1 clear of every town. The thread sinks
+// into the ground at the town edge and resurfaces beyond it (never a glowing band over roofs and walls).
+// Same 3x3 own-cell scan as the river canals (water/town.ts): no jumps at mask cell borders. Close zoom
+// only (from the Campo out, towns are specks and the thread stays continuous).
+float veioTownClear(vec2 ll) {
+  if (uSettleClear <= 0.0 || uWidthKm > 420.0) return 1.0;
+  vec2 g = vec2((ll.x + 180.0) / 360.0 * 2048.0, (90.0 - ll.y) / 180.0 * 1024.0);
+  vec2 c = floor(g);
+  vec2 km = vec2(max(0.05, cos(radians(ll.y))) * 111.195 * (360.0 / 2048.0), 111.195 * (180.0 / 1024.0));
+  float k = 1.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 cc = c + vec2(float(i), float(j));
+      if (cc.y < 0.0 || cc.y > 1023.0) continue;
+      vec4 t = texelFetch(tSettleClear, ivec2(int(mod(cc.x, 2048.0)), int(cc.y)), 0);
+      if (t.a < 0.5) continue;
+      vec2 o = t.rg * 5.0 - 2.0;
+      if (o.x < -0.02 || o.y < -0.02 || o.x > 1.02 || o.y > 1.02) continue;
+      float d = length((cc + o - g) * km);
+      float rc = townCoreKmFor(t.b * 255.0 / 4.0);
+      k = min(k, smoothstep(rc + 0.4, rc + 2.2, d));
+    }
+  }
+  return mix(1.0, k, uSettleClear * smoothstep(420.0, 260.0, uWidthKm));
+}
 
 // Travelling motes: one stream at a screen-stable spacing (two octaves cross-faded so zooming never swims).
 // Each mote is a small bead centred in its cell: its size is capped to a fraction of the cell (in px) and it is
@@ -117,6 +146,9 @@ void main() {
   float hw = max(core * 0.8, 1.2);                // the glow keeps a readable width even when the thread is sub-pixel
   float halo = exp(-dpx * dpx / (hw * hw * 2.2)) * 0.28 + exp(-dpx / (hw * 1.3)) * 0.1;
   halo *= 1.0 - smoothstep(vPx * 0.7, vPx, dpx);
+  // up close the glow is a soft breath around the thread, not a wide luminous band
+  float closeK = smoothstep(45.0, 320.0, uWidthKm);
+  halo *= mix(0.4, 1.0, closeK);
 
   float pulse = lumePulse(vStrength, vSeed);
   float day = daylightAt(vLL);              // honours uDayLock (speeds 4–5 = daytime look)
@@ -158,6 +190,10 @@ void main() {
   // taper out just outside a monument's footprint (the Veio flows INTO the Nascente, never over it)
   float mon = smoothstep(1.02, 1.45, vMon);
   col += LUME_GOLD_HOT * coreM * (1.0 - smoothstep(1.45, 2.0, vMon)) * mon * 0.35 * thin; // brightening as it arrives
+  // off the towns: fade out over the town rim, with a last warm flare where it sinks into the ground
+  float town = veioTownClear(vLL);
+  col += LUME_GOLD_HOT * coreM * (1.0 - smoothstep(0.25, 0.9, town)) * town * 0.5 * thin;
+  mon *= town;
   if (mon <= 0.0) discard;
   gl_FragColor = vec4(col * thin, a) * mon;
   ${LUME_TAIL}
@@ -333,7 +369,7 @@ export class VeiosMesh {
     g.instanceCount = 3;
     this.geo = g;
     this.mat = new THREE.ShaderMaterial({
-      uniforms,
+      uniforms: { ...uniforms, ...townUniforms() },
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,

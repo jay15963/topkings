@@ -27,6 +27,7 @@ import {
   simCellOf,
   simLatOf,
   simLonOf,
+  type ArrivalInfo,
   type BirthKind,
   type ChronicleCause,
   type ChronicleEvent,
@@ -92,6 +93,19 @@ const NASCENTE_EPITHETS: Record<NascenteType, { m: string[]; f: string[] }> = {
   veu: { m: ["Tecelão da Aurora", "Senhor do Inverno Claro"], f: ["Tecelã da Aurora", "Senhora do Inverno Claro"] },
   cicatriz: { m: ["Aquele que Veio de Fora", "Senhor da Estrela Caída"], f: ["Aquela que Veio de Fora", "Senhora da Estrela Caída"] },
 };
+
+interface ArrivalRec {
+  p: Polity;
+  s: Settlement;
+  host: number;
+  join: boolean;
+  fromLon: number;
+  fromLat: number;
+  toLon: number;
+  toLat: number;
+  km: number;
+  day: number;
+}
 
 const STYLE = { adobe: 0, timber: 1, stilts: 2, stone: 3, hide: 4, reed: 5 } as const;
 
@@ -169,6 +183,13 @@ export class SocietyEngine {
   private unrestCells: number[] = [];
   private unrestDirty = false;
   private marcoZero: Place | null = null;
+  // Povos que chegam: peoples on the move (creation order) and the yearly free-front scratch.
+  private arrivalRecs: ArrivalRec[] = [];
+  private readonly arrFront = new Float64Array(MAX_POLITY_ID + 1);
+  private readonly arrPick = new Int32Array(MAX_POLITY_ID + 1);
+  private readonly arrPickK = new Float64Array(MAX_POLITY_ID + 1);
+  /** Harness counters (not part of the contract). */
+  readonly arrivalStats = { spawned: 0, inside: 0, outside: 0, far: 0 };
 
   constructor(world: SimWorldApi) {
     this.world = world;
@@ -1215,13 +1236,17 @@ export class SocietyEngine {
         const linked = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40) ? 1 : 0;
         // Fragmented lands (Old World cluster): far provinces of one crown drift toward their own.
         let span = 0;
-        if (frag > 0.05) {
+        // Poleis: a town on a rugged peninsula / island coast of the dense cluster answers to its own
+        // valley first; beyond POLIS_KM from the capital it drifts toward a city-state of its own.
+        const polis = this.rugged[s.cell] * this.density[s.cell];
+        if (frag > 0.05 || polis > T.POLIS_MIN) {
           // Distance to the capital, cached per capital (both fixed unless a camp roams).
           if (s.capKmOf !== p.capital.id || s.mobile || p.capital.mobile) {
             s.capKm = kmBetween(s.lon, s.lat, p.capital.lon, p.capital.lat);
             s.capKmOf = p.capital.id;
           }
           span = T.FRAG_SPAN_LOYALTY * frag * Math.max(0, s.capKm / T.FRAG_SPAN_KM - 1);
+          if (polis > T.POLIS_MIN) span += T.POLIS_LOYALTY * Math.min(1, polis) * Math.min(2, Math.max(0, s.capKm / T.POLIS_KM - 1));
         }
         const d =
           0.04 * p.legitimacy -
@@ -1242,6 +1267,7 @@ export class SocietyEngine {
     }
     if (anyLow || this.unrestCells.length) this.unrestDirty = true;
     this.lumeMonth(day);
+    this.arrivalsMonth(day);
   }
 
   private cultDist(a: number, b: number): number {
@@ -1419,6 +1445,7 @@ export class SocietyEngine {
     this.birthsSecession(day, year, rng);
     this.birthsCollapse(day, year, rng);
     this.birthsColony(day, year, rng);
+    this.arrivalsYear(day, year);
     this.identity(day, year, rng);
     this.numesYear(day, year, rng);
     this.timeline(day, year);
@@ -2618,6 +2645,313 @@ export class SocietyEngine {
   // ---------------------------------------------------------------------------------------------
   // Identity: cultural / language splits (and the Nume splits with them)
   // ---------------------------------------------------------------------------------------------
+
+  // =============================================================================================
+  // Povos que chegam (GDD §4, decision 2026-11-29): new wandering peoples keep arriving until Year 0
+  // =============================================================================================
+
+  /** Yearly: spawn new peoples beyond the free borders of the crowns (rate per free front). */
+  private arrivalsYear(day: number, year: number): void {
+    if (year < T.ARRIVAL_STOP_YEAR_AS || !this.playable.length) return;
+    if (this.arrivalRecs.length >= T.ARRIVAL_MAX_ACTIVE) return;
+    // A full world still receives peoples, but they can only join a crown's border (no new polity).
+    const full = this.alive.length >= T.MAX_ALIVE * T.ARRIVAL_ALIVE_SHARE;
+    const rng = this.rngFor("arrive", year);
+    const g = this.world.grid;
+    const owner = this.world.field.owner;
+    // Free front of each crown: sum of fertility of free land cells touching its owned cells, and
+    // one front cell per crown (lowest per-year hash: deterministic, uniform along the front).
+    const front = this.arrFront;
+    const pick = this.arrPick;
+    const pickK = this.arrPickK;
+    for (const p of this.alive) {
+      front[p.id] = 0;
+      pick[p.id] = -1;
+      pickK[p.id] = 2;
+    }
+    const pl = this.playable;
+    const freeF = (n: number) => (!owner[n] && g.playable[n] && g.land[n] >= 160 && !this.blocked[n] ? g.fertility[n] : 0);
+    for (let i = 0; i < pl.length; i++) {
+      const c = pl[i];
+      const o = owner[c];
+      if (!o) continue;
+      const x = c % SIM_W;
+      const row = c - x;
+      let f = freeF(row + ((x + SIM_W - 1) % SIM_W)) + freeF(row + ((x + 1) % SIM_W));
+      if (c >= SIM_W) f += freeF(c - SIM_W);
+      if (c + SIM_W < SIM_CELLS) f += freeF(c + SIM_W);
+      if (f <= 0) continue;
+      front[o] += f;
+      const k = hash01(c, year * 7 + 3);
+      if (k < pickK[o]) {
+        pickK[o] = k;
+        pick[o] = c;
+      }
+    }
+    let spawned = 0;
+    const hosts = this.alive.slice();
+    for (const h of hosts) {
+      if (spawned >= T.ARRIVAL_MAX_YEAR || this.arrivalRecs.length >= T.ARRIVAL_MAX_ACTIVE) break;
+      if (h.died || !h.capital || h.stage === "band" || pick[h.id] < 0) continue;
+      // Isolated crowns have long free fronts: they draw more newcomers (a civ never stays alone).
+      const odds = T.ARRIVAL_CHANCE * Math.min(1, front[h.id] / T.ARRIVAL_FRONT_REF) * (h.stage === "tribe" ? 0.6 : 1);
+      if (!rng.chance(odds)) continue;
+      const fc = pick[h.id];
+      const flon = simLonOf(fc);
+      const flat = simLatOf(fc);
+      const cls = this.classRoom(fc);
+      if (!full && cls[0] >= cls[1]) continue;
+      const origin = this.findSite(rng, flon, flat, T.ARRIVAL_ORIGIN_KM, 0.08, T.LAND_SEA_KM, 30);
+      if (!origin) continue;
+      const out = this.findSite(rng, flon, flat, T.ARRIVAL_OUTSIDE_KM, 0.18, T.LAND_SEA_KM, 24);
+      const hostCult = this.cultureById.get(h.culture)!;
+      const kin = rng.chance(T.ARRIVAL_KIN_CHANCE);
+      const cult = this.arrivalCulture(kin ? hostCult : null, origin.lon, origin.lat, day, rng);
+      // Join or found (deterministic): a strong, welcoming crown with little good free land around
+      // takes them in on its border; good empty land and a foreign tongue make them found their own.
+      const strength = clamp(h.pop / 30000, 0, 1);
+      const hosp = 1 - clamp(this.cultDist(cult.id, h.culture), 0, 1);
+      const freeGood = out ? g.fertility[out.cell] : 0;
+      const room = clamp(this.roomLeft(fc) / Math.max(1, cls[1]), 0, 1);
+      const jitter = rng.range(-0.15, 0.15);
+      const join =
+        !this.occ[fc] &&
+        owner[fc] === h.id &&
+        (!out || 0.45 * strength + 0.45 * hosp + 0.25 * (1 - room) - 0.55 * freeGood + jitter > 0.32);
+      const target = join ? { lon: flon, lat: flat, cell: fc } : out;
+      if (!target || (full && !join)) continue;
+      this.spawnArrival(day, year, rng, cult, h, origin, target, join);
+      spawned++;
+    }
+    // Rarer: a people out of the empty fertile wilds, far from everyone.
+    if (!full && spawned < T.ARRIVAL_MAX_YEAR && this.arrivalRecs.length < T.ARRIVAL_MAX_ACTIVE && rng.chance(T.ARRIVAL_FAR_CHANCE)) {
+      for (let t = 0; t < 40; t++) {
+        const c = pl[rng.int(0, pl.length - 1)];
+        if (owner[c] || this.blocked[c] || g.fertility[c] < 0.42 || g.land[c] < 160) continue;
+        if (!this.freeAround(c, T.ARRIVAL_FAR_FREE_CELLS)) continue;
+        const cls = this.classRoom(c);
+        if (cls[0] >= cls[1]) break;
+        const lon = simLonOf(c);
+        const lat = simLatOf(c);
+        const target = this.findSite(rng, lon, lat, [80, 260], 0.3, T.LAND_SEA_KM, 24);
+        if (!target) continue;
+        const cult = this.arrivalCulture(null, lon, lat, day, rng);
+        this.spawnArrival(day, year, rng, cult, null, { lon, lat, cell: c }, target, false);
+        this.arrivalStats.far++;
+        break;
+      }
+    }
+  }
+
+  /** A culture of its own: a sound-shifted daughter of the host's, or a brand-new root tongue. */
+  private arrivalCulture(kin: Culture | null, lon: number, lat: number, day: number, rng: Rng): Culture {
+    if (kin) {
+      const L = splitLanguage(kin.lang, this.nextLanguage++, rng, day);
+      this.langs.push(L);
+      return this.newCulture(kin.id, L, lon, lat, day, pickColor(rng, kin.color, 28, 60, []), rng);
+    }
+    return this.newCulture(0, null, lon, lat, day, { l: rng.range(0.62, 0.74), c: rng.range(0.1, 0.14), h: rng.next() * 360 }, rng);
+  }
+
+  private spawnArrival(
+    day: number,
+    year: number,
+    rng: Rng,
+    cult: Culture,
+    host: Polity | null,
+    origin: { lon: number; lat: number; cell: number },
+    target: { lon: number; lat: number; cell: number },
+    join: boolean,
+  ): void {
+    const p = this.createPolity({
+      rng,
+      day,
+      parent: null,
+      culture: cult.id,
+      stage: "band",
+      birth: "arrival",
+      style: "plain",
+      root: word(cult.lang, `p:${this.nextPolity}`),
+      colorBase: cult.color,
+      hue: [10, 30],
+      flag: newFlag(rng, this.envAt(origin.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
+      near: { lon: target.lon, lat: target.lat },
+    });
+    // Counted as a civ birth only once they actually found their own people (arrivalSettle).
+    this.births.arrival = (this.births.arrival ?? 1) - 1;
+    const s = this.addSettlement(p, origin.lon, origin.lat, Math.round(rng.range(T.ARRIVAL_POP[0], T.ARRIVAL_POP[1])), day, true, true);
+    const km = kmBetween(origin.lon, origin.lat, target.lon, target.lat);
+    s.tLon = target.lon;
+    s.tLat = target.lat;
+    s.trek = clamp(km / rng.range(T.ARRIVAL_TREK_DAYS[0], T.ARRIVAL_TREK_DAYS[1]), 2, 30);
+    this.arrivalRecs.push({
+      p,
+      s,
+      host: host?.id ?? 0,
+      join,
+      fromLon: origin.lon,
+      fromLat: origin.lat,
+      toLon: target.lon,
+      toLat: target.lat,
+      km: Math.max(1, km),
+      day,
+    });
+    this.arrivalStats.spawned++;
+    const people = cult.lang.people || `os ${p.root}`;
+    const where = host ? `às margens ${deName(this.nm(host))}` : `às terras de ${landNameish(this, target.lon, target.lat)}`;
+    const dir = compassPt(origin.lon, origin.lat, target.lon, target.lat);
+    this.emit(
+      day,
+      "arrivalComing",
+      1,
+      "distant",
+      host ? [p, host] : [p],
+      { lon: origin.lon, lat: origin.lat, name: landNameish(this, origin.lon, origin.lat) },
+      [{ kind: "fertileLand", text: "em busca de terra que os sustente", weight: 0.7 }],
+      fitTitle(`Chegam ${people} ${where}`, `Chegam ${people}`),
+      `${yearPhrase(year)}, vindos de terras ainda sem nome, ${people} seguiram rumo ao ${dir}: chegam ${people} ${where}, falando o ${cult.lang.name}.`,
+    );
+  }
+
+  /** Monthly: peoples whose trek has ended settle (inside on the border strip, or found their own). */
+  private arrivalsMonth(day: number): void {
+    if (!this.arrivalRecs.length) return;
+    const recs = this.arrivalRecs;
+    let w = 0;
+    for (let i = 0; i < recs.length; i++) {
+      const a = recs[i];
+      if (a.p.died || !a.s.alive || a.s.polity !== a.p.id) continue; // absorbed or conquered on the way
+      if (a.s.trek) {
+        recs[w++] = a;
+        continue;
+      }
+      this.arrivalSettle(a, day);
+    }
+    recs.length = w;
+  }
+
+  private arrivalSettle(a: ArrivalRec, day: number): void {
+    const year = yearOf(day);
+    const owner = this.world.field.owner;
+    const p = a.p;
+    const s = a.s;
+    const cult = this.cultureById.get(p.culture)!;
+    const people = cult.lang.people || `os ${p.root}`;
+    const People = people.charAt(0).toUpperCase() + people.slice(1);
+    const host = a.host ? this.pol.get(a.host) : undefined;
+    const cell = simCellOf(s.lon, s.lat);
+    if (a.join && host && !host.died && host.capital && host.stage !== "band" && owner[cell] === host.id) {
+      // Settle on the host's BORDER STRIP: contiguous edge cells (touching a cell not of the host),
+      // grown from the arrival cell — never the interior, never scattered.
+      const strip = this.borderStrip(cell, host.id, T.ARRIVAL_STRIP_CELLS);
+      for (const c of strip) this.cultureField[c] = cult.id;
+      s.mobile = false;
+      s.trek = 0;
+      s.style = this.styleAt(s.cell, false);
+      s.stage = this.stageForPop(s.pop, 0);
+      s.culture = cult.id;
+      this.moveSettlement(s, host);
+      s.loyalty = T.ARRIVAL_LOYALTY;
+      this.mobileDirty = true;
+      this.emitDirty = true;
+      this.killPolity(p, day);
+      this.aggregate(host);
+      this.arrivalStats.inside++;
+      this.emit(
+        day,
+        "arrivalSettled",
+        1,
+        "distant",
+        [host],
+        { lon: s.lon, lat: s.lat, name: s.name },
+        [{ kind: "culture", text: "gente de outra fala", weight: 0.8 }],
+        fitTitle(`${People} se assentam na fronteira de ${short(host)}`, `${People} se assentam em ${short(host)}`),
+        `${yearPhrase(year)}, ${people} se assentam na fronteira ${deName(this.nm(host))}: ergueram ${s.name} na orla do reino e ali ficaram, com a sua fala e os seus deuses.`,
+      );
+      return;
+    }
+    // Found their own people where the trek ended (a new Bando beside the civ).
+    this.births.arrival = (this.births.arrival ?? 0) + 1;
+    this.arrivalStats.outside++;
+    s.homeLon = s.lon;
+    s.homeLat = s.lat;
+    if (!owner[s.cell]) this.world.field.assign([s.cell], 1, p.id, 25);
+    const near = host && !host.died ? host : null;
+    this.emit(
+      day,
+      "arrivalFounded",
+      2,
+      "civBirth",
+      near ? [p, near] : [p],
+      { lon: s.lon, lat: s.lat, name: landNameish(this, s.lon, s.lat) },
+      [{ kind: "fertileLand", text: "numa terra livre", weight: 0.8 }],
+      fitTitle(`${People} fundam um povo novo`, `Nasce ${withArticle(this.nm(p))}`),
+      `${yearPhrase(year)}, ${people} fundam um povo novo${near ? ` ao lado ${deName(this.nm(near))}` : ""}: acenderam as fogueiras ${deName(this.nm(p))} numa terra livre.`,
+    );
+  }
+
+  /** Contiguous edge cells of polity `pid` (each touches a non-`pid` cell), BFS from `start`. */
+  private borderStrip(start: number, pid: number, max: number): number[] {
+    const owner = this.world.field.owner;
+    const isEdge = (c: number) => {
+      const x = c % SIM_W;
+      const row = c - x;
+      if (owner[row + ((x + SIM_W - 1) % SIM_W)] !== pid || owner[row + ((x + 1) % SIM_W)] !== pid) return true;
+      if (c >= SIM_W && owner[c - SIM_W] !== pid) return true;
+      if (c + SIM_W < SIM_CELLS && owner[c + SIM_W] !== pid) return true;
+      return false;
+    };
+    const out: number[] = [];
+    if (owner[start] !== pid) return out;
+    const seen = new Set<number>([start]);
+    const q = [start];
+    for (let k = 0; k < q.length && out.length < max; k++) {
+      const c = q[k];
+      if (c !== start && !isEdge(c)) continue;
+      out.push(c);
+      const x = c % SIM_W;
+      const y = (c - x) / SIM_W;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= SIM_H) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const n = yy * SIM_W + ((x + dx + SIM_W) % SIM_W);
+          if (seen.has(n) || owner[n] !== pid) continue;
+          seen.add(n);
+          q.push(n);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Peoples on the move (snapshot `arrivals`). */
+  arrivalInfos(): ArrivalInfo[] {
+    const out: ArrivalInfo[] = [];
+    for (const a of this.arrivalRecs) {
+      if (a.p.died || !a.s.alive || !a.s.trek) continue;
+      const cult = this.cultureById.get(a.p.culture);
+      const left = kmBetween(a.s.lon, a.s.lat, a.toLon, a.toLat);
+      out.push({
+        polityId: a.p.id,
+        settlementId: a.s.id,
+        people: cult?.lang.people || `os ${a.p.root}`,
+        cultureId: a.p.culture,
+        color: a.p.rgb,
+        lon: a.s.lon,
+        lat: a.s.lat,
+        fromLon: a.fromLon,
+        fromLat: a.fromLat,
+        toLon: a.toLon,
+        toLat: a.toLat,
+        progress: clamp(1 - left / a.km, 0, 1),
+        startDay: a.day,
+        hostId: a.host,
+        intent: a.join ? "join" : "found",
+      });
+    }
+    return out;
+  }
 
   private identity(day: number, year: number, rng: Rng): void {
     for (const p of this.alive) {

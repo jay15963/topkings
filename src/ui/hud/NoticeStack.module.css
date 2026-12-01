@@ -735,6 +735,12 @@
 
 /* ------------------------------------------------------------------ M1 moments (sim events) */
 
+/* GDD §4 "Povos que chegam": travellers in umber gold. */
+.card[data-tone="gold"] {
+  --tone: #7a5310;
+  --tone-hi: #c0902e;
+}
+
 .card[data-tone="violet"] {
   --tone: #3a1f66;
   --tone-hi: #7a55c0;

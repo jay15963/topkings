@@ -129,6 +129,7 @@ export type BirthKind =
   | "secession" // loyalty < 25 for 5 years → crack
   | "collapse" // legitimacy < 20 and size > 1.5× capacity → 3–8 successors
   | "colony" // AI colonization of empty fertile land
+  | "arrival" // GDD §4 "Povos que chegam": a wandering people that founded its own band outside a civ
   | "federation"
   | "personalUnion"
   | "independence"
@@ -138,7 +139,7 @@ export type BirthKind =
   | "prophet";
 
 /** Birth kinds that count toward the M1 exit criterion (≥ 30 civ births). */
-export const CIV_BIRTH_KINDS: readonly BirthKind[] = ["exodus", "tribalUnion", "secession", "collapse", "colony"];
+export const CIV_BIRTH_KINDS: readonly BirthKind[] = ["exodus", "tribalUnion", "secession", "collapse", "colony", "arrival"];
 
 /** sRGB 0..255. */
 export type RGB = [number, number, number];
@@ -530,6 +531,12 @@ export type ChronicleEventType =
   | "secession"
   | "collapse"
   | "colony"
+  /** GDD §4 "Povos que chegam": a new people appears and starts migrating ("Chegam os X às margens de Y"). */
+  | "arrivalComing"
+  /** The arrivals settled on the border strip of a civ (minority patch): "Os X se assentam na fronteira de Y". */
+  | "arrivalSettled"
+  /** The arrivals founded their own independent band: "Os X fundam um povo novo". */
+  | "arrivalFounded"
   | "stageUp"
   | "stageDown"
   | "polityEnd"
@@ -598,7 +605,37 @@ export interface ChronicleEvent {
 }
 
 /** Chronicle event types that are civ births (notices + stamp/crack/horn sounds). */
-export const BIRTH_EVENT_TYPES: readonly ChronicleEventType[] = ["exodus", "tribalUnion", "secession", "collapse", "colony"];
+export const BIRTH_EVENT_TYPES: readonly ChronicleEventType[] = ["exodus", "tribalUnion", "secession", "collapse", "colony", "arrivalFounded"];
+/** GDD §4 "Povos que chegam" event types (UI/audio may style them as one family). */
+export const ARRIVAL_EVENT_TYPES: readonly ChronicleEventType[] = ["arrivalComing", "arrivalSettled", "arrivalFounded"];
+
+/**
+ * A people on the move (GDD §4 "Povos que chegam"): render a moving camp at (lon, lat) and a dotted
+ * trail from (fromLon, fromLat) through it toward (toLon, toLat). Listed while migrating only.
+ */
+export interface ArrivalInfo {
+  /** The wandering band's own polity (alive while it migrates). */
+  polityId: PolityId;
+  /** Its camp settlement (also in SettlementBlock as a stage-0 camp). */
+  settlementId: number;
+  /** pt-BR people name, e.g. "os Toruma". */
+  people: string;
+  cultureId: number;
+  color: RGB;
+  lon: number;
+  lat: number;
+  fromLon: number;
+  fromLat: number;
+  toLon: number;
+  toLat: number;
+  /** 0..1 along the trek (distance covered / total). */
+  progress: number;
+  startDay: number;
+  /** Civ whose border they head for (0 = empty land far from everyone). */
+  hostId: PolityId;
+  /** "join": will settle on the host's border strip; "found": will found a new independent people. */
+  intent: "join" | "found";
+}
 
 // ---------------------------------------------------------------------------------------------
 // Influence field texture (render-political input)
@@ -726,6 +763,8 @@ export interface SimSnapshot {
   events: ChronicleEvent[];
   /** Stamp/crack animations triggered since the previous snapshot. */
   transfers: TransferFx[];
+  /** Peoples migrating right now (GDD §4 "Povos que chegam"); always sent by the worker, may be absent in fakes. */
+  arrivals?: ArrivalInfo[];
   /** The followed band/lineage as the worker knows it (0 = none chosen). */
   follow: { polityId: PolityId; lineageId: LineageId };
   /** Perf: mean worker ms per simulated day over the last second, and backlog in days. */
@@ -953,6 +992,8 @@ export interface SocietyApi {
   /** Events / transfers since the last drain. */
   drainEvents(): ChronicleEvent[];
   drainTransfers(): TransferFx[];
+  /** Peoples migrating right now (optional for stand-in societies). */
+  arrivals?(): ArrivalInfo[];
   lineageOf(polity: PolityId): LineageId;
   staticInfo(): Pick<SimStatic, "bands" | "cultures" | "ermos" | "rascunhos" | "followCandidates">;
   polityDetail(id: PolityId): PolityDetail | null;

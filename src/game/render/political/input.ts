@@ -16,6 +16,8 @@ export interface PoliticalInput {
   polities: PolityLite[];
   transfers: TransferFx[];
   cultures: CultureInfo[] | null;
+  /** Culture id per cell (SIM_W×SIM_H), null = unchanged; only valid during the update that consumes it. */
+  culture?: Uint16Array | null;
 }
 
 export function inputFromSnapshot(s: SimSnapshot): PoliticalInput {
@@ -26,5 +28,6 @@ export function inputFromSnapshot(s: SimSnapshot): PoliticalInput {
     polities: s.polities,
     transfers: s.transfers,
     cultures: s.cultures,
+    culture: s.culture,
   };
 }

@@ -13,7 +13,7 @@ import type { Speed } from "@/game/core/types";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
 import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
-import { noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
+import { arrivalSfx, noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
 import { SimClient } from "@/game/sim/SimClient";
 import { BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W } from "@/game/sim/types";
 import { BASE_PATH } from "@/game/core/paths";
@@ -266,6 +266,10 @@ export default function GameRoot() {
             if (BIRTH_EVENT_TYPES.includes(e.type)) bus.emit("civBorn", e);
             const sfx = sfxForEvent(e, followCtx);
             if (sfx && sfxGate.allow(nowS, e, followCtx)) audio.play(sfx);
+            else if (!sfx) {
+              const extra = arrivalSfx(e, followCtx);
+              if (extra) audio.playExtra(extra);
+            }
             const n = noticeForEvent(e, followCtx);
             if (n) time.report(n);
           }

@@ -13,10 +13,12 @@
 import type { SfxName } from "../core/types";
 import { InstrumentBank } from "./engine/bank";
 import { AudioCore } from "./engine/core";
+import type { ExtraSfxName } from "./engine/sfx";
 import type { MusicDebug } from "./engine/music";
 import { DEFAULT_VOLUMES, clamp01, type AudioScene, type AudioVolumes } from "./engine/types";
 
 export type { AudioScene, AudioVolumes } from "./engine/types";
+export type { ExtraSfxName } from "./engine/sfx";
 
 const STORAGE_KEY = "topkings.audio.v1";
 /** Most devices run at 48 kHz; buffers at another rate are resampled by the browser on playback. */
@@ -127,6 +129,16 @@ export class AudioEngine {
       this.applySuspension();
     })();
     return this.unlocking;
+  }
+
+  /** Arrival one-shots (GDD §4 "Povos que chegam"); not in the shared SfxName union yet. */
+  playExtra(name: ExtraSfxName): void {
+    if (!this.core || !this.ctx || this.muted || this.reasons.size > 0) return;
+    try {
+      this.core.playExtra(name);
+    } catch (e) {
+      if (process.env.NODE_ENV !== "production") console.warn("[audio] playExtra failed", name, e);
+    }
   }
 
   play(name: SfxName, opts?: { speed?: number; amount?: number }): void {

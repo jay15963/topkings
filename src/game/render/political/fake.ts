@@ -7,6 +7,7 @@
  * Not simulation code: it lives in the renderer and may use floats freely (but is seeded anyway).
  */
 import type { WorldAssets } from "../../world/types";
+import type { CultureInfo } from "../../sim/types";
 import {
   FIELD_FLAG,
   SIM_CELLS,
@@ -600,6 +601,47 @@ export class FakePolitics {
     }
     const transfers = this.pending;
     this.pending = [];
-    return { key: this.seq, field: f, dirty: [0, 0, SIM_W - 1, SIM_H - 1], polities, transfers, cultures: null };
+    // fake cultures (12) and, now and then, a culture field with minority patches on realm borders
+    const cultures =
+      this.seq % 10 === 1
+        ? Array.from({ length: 12 }, (_, i) => {
+            const h = (i * 137.5) % 360;
+            const [r, g, b] = [0, 120, 240].map((o) => Math.round(150 + 90 * Math.cos(((h - o) * Math.PI) / 180)));
+            return { id: i + 1, color: [r, g, b] } as unknown as CultureInfo;
+          })
+        : null;
+    return { key: this.seq, field: f, dirty: [0, 0, SIM_W - 1, SIM_H - 1], polities, transfers, cultures, culture: cultures ? this.fakeCulture(polities) : null };
+  }
+
+  private fakeCulture(polities: PolityLite[]): Uint16Array {
+    const cul = new Map(polities.map((p) => [p.id, p.cultureId]));
+    const o = this.owner;
+    const out = new Uint16Array(SIM_W * SIM_H);
+    const hash = (a: number, b: number) => {
+      let h = (a * 374761393 + b * 668265263) | 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    for (let y = 1; y < SIM_H - 1; y++) {
+      for (let x = 1; x < SIM_W - 1; x++) {
+        const c = y * SIM_W + x;
+        const id = o[c];
+        if (!id) continue;
+        const pc = cul.get(id) ?? 0;
+        out[c] = pc;
+        if (hash(Math.floor(x / 7), Math.floor(y / 7)) > 0.22) continue;
+        let edge = false;
+        for (let dy = -3; dy <= 3 && !edge; dy++)
+          for (let dx = -3; dx <= 3; dx++) {
+            const q = o[(y + dy) * SIM_W + ((x + dx + SIM_W) % SIM_W)] ?? 0;
+            if (q && q !== id) {
+              edge = true;
+              break;
+            }
+          }
+        if (edge) out[c] = ((pc + 4) % 12) + 1;
+      }
+    }
+    return out;
   }
 }

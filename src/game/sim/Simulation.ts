@@ -451,6 +451,7 @@ export class Simulation {
       clock: s.clock(),
       events: this.pendingEvents,
       transfers: this.pendingTransfers,
+      arrivals: s.arrivals ? s.arrivals() : [],
       follow: { polityId: this.followPolity, lineageId: this.followLineage },
       perf: { msPerDay: this.perfMsPerDay, msPerInfluenceTick: this.perfMsPerTick, lagDays: 0 },
     };

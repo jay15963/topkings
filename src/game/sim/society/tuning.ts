@@ -286,3 +286,37 @@ export const MINGUANTE_FADE_PER_MONTH = 0.025;
 
 // ---- Rascunhos ----
 export const RASCUNHO_BLOCK_KM = 260;
+
+// ---- Povos que chegam (GDD §4, decision 2026-11-29) ----
+/** No new peoples arrive at or after this a.S. year (the Silêncio is Year 0). */
+export const ARRIVAL_STOP_YEAR_AS = 1;
+/** Per crown per year: odds × min(1, Σ fertility of the free land along its border / ARRIVAL_FRONT_REF). */
+export const ARRIVAL_CHANCE = 0.0045;
+export const ARRIVAL_FRONT_REF = 22;
+/** Rarer arrivals in empty fertile land far from everyone (per year, world). */
+export const ARRIVAL_FAR_CHANCE = 0.05;
+export const ARRIVAL_FAR_FREE_CELLS = 9;
+/** World caps: arrivals per year, peoples on the move at once, alive share of SOFT_ALIVE allowed. */
+export const ARRIVAL_MAX_YEAR = 2;
+export const ARRIVAL_MAX_ACTIVE = 8;
+export const ARRIVAL_ALIVE_SHARE = 0.94;
+/** Where they appear: this far beyond the free border (km). */
+export const ARRIVAL_ORIGIN_KM: readonly [number, number] = [200, 480];
+/** Where they found their own people outside (km from the border cell they head for). */
+export const ARRIVAL_OUTSIDE_KM: readonly [number, number] = [40, 170];
+/** Trek length in days (a few days to months): speed = distance / days, clamped. */
+export const ARRIVAL_TREK_DAYS: readonly [number, number] = [18, 160];
+export const ARRIVAL_POP: readonly [number, number] = [500, 1600];
+/** Border-strip cells the minority marks when it settles inside (contiguous, edge cells only). */
+export const ARRIVAL_STRIP_CELLS = 7;
+/** Starting loyalty of the settled minority (the culture distance then pulls it down). */
+export const ARRIVAL_LOYALTY = 42;
+/** Chance the arrivals' culture derives from the host's (else a brand-new root culture). */
+export const ARRIVAL_KIN_CHANCE = 0.4;
+
+// ---- Poleis (rugged peninsulas / islands of the Old World cluster fragment into city-states) ----
+/** rugged × density above which a town feels the polis pull. */
+export const POLIS_MIN = 0.12;
+/** Loyalty-equation penalty per unit of polis pull, × min(2, capKm / POLIS_KM − 1). */
+export const POLIS_LOYALTY = 2.4;
+export const POLIS_KM = 110;

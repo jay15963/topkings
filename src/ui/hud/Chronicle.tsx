@@ -3,7 +3,7 @@
  * ui-audio (docs/M1-SPEC.md §6, GDD §4 "Crônica"): the Crônica panel — an illuminated manuscript page
  * that unrolls from the right. Sim ChronicleEvents (bus "chronicleEvent", kept by simHud) newest first,
  * century dividers in rubric, illuminated initials on the great entries, causes as marginal notes,
- * filters (Tudo · Nascimentos · Reinos · Cidades · Lume · Deuses · Minha linhagem).
+ * filters (Tudo · Nascimentos · Migrações · Reinos · Cidades · Lume · Deuses · Minha linhagem).
  * Tap an entry = bus "flyTo" + "civSelect". Opens on bus "chronicleToggle" (TopBar button, key C).
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -15,7 +15,8 @@ import { EventGlyph } from "./eventGlyphs";
 import { svgId } from "./glyphs";
 import { hud, prefersReducedMotion, shortcutsBlocked } from "./hudStore";
 import { attachSimHud, fmtYear, roman, useSimEvents, useSimState } from "./simHud";
-import { flyWidthFor } from "./fly";
+import { CITY_FLY_WIDTH_KM, flyWidthFor } from "./fly";
+import { ARRIVAL_KIND, arrivalPhase } from "@/game/demo/simEvents";
 import styles from "./Chronicle.module.css";
 
 export interface ChronicleProps {
@@ -24,11 +25,12 @@ export interface ChronicleProps {
   sim: SimClient;
 }
 
-type FilterId = "tudo" | "nascimentos" | "reinos" | "cidades" | "lume" | "deuses" | "linhagem";
+type FilterId = "tudo" | "nascimentos" | "migracoes" | "reinos" | "cidades" | "lume" | "deuses" | "linhagem";
 
 const FILTERS: { id: FilterId; label: string; types?: readonly ChronicleEventType[] }[] = [
   { id: "tudo", label: "Tudo" },
   { id: "nascimentos", label: "Nascimentos", types: [...BIRTH_EVENT_TYPES, "cultureSplit", "languageSplit"] },
+  { id: "migracoes", label: "Migrações" },
   { id: "reinos", label: "Reinos", types: ["tribalUnion", "secession", "collapse", "stageUp", "stageDown", "polityEnd", "capitalMoved", "unrest"] },
   { id: "cidades", label: "Cidades", types: ["cityFounded", "cityGrew", "capitalMoved"] },
   { id: "lume", label: "Lume", types: ["nascenteCaptured", "nascenteDepleted", "nascenteRelit", "minguante", "lacuna", "silence"] },
@@ -150,7 +152,7 @@ export default function Chronicle({ bus, sim }: ChronicleProps) {
     const out: ChronicleEvent[] = [];
     for (let i = all.length - 1; i >= 0; i--) {
       const e = all[i];
-      if (f.types && !f.types.includes(e.type)) continue;
+      if (filter === "migracoes" ? !arrivalPhase(e) : f.types && !f.types.includes(e.type) && !(filter === "nascimentos" && arrivalPhase(e) === "found")) continue;
       if (filter === "linhagem" && (!lineage || !e.lineages.includes(lineage))) continue;
       out.push(e);
     }
@@ -161,7 +163,9 @@ export default function Chronicle({ bus, sim }: ChronicleProps) {
 
   const onEntry = useCallback(
     (e: ChronicleEvent) => {
-      if (Number.isFinite(e.place.lon) && Number.isFinite(e.place.lat)) bus.emit("flyTo", { lon: e.place.lon, lat: e.place.lat, widthKm: flyWidthFor(e.type) });
+      // Arrivals: land close on the camp / new settlement (the miniature, the dotted trail).
+      const widthKm = arrivalPhase(e) ? CITY_FLY_WIDTH_KM * 2 : flyWidthFor(e.type);
+      if (Number.isFinite(e.place.lon) && Number.isFinite(e.place.lat)) bus.emit("flyTo", { lon: e.place.lon, lat: e.place.lat, widthKm });
       else bus.emit("sfx", { name: "tick" });
       if (e.actors[0]) bus.emit("civSelect", { polityId: e.actors[0] });
       // Phones: get out of the way so the place can be seen.
@@ -277,6 +281,9 @@ function Entry({
   const text = e.text || e.title;
   const first = great ? text.charAt(0) : "";
   const rest = great ? text.slice(1) : text;
+  const phase = arrivalPhase(e);
+  const glyphKind = phase ? ARRIVAL_KIND[phase] : e.type;
+  const tone = phase ? (phase === "found" ? "malachite" : "gold") : (TONE[e.type] ?? "malachite");
   const causes = e.causes.slice().sort((a, b) => b.weight - a.weight).slice(0, 2);
   return (
     <>
@@ -286,7 +293,7 @@ function Entry({
         </li>
       )}
       <li className={styles.item} data-eid={e.id} data-highlight={highlight || undefined} style={{ animationDelay: `${delay}ms` }}>
-        <button type="button" className={styles.entry} data-tone={TONE[e.type] ?? "malachite"} data-importance={e.importance} onClick={() => onTap(e)}>
+        <button type="button" className={styles.entry} data-tone={tone} data-importance={e.importance} onClick={() => onTap(e)}>
           <span className={styles.gutter}>
             <span className={styles.year}>{fmtYear(e.yearAS)}</span>
             <span className={styles.medal} aria-hidden>
@@ -300,7 +307,7 @@ function Entry({
                   </linearGradient>
                 </defs>
                 <g transform="scale(0.86)">
-                  <EventGlyph kind={e.type} category={e.category} paint={`url(#${uid}-g)`} />
+                  <EventGlyph kind={glyphKind} category={e.category} paint={`url(#${uid}-g)`} />
                 </g>
               </svg>
             </span>

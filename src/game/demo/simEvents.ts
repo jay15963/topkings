@@ -4,6 +4,7 @@
  * GameRoot calls them.
  */
 import type { NoticeInput, SfxName } from "../core/types";
+import type { ExtraSfxName } from "../audio/AudioEngine";
 import { BIRTH_EVENT_TYPES, type ChronicleEvent, type LineageId } from "../sim/types";
 
 /** What the router needs to know about the watched band (refreshed by GameRoot on every snapshot). */
@@ -39,6 +40,68 @@ function nearUs(e: ChronicleEvent, f: FollowContext): boolean {
   return false;
 }
 
+// ---------------------------------------------------------------------------------------------
+// GDD §4 "Povos que chegam": arrival events. The sim owner adds the event types; until their exact
+// names settle, recognise them by type name (several spellings) and by the Chronicle templates
+// ("Chegam os X às margens de Y" / "Os X se assentam na fronteira de Y" / "Os X fundam um povo novo").
+// ---------------------------------------------------------------------------------------------
+
+/** arrive = a band reached the land · settle = it joined a civ as a border minority · found = a new people. */
+export type ArrivalPhase = "arrive" | "settle" | "found";
+/** Pseudo-kinds used by notices / glyphs / fly widths for arrival events. */
+export const ARRIVAL_KIND: Record<ArrivalPhase, string> = { arrive: "arrivalComing", settle: "arrivalSettled", found: "arrivalFounded" };
+const ARRIVAL_KINDS = new Set(Object.values(ARRIVAL_KIND));
+
+const TYPE_PHASE: Record<string, ArrivalPhase> = {
+  arrivalComing: "arrive",
+  arrival: "arrive",
+  arrive: "arrive",
+  bandArrived: "arrive",
+  bandArrives: "arrive",
+  bandArrival: "arrive",
+  peopleArrived: "arrive",
+  migrantsArrived: "arrive",
+  migration: "arrive",
+  arrivalSettled: "settle",
+  bandSettled: "settle",
+  settled: "settle",
+  settle: "settle",
+  minoritySettled: "settle",
+  arrivalJoined: "settle",
+  bandJoined: "settle",
+  arrivalFounded: "found",
+  bandFounded: "found",
+  newPeople: "found",
+  arrivalFounds: "found",
+};
+
+export function arrivalPhase(e: Pick<ChronicleEvent, "type" | "title" | "text">): ArrivalPhase | null {
+  const t = e.type as string;
+  const byType = TYPE_PHASE[t];
+  if (byType) return byType;
+  const s = `${e.title} ${e.text}`;
+  if (/fundam um povo novo/i.test(s) && !/^(exodus|secession|collapse|colony|tribalUnion)$/.test(t)) return "found";
+  if (/se assentam/i.test(s)) return "settle";
+  if (/^chegam|chegam os/i.test(s)) return "arrive";
+  if (/arriv|migra/i.test(t)) return "arrive";
+  if (/settl/i.test(t)) return "settle";
+  return null;
+}
+
+/** True for the notice/glyph pseudo-kinds of arrival events. */
+export function isArrivalKind(kind: string | undefined): boolean {
+  return !!kind && ARRIVAL_KINDS.has(kind);
+}
+
+/** Arrival sound (throttled inside the audio engine: one hoof run per ~6 s, one settling per ~4 s). */
+export function arrivalSfx(e: ChronicleEvent, follow: FollowContext): ExtraSfxName | null {
+  const ph = arrivalPhase(e);
+  if (!ph) return null;
+  // Far away and minor: the notice/Chronicle carries it silently, unless it touches the followed lineage.
+  if (!isOurs(e, follow) && e.importance < 1) return null;
+  return ph === "arrive" ? "arrive" : "settle";
+}
+
 /**
  * Notice for a Chronicle event, or null (Crônica only). Categories follow the Leis do Tempo (GDD §2):
  * - followed lineage involved (importance ≥ 1): the event's own category (revolt pauses, civBirth slows…);
@@ -48,18 +111,22 @@ function nearUs(e: ChronicleEvent, f: FollowContext): boolean {
  */
 export function noticeForEvent(e: ChronicleEvent, follow: FollowContext): NoticeInput | null {
   const ours = isOurs(e, follow);
-  const birth = BIRTH_EVENT_TYPES.includes(e.type);
-  if (ours ? e.importance < 1 : !(e.importance >= 3 || (birth && e.importance >= 2))) return null;
+  const arrival = arrivalPhase(e);
+  const birth = BIRTH_EVENT_TYPES.includes(e.type) || arrival === "found";
+  // Arrivals are news even when minor (importance ≥ 1): the world filling up is the point (GDD §4).
+  const show = ours ? e.importance >= 1 : e.importance >= 3 || (birth && e.importance >= 2) || (arrival !== null && e.importance >= 1);
+  if (!show) return null;
   const category = ours ? e.category : birth && nearUs(e, follow) ? "civBirth" : "distant";
+  const kind = arrival ? ARRIVAL_KIND[arrival] : e.type;
   return {
     category,
     title: e.title,
     body: e.text,
     lon: e.place.lon,
     lat: e.place.lat,
-    sourceKey: `sim:${e.type}:${e.actors[0] ?? 0}`,
+    sourceKey: `sim:${kind}:${e.actors[0] ?? 0}`,
     eventId: e.id,
-    kind: e.type,
+    kind,
     polityId: e.actors[0],
   };
 }

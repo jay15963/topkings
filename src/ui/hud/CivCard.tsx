@@ -271,6 +271,8 @@ export default function CivCard({ bus, sim }: CivCardProps) {
   const capital = d?.cities.find((c) => c.id === p.capitalId)?.name ?? d?.cities[0]?.name ?? "";
   const stageIdx = POLITY_STAGE_INDEX[p.stage] ?? 0;
   const people = [d?.culture?.name, d?.language ? `fala ${d.language.name}` : ""].filter(Boolean).join(" · ");
+  // GDD §4 "Povos que chegam": cultures settled on its border (share of its settlement population).
+  const minorities = p.area > 0 ? store.minorities(p.id, p.cultureId).slice(0, 4) : [];
   const parent = d?.ancestry && d.ancestry.length > 1 ? d.ancestry[1] : null;
   const recent = (d?.eventIds ?? [])
     .map((eid) => store.byId.get(eid))
@@ -370,6 +372,26 @@ export default function CivCard({ bus, sim }: CivCardProps) {
             </dd>
           </div>
         </dl>
+        {minorities.length > 0 && (
+          <div className={styles.minorities}>
+            <p className={styles.minTitle}>Minorias</p>
+            <ul className={styles.minList}>
+              {minorities.map((m) => {
+                const pct = Math.max(1, Math.round(m.share * 100));
+                return (
+                  <li key={m.cultureId} className={styles.minItem} title={`${m.name}: cerca de ${pct}% da gente`}>
+                    <span className={styles.minSwatch} style={{ background: `rgb(${m.color[0]},${m.color[1]},${m.color[2]})` }} aria-hidden />
+                    <span className={styles.minName}>{m.name}</span>
+                    <span className={styles.minBar} aria-hidden>
+                      <span style={{ width: `${Math.min(100, pct * 2)}%` }} />
+                    </span>
+                    <span className={styles.minPct}>{pct}%</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {(parent || recent.length > 0) && (
           <div className={styles.lore}>
             {parent && (

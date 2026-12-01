@@ -147,7 +147,7 @@ const BAND_CAP_PX = 11;
 const BAND_NAME_MAX_W = 7000;
 const BAND_NAME_FADE_W = 700;
 /** Gap kept between two names on screen (px). */
-const LABEL_GAP_PX = 6;
+const LABEL_GAP_PX = 9;
 /** Perpendicular nudges tried (in line heights) when a name sits on a map mark or under the HUD. */
 const NUDGES = [0, 1, -1, 2, -2];
 /** Re-read the HUD's on-screen rects this often (s). */
@@ -169,6 +169,26 @@ const READ_CAP_PX = 11;
 const READ_GROW_MAX_W = 3200;
 /** Baselines the compact fallback name tries (rad), straight first. */
 const FALLBACK_ANGLES = [0, 0.36, -0.36, MAX_TILT, -MAX_TILT];
+
+const VOWEL = /[AEIOUYÁÂÃÀÉÊÍÓÔÕÚÜ]/;
+/**
+ * Short form of a realm name for a tight spot: its longest word cut after a consonant ("SIZH.", "MOMD."),
+ * the word itself when already short. Null when nothing shorter than the name exists.
+ */
+function abbrevOf(text: string): string | null {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  let w = words[0];
+  for (const x of words) if (Array.from(x).length > Array.from(w).length) w = x;
+  const ch = Array.from(w);
+  let out = w;
+  if (ch.length > 5) {
+    let k = 3;
+    while (k < ch.length - 2 && k < 5 && VOWEL.test(ch[k - 1])) k++;
+    out = ch.slice(0, k).join("") + ".";
+  }
+  return out !== text ? out : words.length === 1 && ch.length <= 5 ? out : null;
+}
 
 interface Label {
   id: number;
@@ -928,7 +948,23 @@ export class Labels {
   /** Map marks on screen this layout: the HUD, Nascente medallions / monuments, town and capital standards. */
   private buildObstacles(view: LabelView): void {
     const obs: Obstacle[] = [];
-    for (const b of this.hud) obs.push({ b, w: Infinity });
+    // the HUD keeps a breathing margin (names never kiss a button or the date cartouche), and the four HUD
+    // corners + the top centre stay reserved even before / between DOM polls (desktop and phone)
+    const small = this.vpH < 520 || this.vpW < 900;
+    const pad = small ? 8 : 12;
+    for (const b of this.hud) obs.push({ b: [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], w: Infinity });
+    {
+      const W0 = this.vpW;
+      const H0 = this.vpH;
+      const topH = small ? 50 : 72;
+      const cornerW = small ? Math.min(150, W0 * 0.18) : Math.min(260, W0 * 0.16);
+      const botH = small ? 58 : 84;
+      const midW = small ? Math.min(300, W0 * 0.36) : Math.min(460, W0 * 0.3);
+      obs.push({ b: [(W0 - midW) / 2, -10, (W0 + midW) / 2, topH], w: Infinity });
+      obs.push({ b: [W0 - cornerW, -10, W0 + 10, topH], w: Infinity });
+      obs.push({ b: [-10, H0 - botH, cornerW, H0 + 10], w: Infinity });
+      obs.push({ b: [W0 - cornerW, H0 - botH, W0 + 10, H0 + 10], w: Infinity });
+    }
     const sp: [number, number] = [0, 0];
     const kmpp = Math.max(view.kmpp, 1e-6);
     // lume/fx.ts: medallion px = (15 + 9 power) * mix(0.85, 1, lumeViewScale()), quad half-size 0.8 of it
@@ -1120,6 +1156,17 @@ export class Labels {
     return true;
   }
 
+  /** An abbreviation's letters: none over another realm, the middle one and most over its own. */
+  private looseInside(letters: Float32Array, n: number, id: number): boolean {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const o = this.ownerAt(letters[i * 8], letters[i * 8 + 1]);
+      if (o === id) k++;
+      else if (o !== 0) return false;
+    }
+    return this.ownerAt(letters[(n >> 1) * 8], letters[(n >> 1) * 8 + 1]) === id && k >= Math.ceil(n * 0.6);
+  }
+
   /** The variant moved `k` line heights across its baseline (down on screen for k > 0). */
   private nudged(base: Variant, k: number, view: LabelView): Variant {
     if (k === 0 || base.n === 0) return base;
@@ -1145,7 +1192,7 @@ export class Labels {
    * horizontal with tight tracking around the capital (then the spine's middle), slid a little around
    * it, at the realm's own size and smaller down to the floor. Letters into this.tmp; 0 when none fits.
    */
-  private fallback(l: Label, view: LabelView, text: string, floorOnly: boolean, capPx = 0): number {
+  private fallback(l: Label, view: LabelView, text: string, floorOnly: boolean, capPx = 0, loose = false): number {
     const chars = Array.from(text);
     if (!chars.length) return 0;
     const cap = this.atlas.capRatio;
@@ -1206,7 +1253,7 @@ export class Labels {
             T[n * 8 + 6] = ci;
             n++;
           }
-          if (n && this.allInside(T, n, l.id)) return n;
+          if (n && (loose ? this.looseInside(T, n, l.id) : this.allInside(T, n, l.id))) return n;
         }
       }
     }
@@ -1297,6 +1344,16 @@ export class Labels {
               n = f;
               ok = true;
             } else n = this.place(l, view, text, true).n;
+          }
+          // the whole name fits nowhere (Italy, Greece, the Maghreb on a phone Atlas): its abbreviation,
+          // straight and compact around the capital, may lean a letter over its own coast
+          if (!ok) {
+            const ab = abbrevOf(text);
+            const f = ab ? this.fallback(l, view, ab, true, 0, true) : 0;
+            if (f) {
+              n = f;
+              ok = true;
+            }
           }
           // lettered at the floor: in the Campanha it may still be raised to the readable size below
           plain = ok;

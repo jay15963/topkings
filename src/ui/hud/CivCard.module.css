@@ -572,3 +572,89 @@
     animation: none;
   }
 }
+
+/* ------------------------------------------------------------------ minorities (GDD §4 "Povos que chegam") */
+
+.minorities {
+  max-width: 380px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(138, 100, 33, 0.35);
+}
+
+.minTitle {
+  margin: 0 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #8a6421;
+}
+
+.minList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.minItem {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) 72px 36px;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: #3a2814;
+  animation: minIn 0.5s ease-out backwards;
+}
+
+.minItem:nth-child(2) { animation-delay: 70ms; }
+.minItem:nth-child(3) { animation-delay: 140ms; }
+.minItem:nth-child(4) { animation-delay: 210ms; }
+
+.minSwatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #b98a35, inset 0 1px 1px rgba(255, 255, 255, 0.45);
+}
+
+.minName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: italic;
+}
+
+.minBar {
+  height: 5px;
+  border-radius: 2px;
+  background: rgba(138, 100, 33, 0.18);
+  overflow: hidden;
+}
+
+.minBar > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #b98a35, #f0cd76);
+  transform-origin: left;
+  animation: minGrow 0.8s cubic-bezier(0.2, 0.8, 0.3, 1) 0.15s backwards;
+}
+
+.minPct {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #6b4a1c;
+}
+
+@keyframes minIn {
+  from { opacity: 0; transform: translateY(3px); }
+}
+
+@keyframes minGrow {
+  from { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .minItem, .minBar > span { animation: none; }
+}

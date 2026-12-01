@@ -295,7 +295,7 @@ export class Palette {
     let moving = false;
     const d = this.data;
     for (const [id, e] of this.entries) {
-      if (id <= 0 || id > 65535) continue;
+      if (id <= 0 || id >= 65280) continue;
       const cc = this.cultureColor.get(e.culture) ?? e.civ;
       const heat = lumeHeat(Math.min(1, Math.sqrt(e.lume / Math.max(1, this.maxLume))));
       const i = id * 4;
@@ -313,6 +313,33 @@ export class Palette {
     this.settling = moving;
     this.texture.needsUpdate = true;
     return true;
+  }
+
+  /** sRGB colour of a culture (from the snapshot's CultureInfo list), if known. */
+  cultureRgb(id: number): [number, number, number] | null {
+    return this.cultureColor.get(id) ?? null;
+  }
+
+  /** Culture id a polity is painted with in the Culturas mode (0 unknown). */
+  polityCulture(id: number): number {
+    return this.entries.get(id)?.culture ?? 0;
+  }
+
+  /**
+   * Minority culture colours for the Culturas mode: texel 65280 + k (row 255) = colour of index k (1..255).
+   * Polity ids never reach that row in M1 (they are a few thousand at most).
+   */
+  setMinorityColors(cols: ([number, number, number] | null)[]): void {
+    const d = this.data;
+    for (let k = 1; k < 256; k++) {
+      const c = cols[k];
+      const i = (65280 + k) * 4;
+      d[i] = c ? c[0] : 0;
+      d[i + 1] = c ? c[1] : 0;
+      d[i + 2] = c ? c[2] : 0;
+      d[i + 3] = c ? 255 : 0;
+    }
+    this.texture.needsUpdate = true;
   }
 
   dispose(): void {

@@ -196,6 +196,9 @@ void main() {
   // the bank's margin rolls over a little (puffs lean outward toward the edge)
   float flank = 1.0 - smoothstep(th, th + 0.3, d);
   nxz *= 1.0 - 0.25 * flank;
+  // where two puffs meet the soft-union slope is steepest: flatten the normal in the valley so the
+  // seam reads as a soft lavender fold, not a dark violet pinch point
+  nxz *= mix(0.5, 1.0, smoothstep(0.08, 0.55, hgt));
   vec3 N = normalize(vec3(nxz.x, 1.0, nxz.y));
   vec3 Lk = normalize(vec3(uKeyLightDir.x, 0.9, uKeyLightDir.z));
   float lam = dot(N, Lk);
@@ -212,6 +215,8 @@ void main() {
   // a hint of painted tone steps (soft: hard bands read as crumpled foil)
   float lq = (floor(lit * 3.0) + smoothstep(0.25, 0.75, fract(lit * 3.0))) / 3.0;
   lit = mix(lit, lq, 0.15);
+  // valley floor between puffs: light bounces between the domes (keeps the pinch points open)
+  lit = max(lit, 0.3 * (1.0 - smoothstep(0.05, 0.45, hgt)));
   float crease = (1.0 - smoothstep(0.0, 0.65, hgt)) * (1.0 - flank * 0.5) * (1.0 - 0.6 * calm);
 
   vec2 ll = xzToLonLat(xz);
@@ -222,7 +227,8 @@ void main() {
   vec3 midC = mix(csLin(236., 232., 244.), csLin(244., 222., 212.), gold);
   vec3 shC = mix(csLin(186., 178., 226.), csLin(178., 156., 212.), gold);
   // the darkest hollow stays a soft lavender (a full-violet floor read as flat paint pools)
-  vec3 c = mix(shC, midC, smoothstep(-0.1, 0.55, lit));
+  // the floor is lifted toward the mid-tone: steep flanks where puffs meet read as soft folds
+  vec3 c = mix(mix(shC, midC, 0.3), midC, smoothstep(-0.1, 0.55, lit));
   c = mix(c, litC, smoothstep(0.55, 0.85, lit));
   c = mix(c, shC * 0.96, crease * 0.14);
   // margins: violet underside on the shadow side + a thin gold glint on the lit rim (stronger where wet)

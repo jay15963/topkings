@@ -10,7 +10,7 @@ import type { InstrumentBank } from "./bank";
 import { Mixer } from "./mixer";
 import { Music, type MusicDebug } from "./music";
 import { Rng } from "./rng";
-import { Sfx, type SfxOpts } from "./sfx";
+import { Sfx, type ExtraSfxName, type SfxOpts } from "./sfx";
 import type { AudioScene, AudioVolumes } from "./types";
 
 export interface CoreOptions {
@@ -88,6 +88,11 @@ export class AudioCore {
       this.silenced = true;
       this.mixer.setWorldFade(0, t, SILENCE_SWEEP_S / 4.5);
     }
+  }
+
+  playExtra(name: ExtraSfxName, at?: number): void {
+    if (this.disposed) return;
+    this.sfx.playExtra(name, (at ?? this.ctx.currentTime) + 0.005);
   }
 
   /** Schedule everything due before `horizon` (audio-clock seconds). */

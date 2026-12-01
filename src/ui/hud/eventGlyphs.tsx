@@ -15,6 +15,9 @@ const KNOWN: ReadonlySet<string> = new Set<ChronicleEventType>([
   "secession",
   "collapse",
   "colony",
+  "arrivalComing",
+  "arrivalSettled",
+  "arrivalFounded",
   "stageUp",
   "stageDown",
   "polityEnd",
@@ -47,6 +50,8 @@ const STAR = "M0 -10.5 L2.2 -2.6 L10 0 L2.2 2.6 L0 10.5 L-2.2 2.6 L-10 0 L-2.2 -
 
 /** Symbol for a Chronicle event type; unknown kinds fall back to the notice category glyph. */
 export function EventGlyph({ kind, category = "distant", paint }: { kind?: string; category?: NoticeCategory; paint: string }): ReactElement {
+  const arrival = kind ? ArrivalGlyph(kind, paint) : null;
+  if (arrival) return arrival;
   if (!isEventKind(kind)) return <CategoryGlyph category={kind === "omen" ? "omen" : category} paint={paint} />;
   switch (kind) {
     case "exodus":
@@ -94,6 +99,10 @@ export function EventGlyph({ kind, category = "distant", paint }: { kind?: strin
           <path d="M-10 10.6 C-6.6 9.4 -3.4 11.4 0 10.4 C3.4 9.4 6.6 11.4 10 10.4" fill="none" stroke={paint} strokeWidth={0.9} />
         </g>
       );
+    case "arrivalComing":
+    case "arrivalSettled":
+    case "arrivalFounded":
+      return ArrivalGlyph(kind, paint) ?? <CategoryGlyph category={category} paint={paint} />;
     case "stageUp":
     case "stageDown":
       return (
@@ -235,5 +244,45 @@ export function EventGlyph({ kind, category = "distant", paint }: { kind?: strin
           <path d="M-11 10.6 L10 10.6" stroke={paint} strokeWidth={0.9} />
         </g>
       );
+  }
+}
+
+/**
+ * GDD §4 "Povos que chegam" (pseudo-kinds from simEvents ARRIVAL_KIND): a wandering banner on a
+ * dotted trail (arrival), a tent pitched on the border line (settled as a minority), a tent under a
+ * rising star (a new people founded).
+ */
+function ArrivalGlyph(kind: string, paint: string): ReactElement | null {
+  const TENT = "M-7.4 7.4 L0 -5.2 L7.4 7.4 Z";
+  switch (kind) {
+    case "arrivalComing":
+      return (
+        <g>
+          <path d="M-10 9 C-7 6.6 -4.6 8.6 -2 6.2" fill="none" stroke={paint} strokeWidth={1.3} strokeDasharray="1.6 1.6" strokeLinecap="round" />
+          <path d="M1.4 9.6 L1.4 -10" stroke={paint} strokeWidth={1.5} strokeLinecap="round" />
+          <path d="M2.2 -9.6 L10 -7.4 L6.6 -5 L10 -2.6 L2.2 -2.6 Z" fill={paint} />
+          <ellipse cx={-1.4} cy={9.4} rx={1.3} ry={0.8} fill={paint} />
+          <ellipse cx={5} cy={9.4} rx={1.3} ry={0.8} fill={paint} opacity={0.75} />
+        </g>
+      );
+    case "arrivalSettled":
+      return (
+        <g>
+          <path d={TENT} fill={paint} />
+          <path d="M0 7.4 L-1.8 1.8 L1.8 1.8 Z" fill={DARK} opacity={0.75} />
+          <path d="M0 -5.2 L0 -9.6 L3.6 -8.4 L0 -7.2" fill={paint} stroke={paint} strokeWidth={0.8} strokeLinejoin="round" />
+          <path d="M-11 9.8 L11 9.8" stroke={paint} strokeWidth={1.1} strokeDasharray="2.4 1.4" />
+        </g>
+      );
+    case "arrivalFounded":
+      return (
+        <g>
+          <path d="M-8.4 9.6 L0 -2.4 L8.4 9.6 Z" fill={paint} />
+          <path d="M0 9.6 L-2 4 L2 4 Z" fill={DARK} opacity={0.75} />
+          <path d="M0 -11 L1.3 -7.4 L5 -6.6 L1.3 -5.8 L0 -2.2 L-1.3 -5.8 L-5 -6.6 L-1.3 -7.4 Z" fill={paint} />
+        </g>
+      );
+    default:
+      return null;
   }
 }

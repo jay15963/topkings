@@ -321,6 +321,8 @@ export function buildTownPlan(id: number, style: SettlementStyle, isLand: LandTe
     P({ geo: GEO_BOX, dx: Math.cos(a) * 1.1, dz: Math.sin(a) * 1.1, rot: a, w: 0.3, d: 0.05, h: 0.01, roofH: 0, mat: MAT.wood, shape: 0, stilt: 0, lod: 1, minStage: 0, maxStage: 0, order: tents + i });
   }
   E({ dx: 0, dz: 0, h: 0.004, kind: 1, lod: 0, minStage: 0, maxStage: 1 });
+  // the band's carried standard: a tall pole by the fire with a waving cloth in the band colour
+  P({ geo: GEO_BOX, dx: 0.32, dz: -0.18, rot: rng() * TAU, w: 0.2, d: 0.008, h: 0.06, roofH: 0, mat: MAT.flag, shape: 0, stilt: 0.1, lift: 0, lod: 0, minStage: 0, maxStage: 0, order: tents + 3 });
 
   // ---- the town heart: the WHOLE plaza disc (temple, stalls, kerb) stands on dry ground, off any
   // canal; a river may cross the town, never its plaza. Search outward for the nearest such disc.

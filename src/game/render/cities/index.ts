@@ -22,6 +22,9 @@ import { FAKE_COLORS, fakeMode, fakeSettlements } from "./fake";
 import { CANAL_CLEAR_KM, RIVER_FAR, RIVER_NEAR, RiverClearance } from "./rivers";
 import { CLEAR_RADIUS_KM } from "../core/settleClear";
 import { MARK_FRAG, MARK_VERT } from "./marks";
+import { ARRIVAL_ID_BASE, ArrivalTrails, fakeArrivals, readArrivals, type ArrivalView } from "./arrivals";
+
+const HIDE_STYLE = SETTLEMENT_STYLES.indexOf("hide");
 
 /** Map standards draw above the miniatures and the political fills, below stamps, the cloud sea and labels. */
 const MARK_ORDER = RENDER_ORDER.politicalFx - 1;
@@ -201,6 +204,8 @@ class CitiesLayer implements RenderLayer {
   private xz = { x: 0, z: 0 };
   private ll = { lon: 0, lat: 0 };
   private riverClear: RiverClearance;
+  /** Arriving bands (GDD §4 "Povos que chegam"): dotted trails and settle pops. */
+  private trails: ArrivalTrails;
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -210,6 +215,12 @@ class CitiesLayer implements RenderLayer {
     if (typeof window !== "undefined") {
       (window as unknown as Record<string, unknown>).__topkingsCities = {
         find: (feature: string, minStage = 2) => this.debugFind(feature, minStage),
+        trailCount: () => (this.trails.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount,
+        arrivals: () =>
+          [...this.arrivalTown.values()].map((id) => {
+            const t = this.towns.get(id);
+            return t ? { id, lon: t.lon, lat: t.lat } : null;
+          }),
       };
     }
     this.maxInstances = ctx.quality === "low" ? 9000 : ctx.quality === "mid" ? 18000 : 30000;
@@ -274,6 +285,8 @@ class CitiesLayer implements RenderLayer {
     this.grounds = new Batch(buildFieldKit(14), ["iA", "iB", "iD", "iC", "iE"], groundMat, RENDER_ORDER.rivers - 1, "cities.grounds");
     this.shadows = new Batch(buildPuffKit(), ["iA", "iB", "iD"], shadowMat, RENDER_ORDER.cities - 1, "cities.shadows");
     for (const b of [this.grounds, this.fields, this.shadows, this.box, this.round, this.puffs, this.marks]) this.object.add(b.mesh);
+    this.trails = new ArrivalTrails({ ...ctx.uniforms } as unknown as Record<string, THREE.IUniform>);
+    this.object.add(this.trails.mesh);
   }
 
   private makeSlotTex(): THREE.DataTexture {
@@ -318,8 +331,9 @@ class CitiesLayer implements RenderLayer {
   /** Polity → its Nume (temple form of its towns). */
   private numeOf = new Map<number, number>();
 
-  private source(f: FrameInfo): { block: SettlementBlock; colors: (id: number) => [number, number, number] } | null {
+  private source(f: FrameInfo): { block: SettlementBlock; colors: (id: number) => [number, number, number]; arrivals: ArrivalView[] } | null {
     const snap = this.ctx.sim.snapshot;
+    if (this.fake) this.fakeT += f.dt;
     if (snap && snap.settlements.count > 0) {
       if (snap.seq === this.lastVersion) return null;
       this.lastVersion = snap.seq;
@@ -327,23 +341,110 @@ class CitiesLayer implements RenderLayer {
       for (const p of snap.polities) map.set(p.id, p);
       this.numeOf.clear();
       for (const p of snap.polities) this.numeOf.set(p.id, p.numeId);
-      return {
-        block: snap.settlements,
-        colors: (id) => {
-          const p = map.get(id);
-          return p ? [p.color[0], p.color[1], p.color[2]] : [150, 140, 130];
-        },
+      const colors = (id: number): [number, number, number] => {
+        const p = map.get(id);
+        return p ? [p.color[0], p.color[1], p.color[2]] : [150, 140, 130];
       };
+      // dev: with ?w2fake the fake arrivals walk over the real world until the sim publishes its own
+      const real = readArrivals(snap) ?? [];
+      return { block: snap.settlements, colors, arrivals: real.length > 0 || !this.fake ? real : fakeArrivals(this.fakeT, this.fake) };
     }
     if (!this.fake) return null;
-    this.fakeT += f.dt;
     this.fakeTick += f.dt;
     if (this.fakeTick < 0.25 && this.primed) return null;
     this.fakeTick = 0;
-    return { block: fakeSettlements(this.fakeT, this.fake), colors: (id) => FAKE_COLORS[id] ?? [150, 140, 130] };
+    return {
+      block: fakeSettlements(this.fakeT, this.fake),
+      colors: (id) => FAKE_COLORS[id] ?? [150, 140, 130],
+      arrivals: fakeArrivals(this.fakeT, this.fake),
+    };
   }
 
-  private sync(block: SettlementBlock, colors: (id: number) => [number, number, number], now: number): void {
+  /** Trek key → the town drawing its camp (the sim's own camp, or an injected one). */
+  private arrivalTown = new Map<number, number>();
+  /** Towns that are arriving camps (standards always drawn, prioritised). */
+  private arrivalSet = new Set<number>();
+
+  /**
+   * Peoples on the move (GDD §4 "Povos que chegam"): their camp is the sim's own stage-0 settlement
+   * when it is in the block, otherwise (fakes) a mobile stage-0 camp is injected here. A trek that
+   * leaves the list settled: gold ring + dust where its camp stood.
+   */
+  private syncArrivals(list: ArrivalView[], stamp: number, now: number): void {
+    const live = new Set<number>();
+    this.arrivalSet.clear();
+    for (const a of list) {
+      live.add(a.id);
+      this.trails.origin(a.id, a.originLon, a.originLat, a.toLon, a.toLat);
+      const own = a.settlementId ? this.towns.get(a.settlementId) : undefined;
+      if (own) {
+        own.tcol = a.color;
+        this.arrivalTown.set(a.id, own.id);
+        this.arrivalSet.add(own.id);
+        continue;
+      }
+      const id = ARRIVAL_ID_BASE + (a.id % 0x3fffffff);
+      this.arrivalTown.set(a.id, id);
+      this.arrivalSet.add(id);
+      project(a.lon, a.lat, this.xz);
+      let t = this.towns.get(id);
+      if (!t) {
+        t = {
+          id,
+          slot: this.allocSlot(),
+          stage: 0,
+          prevStage: -2,
+          growAt: now,
+          style: HIDE_STYLE,
+          flags: SETTLEMENT_FLAG.mobile,
+          polity: 0,
+          lon: a.lon,
+          lat: a.lat,
+          x: this.xz.x,
+          z: this.xz.z,
+          tx: this.xz.x,
+          tz: this.xz.z,
+          col: [a.color[0], a.color[1], a.color[2]],
+          tcol: a.color,
+          nume: 0,
+          plan: null,
+          seen: stamp,
+          visible: false,
+          marked: false,
+          lod: 0,
+          light: 1,
+          lightFar: 1,
+          canal: false,
+          px: 0,
+          fill: 0,
+          prevFill: 0,
+          fillAt: LONG_AGO,
+          markOn: LONG_AGO,
+          markOff: LONG_AGO,
+        };
+        this.towns.set(id, t);
+        this.dirty = true;
+        continue;
+      }
+      t.seen = stamp;
+      t.tcol = a.color;
+      let tx = this.xz.x;
+      tx += W * Math.round((t.x - tx) / W);
+      t.tx = tx;
+      t.tz = this.xz.z;
+      t.lon = a.lon;
+      t.lat = a.lat;
+    }
+    for (const [key, townId] of this.arrivalTown) {
+      if (live.has(key)) continue;
+      const t = this.towns.get(townId);
+      if (t) this.trails.settle(t.x, t.z, t.col, now);
+      this.trails.forget(key);
+      this.arrivalTown.delete(key);
+    }
+  }
+
+  private sync(block: SettlementBlock, colors: (id: number) => [number, number, number], now: number, arrivals: ArrivalView[] = []): void {
     const stamp = ++this.syncNo;
     for (let i = 0; i < block.count; i++) {
       const id = block.id[i];
@@ -442,6 +543,7 @@ class CitiesLayer implements RenderLayer {
         }
       }
     }
+    this.syncArrivals(arrivals, stamp, now);
     for (const [id, t] of this.towns) {
       if (t.seen !== stamp) {
         this.writeSlot(t, false);
@@ -823,7 +925,7 @@ class CitiesLayer implements RenderLayer {
     const cam = f.camera3;
     const vw = f.view.viewportWidth;
     const vh = f.view.viewportHeight;
-    const prio = (t: Town) => (t.flags & SETTLEMENT_FLAG.capital ? 10 : 0) + t.stage + t.fill * 0.5 + (t.marked ? 0.25 : 0);
+    const prio = (t: Town) => (t.flags & SETTLEMENT_FLAG.capital ? 10 : 0) + (this.arrivalSet.has(t.id) ? 4 : 0) + t.stage + t.fill * 0.5 + (t.marked ? 0.25 : 0);
     cands.sort((a, b) => prio(b) - prio(a) || a.id - b.id);
     const grid = new Map<number, [number, number][]>();
     const keep = new Set<Town>();
@@ -873,7 +975,8 @@ class CitiesLayer implements RenderLayer {
   update(f: FrameInfo): void {
     const now = f.uniforms.uAnimTime.value;
     const src = this.source(f);
-    if (src) this.sync(src.block, src.colors, now);
+    if (src) this.sync(src.block, src.colors, now, src.arrivals);
+    this.updateTrails(f, now);
     if (this.towns.size === 0) {
       if (this.box.count + this.round.count + this.fields.count + this.puffs.count + this.grounds.count + this.marks.count > 0) {
         this.towns.clear();
@@ -928,7 +1031,7 @@ class CitiesLayer implements RenderLayer {
         t.lod = lod;
         if (vis) this.dirty = true;
       }
-      if (inView && footPx < 44 && (t.stage >= minMarkStage || (t.flags & SETTLEMENT_FLAG.capital) !== 0)) cands.push(t);
+      if (inView && footPx < 44 && (t.stage >= minMarkStage || (t.flags & SETTLEMENT_FLAG.capital) !== 0 || this.arrivalSet.has(t.id))) cands.push(t);
       if (changed) {
         this.writeSlot(t, true);
         slotsChanged = true;
@@ -958,7 +1061,19 @@ class CitiesLayer implements RenderLayer {
     }
   }
 
+  private heads: { id: number; x: number; z: number; col: [number, number, number] }[] = [];
+
+  private updateTrails(f: FrameInfo, now: number): void {
+    this.heads.length = 0;
+    for (const [key, townId] of this.arrivalTown) {
+      const t = this.towns.get(townId);
+      if (t) this.heads.push({ id: key, x: t.x, z: t.z, col: t.col });
+    }
+    this.trails.update(this.heads, Math.max(1e-6, f.view.kmPerPixel), now);
+  }
+
   dispose(): void {
+    this.trails.dispose();
     if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsCities;
     for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows, this.marks]) b.dispose();
     for (const m of this.mats) m.dispose();

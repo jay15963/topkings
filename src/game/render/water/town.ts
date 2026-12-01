@@ -10,7 +10,7 @@
  */
 import * as layout from "../cities/layout";
 import { CLEAR_RADIUS_KM } from "../core/settleClear";
-import { CITY_CORE_FALLBACK_KM, RIVER_CANAL_HALF_KM, RIVER_EASE_MIN_KM, RIVER_QUAY_KM, RIVER_TOWN_MARGIN_KM } from "./riverWidth";
+import { CITY_CORE_FALLBACK_KM, RIVER_CANAL_HALF_KM, RIVER_EASE_MAX_KM, RIVER_EASE_MIN_KM, RIVER_EASE_PER_KM, RIVER_QUAY_KM, RIVER_TOWN_MARGIN_KM } from "./riverWidth";
 
 /** Town core radius (km) of a settlement stage 0..4. */
 export function townCoreKm(stage: number): number {
@@ -39,6 +39,8 @@ const float TK_CANAL_HALF_KM = ${(RIVER_CANAL_HALF_KM + RIVER_QUAY_KM).toFixed(4
 const float TK_CANAL_WATER = ${(RIVER_CANAL_HALF_KM / (RIVER_CANAL_HALF_KM + RIVER_QUAY_KM)).toFixed(4)};  // water share of it
 const float TK_TOWN_MARGIN_KM = ${RIVER_TOWN_MARGIN_KM.toFixed(3)};
 const float TK_RIVER_EASE_KM = ${RIVER_EASE_MIN_KM.toFixed(3)};
+const float TK_RIVER_EASE_MAX_KM = ${RIVER_EASE_MAX_KM.toFixed(3)};
+const float TK_RIVER_EASE_PER_KM = ${RIVER_EASE_PER_KM.toFixed(3)};
 const float CLEAR_REACH_KM = ${(CLEAR_RADIUS_KM[4] + 21 + townCoreKm(4) + 0.5).toFixed(2)};  // farthest competitor that can cost a town its canal
 uniform float uCityCore[5];  // town core radius per stage, km
 uniform float uClearMid[4];  // clearing radius thresholds between stages (core/settleClear.ts)
@@ -105,7 +107,7 @@ float townRiverHalfKm(vec2 ll, float fullHalf, out float quay) {
   vec2 km = vec2(max(0.05, cos(radians(ll.y))) * 111.195 * (360.0 / 2048.0), 111.195 * (180.0 / 1024.0));
   bool narrow = fullHalf > TK_CANAL_HALF_KM;
   float spare = fullHalf - TK_CANAL_HALF_KM;
-  float ease = max(TK_RIVER_EASE_KM, spare * 1.6);
+  float ease0 = max(spare * TK_RIVER_EASE_PER_KM, TK_RIVER_EASE_KM);
   float h = fullHalf;
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
@@ -123,6 +125,9 @@ float townRiverHalfKm(vec2 ll, float fullHalf, out float quay) {
       float rc = townCoreKmFor(rClear);
       if (narrow) {
         float x = d - rc - TK_TOWN_MARGIN_KM;
+        // a long, gentle taper (never a pinch at the town edge), kept inside the scanned mask cells
+        // (the 3×3 scan only sees a town up to one mask cell away: ~17 km at 27°, ~10 km at 60°)
+        float ease = min(ease0, max(1.5, min(TK_RIVER_EASE_MAX_KM, 0.97 * min(km.x, km.y)) - rc - TK_TOWN_MARGIN_KM));
         h = min(h, TK_CANAL_HALF_KM + spare * smoothstep(0.0, ease, x));
         quay = max(quay, 1.0 - smoothstep(-0.3, 0.9, x));
       } else {

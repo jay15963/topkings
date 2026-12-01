@@ -26,6 +26,7 @@ import { haptic, hud, prefersReducedMotion, useLeftHanded } from "./hudStore";
 import { attachSimHud } from "./simHud";
 import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
 import { flyWidthFor } from "./fly";
+import { isArrivalKind } from "@/game/demo/simEvents";
 import styles from "./NoticeStack.module.css";
 
 export interface NoticeStackProps {
@@ -80,10 +81,18 @@ const ROLL_PHRASE: Record<string, (n: number) => string> = {
   nascenteCaptured: (n) => `${n} Nascentes mudaram de mãos`,
   nascenteDepleted: (n) => `${n} Nascentes se apagaram`,
   stageUp: (n) => `${n} povos se ergueram`,
+  // GDD §4 "Povos que chegam": every arrival phase folds into one card.
+  arrival: (n) => `${n} povos chegaram`,
 };
 
+/** Kinds that fold together in one rolling card (the three arrival phases are one story). */
+function rollFamily(kind: string | undefined): string | undefined {
+  return isArrivalKind(kind) ? "arrival" : kind;
+}
+
 function rollTitle(kind: string | undefined, count: number, firstDay: number, lastDay: number): string {
-  const phrase = (kind && ROLL_PHRASE[kind]) || ((n: number) => `${n} notícias de longe`);
+  const fam = rollFamily(kind);
+  const phrase = (fam && ROLL_PHRASE[fam]) || ((n: number) => `${n} notícias de longe`);
   const y0 = Math.floor(firstDay / 365);
   const y1 = Math.floor(lastDay / 365);
   const span = y1 <= y0 ? "neste ano" : `em ${y1 - y0 + 1} anos`;
@@ -111,7 +120,8 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
       bus.on("notice", (n) => {
         const st = time.state;
         const importance = n.eventId !== undefined ? (simStore.byId.get(n.eventId)?.importance ?? 0) : 0;
-        const rollable = n.category === "distant" && !n.paused && importance < 3 && st.speed >= ROLL_MIN_SPEED;
+        // Arrivals come in waves: they fold together at any speed ("5 povos chegaram em 3 anos").
+        const rollable = n.category === "distant" && !n.paused && importance < 3 && (st.speed >= ROLL_MIN_SPEED || isArrivalKind(n.kind));
         setItems((list) => {
           if (rollable) {
             // Fold into the live distant card of the same kind, if it is still young.
@@ -120,7 +130,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
                 !it.leaving &&
                 it.n.category === "distant" &&
                 !it.n.paused &&
-                it.n.kind === n.kind &&
+                rollFamily(it.n.kind) === rollFamily(n.kind) &&
                 n.day - (it.roll?.firstDay ?? it.n.day) <= ROLL_WINDOW_DAYS,
             );
             if (j >= 0) {
@@ -171,7 +181,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const flyTo = useCallback(
     (n: Notice) => {
       if (n.lon === undefined || n.lat === undefined) return false;
-      bus.emit("flyTo", { lon: n.lon, lat: n.lat, widthKm: flyWidthFor(n.kind) });
+      bus.emit("flyTo", { lon: n.lon, lat: n.lat, widthKm: isArrivalKind(n.kind) ? 220 : flyWidthFor(n.kind) });
       return true;
     },
     [bus],
@@ -371,6 +381,9 @@ const CATEGORY_TONE: Partial<Record<NoticeCategory, string>> = {
 
 /** Sim event kinds that override the category tone (births are green, cracks red, the sky violet). */
 const KIND_TONE: Record<string, string> = {
+  arrivalComing: "gold",
+  arrivalSettled: "gold",
+  arrivalFounded: "malachite",
   exodus: "malachite",
   tribalUnion: "malachite",
   colony: "malachite",
@@ -385,6 +398,9 @@ const KIND_TONE: Record<string, string> = {
 
 /** Which entrance the medallion plays: a wax stamp pressing in, a crack running through, a horn glint. */
 const KIND_MOMENT: Record<string, string> = {
+  arrivalComing: "horn",
+  arrivalSettled: "stamp",
+  arrivalFounded: "stamp",
   exodus: "stamp",
   tribalUnion: "stamp",
   colony: "horn",

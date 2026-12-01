@@ -99,6 +99,14 @@ class PoliticalLayer implements RenderLayer {
   private sinceAdj = 1e9;
   private adjPending = true;
   private aridMask: Uint8Array | null = null;
+  /** Culturas mode: latest culture-per-cell buffer and the culture-tagged field copy built from it. */
+  private cultCells: Uint16Array | null = null;
+  private cultTex = fieldTexture();
+  private cultDirty = false;
+  private cultBuilt = false;
+  private sinceCult = 1e9;
+  private minorityIdx = new Map<number, number>();
+  private minorityCells = 0;
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -146,7 +154,7 @@ class PoliticalLayer implements RenderLayer {
         const p = this.ctx.sim.snapshot?.polities.find((q) => q.id === id);
         return { id, name: p?.name ?? null, stage: p?.stage ?? null, label: p?.label ?? null, state: this.labels.debugLabel(id) };
       },
-      state: () => ({ ...this.lastInfo, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo(), palette: this.palette.debugInfo() }),
+      state: () => ({ ...this.lastInfo, cult: { built: this.cultBuilt, cells: this.minorityCells, cultures: this.minorityIdx.size, haveBuf: !!this.cultCells }, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo(), palette: this.palette.debugInfo() }),
     };
     (window as unknown as { __topkingsPolitical?: DebugApi }).__topkingsPolitical = api;
   }
@@ -205,13 +213,17 @@ class PoliticalLayer implements RenderLayer {
       this.passes.runInfo(r, fieldNow, f.animDt / WET_SECONDS, this.markFlips, t, this.slots);
       this.markFlips = false;
     }
-    u.tSimField.value = fieldNow;
+    // Culturas: paint minority cultures (a culture-tagged copy of the field, see glsl.ts)
+    this.sinceCult += f.dt;
+    const wantCult = (MODE_INDEX[sim.mapMode] ?? 0) === 1;
+    if (wantCult && this.cultCells && (this.cultDirty || !this.cultBuilt) && this.sinceCult >= 0.5) this.buildCulture();
+    u.tSimField.value = this.cultBuilt && (wantCult || u.uMapMode.value > 0.02) ? this.cultTex : fieldNow;
     u.tPoliticalA.value = this.passes.infoTexture;
     u.tPoliticalB.value = this.passes.bTexture;
     u.tSimPalette.value = this.palette.texture;
 
     // view state (real time: a paused map still answers the UI)
-    const mode = this.fake ? this.mode : MODE_INDEX[sim.mapMode] ?? 0;
+    const mode = MODE_INDEX[sim.mapMode] ?? 0;
     this.mode = mode;
     this.palette.update(f.dt, mode);
     const kv = 1 - Math.exp(-f.dt * 2.2);
@@ -307,12 +319,80 @@ class PoliticalLayer implements RenderLayer {
       } else this.jfaPending = true;
     }
 
+    if (input.culture && input.culture.length === SIM_W * SIM_H) {
+      if (!this.cultCells) this.cultCells = new Uint16Array(SIM_W * SIM_H);
+      this.cultCells.set(input.culture);
+      this.cultDirty = true;
+    }
+    if (fieldChanged) this.cultDirty = true;
     if (fieldChanged && ownersChanged) this.adjPending = true;
     this.palette.setPolities(input.polities, input.cultures);
     this.labels.setPolities(input.polities, t);
     this.labels.retint((id) => this.palette.displayColor(id));
     this.hasData = input.polities.length > 0;
     this.lastInfo = { key: input.key, polities: input.polities.length, transfers: input.transfers.length, flips, ownersChanged };
+  }
+
+  /**
+   * Culture-tagged copy of the current field for the Culturas mode: R/G owner and A flags as-is plus bit
+   * 128, B = index (1..255) of the minority culture on that cell (its culture is not the owner's), 0 none.
+   * Index → colour goes to palette row 255. Indices stay stable while their culture is present.
+   */
+  private buildCulture(): void {
+    const cells = this.cultCells;
+    if (!cells) return;
+    this.cultDirty = false;
+    this.sinceCult = 0;
+    const src = this.fields[this.cur].image.data as Uint8Array;
+    const dst = this.cultTex.image.data as Uint8Array;
+    const seen = new Set<number>();
+    const idx = this.minorityIdx;
+    const used = new Set(idx.values());
+    let n = 0;
+    let lastOwner = -1;
+    let lastPc = 0;
+    for (let c = 0; c < SIM_W * SIM_H; c++) {
+      const i = c * 4;
+      const o = src[i] + 256 * src[i + 1];
+      dst[i] = src[i];
+      dst[i + 1] = src[i + 1];
+      dst[i + 3] = src[i + 3] | 128;
+      let k = 0;
+      if (o) {
+        if (o !== lastOwner) {
+          lastOwner = o;
+          lastPc = this.palette.polityCulture(o);
+        }
+        const cc = cells[c];
+        if (cc && lastPc && cc !== lastPc) {
+          k = idx.get(cc) ?? 0;
+          if (!k) {
+            for (let j = 1; j < 256; j++)
+              if (!used.has(j)) {
+                k = j;
+                break;
+              }
+            if (k) {
+              idx.set(cc, k);
+              used.add(k);
+            }
+          }
+          if (k) {
+            seen.add(cc);
+            n++;
+          }
+        }
+      }
+      dst[i + 2] = k;
+    }
+    // free the indices of cultures no longer shown (next build can reuse them)
+    for (const [cc] of idx) if (!seen.has(cc)) idx.delete(cc);
+    const cols: ([number, number, number] | null)[] = new Array(256).fill(null);
+    for (const [cc, k] of idx) cols[k] = this.palette.cultureRgb(cc) ?? [200, 170, 120];
+    this.palette.setMinorityColors(cols);
+    this.minorityCells = n;
+    this.cultTex.needsUpdate = true;
+    this.cultBuilt = true;
   }
 
   /** Desert (BWh/BWk = 2) / steppe (BSh/BSk = 1) weight per sim cell, built once from the Köppen map. */
@@ -371,6 +451,7 @@ class PoliticalLayer implements RenderLayer {
     u.tPoliticalB.value = this.originals.tPoliticalB.value;
     u.uPolitical.value = 0;
     for (const t of this.fields) t.dispose();
+    this.cultTex.dispose();
     this.passes.dispose();
     this.palette.dispose();
     this.labels.dispose();

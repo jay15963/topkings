@@ -64,7 +64,11 @@ export const RIVER_CANAL_HALF_KM = 0.22;
 /** Stone quay painted on each side of the canal (beyond RIVER_CANAL_HALF_KM), km. */
 export const RIVER_QUAY_KM = 0.07;
 /** Minimum length (km, measured outward from the core rim along the centre line) over which a river eases from the canal back to its full bed. */
-export const RIVER_EASE_MIN_KM = 4.5;
+export const RIVER_EASE_MIN_KM = 7.5;
+/** Ease length per km of half-width the river gains (a gentle taper: never a pinch at the town edge). */
+export const RIVER_EASE_PER_KM = 5;
+/** Farthest reach (km from the anchor) of core + margin + ease: must stay inside the 3×3 settlement-mask cells town.ts scans (≥ ~17 km). */
+export const RIVER_EASE_MAX_KM = 16;
 /** Extra margin (km) added to the town core radius before the river may start widening again. */
 export const RIVER_TOWN_MARGIN_KM = 0.3;
 
@@ -72,7 +76,7 @@ export const RIVER_TOWN_MARGIN_KM = 0.3;
  * Drawn half-width (km) of a river at a centre-line point `distKm` from a settlement anchor whose core
  * radius is `coreKm` (JS twin of townRiverHalfKm in town.ts). Inside a town core every river is the
  * quayed canal (RIVER_CANAL_HALF_KM + RIVER_QUAY_KM): a wider river narrows to it, with a smooth ease
- * over max(RIVER_EASE_MIN_KM, 1.6 × the width it gains) outside the core that never lets the near bank
+ * over clamp(RIVER_EASE_PER_KM × the width it gains, RIVER_EASE_MIN_KM, RIVER_EASE_MAX_KM) outside the core that never lets the near bank
  * into the core; a narrower stream (village or larger, `stage` ≥ 1, in a town the cities layer plans
  * with a canal) is dug out to it within 0.9 × coreKm, flaring from its own bed over the last
  * min(1.2, 0.35 × coreKm) km. `fullHalfKm` = the river's half-width away from towns.
@@ -86,7 +90,7 @@ export function riverTownHalfKm(fullHalfKm: number, distKm: number, coreKm: numb
     return fullHalfKm + (canal - fullHalfKm) * w;
   }
   const spare = fullHalfKm - canal;
-  const ease = Math.max(RIVER_EASE_MIN_KM, spare * 1.6);
+  const ease = Math.min(RIVER_EASE_MAX_KM - coreKm - RIVER_TOWN_MARGIN_KM, Math.max(RIVER_EASE_MIN_KM, spare * RIVER_EASE_PER_KM));
   return canal + spare * smooth(0, ease, distKm - coreKm - RIVER_TOWN_MARGIN_KM);
 }
 /**

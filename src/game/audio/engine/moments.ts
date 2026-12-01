@@ -9,6 +9,7 @@
  *  crack     secession / collapse: stone crackle racing across, a groan, a snap, a sour bell.
  *  colony    a far horn call over the water, a chime where it lands.
  *  cityGrow  hammer taps, then a little bell.
+ *  arrive    a band arrives: approaching hoof falls, dust, a far horn.  settle: tent stakes, cloth, harp.
  *  reveal    the cloud sea parting: wind splitting to both sides, paper lifting, a far harp glint.
  *  lumeGain  gold shimmer rising.  lumeFade: gold shimmer falling and dimming.
  *  numeBorn  a choir swell from "o" to "a", chimes at its crest.
@@ -145,6 +146,64 @@ export class Moments {
     }, 8000);
     k.airSwell(t + 0.6, 1.2, 300, 900, 0.035 * g, k.hall);
     k.chime(degreeToMidi(key, degreeAtOrAbove(key, 84)), t + 1.9, 0.12 * g, 0.4, k.hall);
+  }
+
+  // ------------------------------------------------------------ arrivals (GDD §4 "Povos que chegam")
+
+  /**
+   * A band arrives from the empty lands: soft hoof/foot falls approaching from one side (muffled drum
+   * taps in a trotting rhythm, swelling as they near), dust grains under them, and a far horn call.
+   */
+  arrive(t: number, key: Key, g: number): void {
+    const k = this.kit;
+    const ctx = this.ctx;
+    const side = this.rng.range(0, 1) < 0.5 ? -1 : 1;
+    const dum = this.bank.drums.dum;
+    const tek = this.bank.drums.tek;
+    const noise = this.bank.noise;
+    // Hooves: pairs of taps (da-dum) every ~0.29 s, approaching (louder, toward centre).
+    const n = 9;
+    for (let i = 0; i < n; i++) {
+      const p = i / (n - 1);
+      const near = Math.sin(Math.min(1, p * 1.25) * Math.PI * 0.5) * (1 - 0.35 * Math.max(0, p - 0.8) / 0.2);
+      const at = t + i * 0.29 + this.rng.range(-0.012, 0.012);
+      const pan = side * (0.75 - 0.6 * p);
+      const lvl = (0.05 + 0.13 * near) * g;
+      for (const [off, gm] of [[0, 1], [0.085, 0.7]] as const) {
+        const buf = dum.length ? this.rng.pick(dum) : null;
+        if (buf) playBuffer(ctx, buf, k.room, at + off, { gain: lvl * gm, rate: this.rng.range(1.5, 1.8), pan });
+        else this.thunk(at + off, this.rng.range(150, 190), lvl * gm, pan, k.room);
+      }
+      if (tek.length && i % 3 === 1) playBuffer(ctx, this.rng.pick(tek), k.dry, at + 0.04, { gain: 0.05 * near * g, rate: 1.9, pan });
+      if (noise) this.grain(noise.pink, at + 0.02, 0.05, this.rng.range(700, 1400), 0.05 * near * g, pan, k.dry, 0.8);
+    }
+    // The distant horn, through a closed low-pass and the hall.
+    const far = kBiquad(ctx);
+    far.type = "lowpass";
+    far.frequency.value = 1100;
+    far.Q.value = 0.5;
+    far.connect(k.hall);
+    const base = degreeAtOrAbove(key, 52);
+    hornSwell(ctx, far, [degreeToMidi(key, base)], t + 0.5, { attack: 0.6, hold: 0.4, release: 0.7, level: 0.07 * g }, this.rng);
+    hornSwell(ctx, far, [degreeToMidi(key, base + 4)], t + 1.55, { attack: 0.5, hold: 0.7, release: 1.3, level: 0.06 * g }, this.rng);
+    setTimeout(() => far.disconnect(), 8000);
+    k.airSwell(t, 2.6, 250, 900, 0.03 * g, k.hall);
+  }
+
+  /** A band settles: two tent stakes driven in, cloth unfolding, a warm open harp fifth and a low bell. */
+  settle(t: number, key: Key, g: number): void {
+    const k = this.kit;
+    const noise = this.bank.noise;
+    [0, 0.22].forEach((at, i) => {
+      const tt = t + at + this.rng.range(-0.01, 0.01);
+      this.thunk(tt, this.rng.range(120, 150), (0.24 - i * 0.04) * g, -0.25 + i * 0.4, k.room);
+      if (noise) this.grain(noise.white, tt, 0.01, 2400, 0.12 * g, -0.25 + i * 0.4, k.dry);
+    });
+    const unfold = this.bank.paper.unfold.length ? this.bank.paper.unfold : this.bank.paper.rustle;
+    k.paper(unfold, t + 0.42, 0.22 * g, 0.1, 0.7, k.room);
+    const base = degreeAtOrAbove(key, 50);
+    [0, 4, 7].forEach((d, i) => k.harp(degreeToMidi(key, base + d), t + 0.7 + i * 0.11, (0.26 - i * 0.04) * g, -0.3 + i * 0.3, k.room));
+    k.bell(degreeToMidi(key, base), t + 0.72, 0.08 * g, 0, k.hall);
   }
 
   cityGrow(t: number, key: Key, g: number): void {
