@@ -216,6 +216,20 @@ class CitiesLayer implements RenderLayer {
       (window as unknown as Record<string, unknown>).__topkingsCities = {
         find: (feature: string, minStage = 2) => this.debugFind(feature, minStage),
         trailCount: () => (this.trails.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount,
+        trailMat: () => this.trails.material,
+        trailDebug: () => {
+          const g = this.trails.mesh.geometry as THREE.InstancedBufferGeometry;
+          const a = (g.getAttribute("iA") as THREE.InstancedBufferAttribute).array;
+          const b = (g.getAttribute("iB") as THREE.InstancedBufferAttribute).array;
+          const c = (g.getAttribute("iC") as THREE.InstancedBufferAttribute).array;
+          return {
+            n: g.instanceCount,
+            visible: this.trails.mesh.visible && this.object.visible,
+            inScene: !!this.trails.mesh.parent?.parent,
+            first: [...Array(Math.min(4, g.instanceCount)).keys()].map((i) => [...a.slice(i * 4, i * 4 + 4), ...b.slice(i * 4, i * 4 + 4), ...c.slice(i * 4, i * 4 + 4)]),
+            heads: this.heads.map((h) => [h.id, h.x, h.z]),
+          };
+        },
         arrivals: () =>
           [...this.arrivalTown.values()].map((id) => {
             const t = this.towns.get(id);

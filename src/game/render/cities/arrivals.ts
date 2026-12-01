@@ -148,17 +148,20 @@ varying float vLife;
 void main() {
   float r = length(vQ);
   vec3 ink = vec3(0.075, 0.05, 0.035);
-  vec3 cream = vec3(0.93, 0.84, 0.66);
+  vec3 cream = vec3(1.0, 0.93, 0.76);
   vec3 col;
   float a;
   if (vKind < 0.5) {
     // a painted dab: band colour core, cream edge, thin ink rim (reads on every ground)
     float aa = fwidth(r) * 1.2;
-    float body = 1.0 - smoothstep(0.92 - aa, 0.92 + aa, r);
-    float core = 1.0 - smoothstep(0.56 - aa, 0.56 + aa, r);
-    float rim = smoothstep(0.74, 0.92, r);
-    col = mix(mix(cream, srgb2lin(vCol), core), ink, rim * 0.7);
-    a = body * vA;
+    // + a soft ink halo outside it so the dotted road reads on sand, snow and realm wash alike
+    float body = 1.0 - smoothstep(0.84 - aa, 0.84 + aa, r);
+    float core = 1.0 - smoothstep(0.42 - aa, 0.42 + aa, r);
+    float rim = smoothstep(0.62 - aa, 0.7 + aa, r);
+    float halo = (1.0 - smoothstep(0.84, 1.0, r)) * 0.4;
+    col = mix(mix(cream, srgb2lin(vCol) * 1.15, core), ink, rim * 0.9);
+    a = max(body, halo) * vA;
+    col = mix(ink, col, body);
   } else if (vKind < 1.5) {
     // settle ring: a gold band with a soft inner glow
     float ring = smoothstep(0.62, 0.8, r) * (1.0 - smoothstep(0.86, 0.98, r));
@@ -207,10 +210,11 @@ export class ArrivalTrails {
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,
+      // a map symbol: drawn over the ground, the trees and the realm wash (under the cloud sea)
+      depthTest: false,
       depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -4,
+      // the quad is laid into the ground plane (x,y -> x,z), which flips its winding: draw both faces
+      side: THREE.DoubleSide,
       blending: THREE.CustomBlending,
       blendSrc: THREE.OneFactor,
       blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -219,7 +223,7 @@ export class ArrivalTrails {
     });
     this.mesh = new THREE.Mesh(this.geo, this.material);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = RENDER_ORDER.cities - 1;
+    this.mesh.renderOrder = RENDER_ORDER.politicalFx - 2;
     this.mesh.name = "cities.arrivalTrails";
     this.ensure(CAP0);
     this.geo.instanceCount = 0;
@@ -276,11 +280,11 @@ export class ArrivalTrails {
 
   /**
    * Rebuilds the trail dabs every frame (a few bands × ≤90 dabs): spacing is a map-symbol rhythm
-   * (~11 CSS px, at least 3 km), the older end fades toward the origin.
+   * (~15 CSS px, at least 3 km; dabs at least ~5 CSS px), the older end fades toward the origin.
    */
   update(heads: { id: number; x: number; z: number; col: [number, number, number] }[], kmpp: number, now: number): void {
     this.n = 0;
-    const step = Math.max(3, kmpp * 11);
+    const step = Math.max(3, kmpp * 16);
     for (const h of heads) {
       const o = this.origins.get(h.id);
       if (!o) continue;
@@ -295,14 +299,14 @@ export class ArrivalTrails {
       const ax = tx - h.x;
       const az = o.tz - h.z;
       const alen = Math.hypot(ax, az);
-      const headGap0 = Math.max(2.4, kmpp * 8);
+      const headGap0 = Math.max(2.4, kmpp * 10);
       if (alen > step * 2) {
         const ang = Math.atan2(az, ax);
         const n = Math.min(40, Math.floor((alen - headGap0) / (step * 1.6)));
         for (let i = 1; i <= n; i++) {
           const d = headGap0 + i * step * 1.6;
           const k = d / alen;
-          this.push(h.x + ax * k, h.z + az * k, ang, 0, h.col, 0.32 * (1 - 0.6 * k), 0.4, 1.8, 0, 100 + i);
+          this.push(h.x + ax * k, h.z + az * k, ang, 0, h.col, 0.62 * (1 - 0.5 * k), 0.4, 2.4, 0, 100 + i);
         }
       }
       if (len < step * 1.5) continue;
@@ -312,7 +316,7 @@ export class ArrivalTrails {
       const nz = dx / len;
       const count = Math.min(90, Math.floor(len / step));
       // keep the dabs off the camp itself (its footprint is ~3 km)
-      const headGap = Math.max(2.4, kmpp * 8);
+      const headGap = Math.max(2.4, kmpp * 10);
       for (let i = 0; i < count; i++) {
         const s = (len - headGap - i * step) / len;
         if (s <= 0) break;
@@ -321,8 +325,8 @@ export class ArrivalTrails {
         const z = o.z + dz * s + nz * sw;
         const dsw = Math.cos(s * Math.PI) * Math.PI * bend * 0.12;
         const tang = Math.atan2(dz / len + nz * dsw, dx / len + nx * dsw);
-        const fade = 0.25 + 0.75 * Math.pow(Math.max(0, s), 0.8);
-        this.push(x, z, tang, 0, h.col, fade * (i < 2 ? 0.5 + 0.25 * i : 1), 0.55, 2.4, 0, i);
+        const fade = 0.5 + 0.5 * Math.pow(Math.max(0, s), 0.8);
+        this.push(x, z, tang, 0, h.col, fade * (i < 2 ? 0.6 + 0.2 * i : 1), 0.55, 3.2, 0, i);
       }
     }
     this.pops = this.pops.filter((p) => now - p.at < 2.6);
