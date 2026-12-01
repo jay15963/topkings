@@ -189,7 +189,7 @@ export class SocietyEngine {
   private readonly arrPick = new Int32Array(MAX_POLITY_ID + 1);
   private readonly arrPickK = new Float64Array(MAX_POLITY_ID + 1);
   /** Harness counters (not part of the contract). */
-  readonly arrivalStats = { spawned: 0, inside: 0, outside: 0, far: 0 };
+  readonly arrivalStats = { spawned: 0, inside: 0, outside: 0, far: 0, insideInterior: 0 };
 
   constructor(world: SimWorldApi) {
     this.world = world;
@@ -1246,7 +1246,13 @@ export class SocietyEngine {
             s.capKmOf = p.capital.id;
           }
           span = T.FRAG_SPAN_LOYALTY * frag * Math.max(0, s.capKm / T.FRAG_SPAN_KM - 1);
-          if (polis > T.POLIS_MIN) span += T.POLIS_LOYALTY * Math.min(1, polis) * Math.min(2, Math.max(0, s.capKm / T.POLIS_KM - 1));
+          if (polis > T.POLIS_MIN) {
+            const far = Math.min(2, Math.max(0, s.capKm / T.POLIS_KM - 1));
+            const pull = Math.min(1, polis / T.POLIS_FULL);
+            // Rugged both ends (island, cape or range between them): the valley answers to itself.
+            const split = this.rugged[p.capital.cell] > 0.35 && this.rugged[s.cell] > 0.35 ? T.POLIS_SPLIT_LOYALTY : 0;
+            span += (T.POLIS_LOYALTY + split) * pull * far;
+          }
         }
         const d =
           0.04 * p.legitimacy -
@@ -2843,8 +2849,21 @@ export class SocietyEngine {
     if (a.join && host && !host.died && host.capital && host.stage !== "band" && owner[cell] === host.id) {
       // Settle on the host's BORDER STRIP: contiguous edge cells (touching a cell not of the host),
       // grown from the arrival cell — never the interior, never scattered.
-      const strip = this.borderStrip(cell, host.id, T.ARRIVAL_STRIP_CELLS);
-      for (const c of strip) this.cultureField[c] = cult.id;
+      // Snap to the nearest free host EDGE cell first (the trek may end a few cells inside).
+      const edge = this.nearestEdgeCell(owner[s.cell] === host.id ? s.cell : cell, host.id, s.id);
+      if (edge >= 0 && edge !== s.cell) {
+        if (this.occ[s.cell] === s.id) this.occ[s.cell] = 0;
+        this.occ[edge] = s.id;
+        s.cell = edge;
+        s.lon = simLonOf(edge);
+        s.lat = simLatOf(edge);
+      }
+      const strip = edge >= 0 ? this.borderStrip(edge, host.id, T.ARRIVAL_STRIP_CELLS) : [];
+      if (edge < 0 || !this.isEdgeOf(s.cell, host.id)) this.arrivalStats.insideInterior++;
+      for (const c of strip) {
+        if (!this.isEdgeOf(c, host.id)) this.arrivalStats.insideInterior++;
+        this.cultureField[c] = cult.id;
+      }
       s.mobile = false;
       s.trek = 0;
       s.style = this.styleAt(s.cell, false);
@@ -2890,36 +2909,66 @@ export class SocietyEngine {
     );
   }
 
-  /** Contiguous edge cells of polity `pid` (each touches a non-`pid` cell), BFS from `start`. */
-  private borderStrip(start: number, pid: number, max: number): number[] {
+  /** True when `c` belongs to `pid` and touches (4-adjacent) a cell that does not. */
+  private isEdgeOf(c: number, pid: number): boolean {
     const owner = this.world.field.owner;
-    const isEdge = (c: number) => {
-      const x = c % SIM_W;
-      const row = c - x;
-      if (owner[row + ((x + SIM_W - 1) % SIM_W)] !== pid || owner[row + ((x + 1) % SIM_W)] !== pid) return true;
-      if (c >= SIM_W && owner[c - SIM_W] !== pid) return true;
-      if (c + SIM_W < SIM_CELLS && owner[c + SIM_W] !== pid) return true;
-      return false;
-    };
-    const out: number[] = [];
-    if (owner[start] !== pid) return out;
+    if (owner[c] !== pid) return false;
+    const x = c % SIM_W;
+    const row = c - x;
+    if (owner[row + ((x + SIM_W - 1) % SIM_W)] !== pid || owner[row + ((x + 1) % SIM_W)] !== pid) return true;
+    if (c < SIM_W || owner[c - SIM_W] !== pid) return true;
+    if (c + SIM_W >= SIM_CELLS || owner[c + SIM_W] !== pid) return true;
+    return false;
+  }
+
+  /** 4-neighbours of a cell (lon wraps; no row past the poles). */
+  private n4(c: number, out: number[]): number[] {
+    out.length = 0;
+    const x = c % SIM_W;
+    const row = c - x;
+    out.push(row + ((x + SIM_W - 1) % SIM_W), row + ((x + 1) % SIM_W));
+    if (c >= SIM_W) out.push(c - SIM_W);
+    if (c + SIM_W < SIM_CELLS) out.push(c + SIM_W);
+    return out;
+  }
+
+  /** Nearest edge cell of `pid` reachable from `start` through `pid` cells (4-conn BFS), free of other settlements. */
+  private nearestEdgeCell(start: number, pid: number, sid: number): number {
+    const owner = this.world.field.owner;
+    if (owner[start] !== pid) return -1;
     const seen = new Set<number>([start]);
     const q = [start];
+    const nb: number[] = [];
+    let fallback = -1;
+    for (let k = 0; k < q.length && k < 4096; k++) {
+      const c = q[k];
+      if (this.isEdgeOf(c, pid)) {
+        if (!this.occ[c] || this.occ[c] === sid) return c;
+        if (fallback < 0) fallback = c;
+      }
+      for (const n of this.n4(c, nb)) {
+        if (seen.has(n) || owner[n] !== pid) continue;
+        seen.add(n);
+        q.push(n);
+      }
+    }
+    return fallback;
+  }
+
+  /** Contiguous edge cells of polity `pid` (each touches a non-`pid` cell), 4-conn BFS along the edge from `start`. */
+  private borderStrip(start: number, pid: number, max: number): number[] {
+    const out: number[] = [];
+    if (!this.isEdgeOf(start, pid)) return out;
+    const seen = new Set<number>([start]);
+    const q = [start];
+    const nb: number[] = [];
     for (let k = 0; k < q.length && out.length < max; k++) {
       const c = q[k];
-      if (c !== start && !isEdge(c)) continue;
       out.push(c);
-      const x = c % SIM_W;
-      const y = (c - x) / SIM_W;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= SIM_H) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const n = yy * SIM_W + ((x + dx + SIM_W) % SIM_W);
-          if (seen.has(n) || owner[n] !== pid) continue;
-          seen.add(n);
-          q.push(n);
-        }
+      for (const n of this.n4(c, nb)) {
+        if (seen.has(n) || !this.isEdgeOf(n, pid)) continue;
+        seen.add(n);
+        q.push(n);
       }
     }
     return out;

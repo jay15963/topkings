@@ -168,6 +168,11 @@ async function run(label: string, sliceDays: number, snapshotDays: number, verbo
     console.log(`   births: ${JSON.stringify(stats.births)} → civ births ${civ} (≥ 30)`);
     console.log(`   alive: ${JSON.stringify(stats.polities)} · settlements by stage ${JSON.stringify(stats.settlements)} · events ${eventsSeen} · transfers ${transfersSeen}`);
     console.log(`   ${arrivalLine(sim)}`);
+    const st = (sim.society as { engine?: { arrivalStats?: { insideInterior?: number } } }).engine?.arrivalStats;
+    if (st?.insideInterior) {
+      console.log(`   ASSERT FAILED: ${st.insideInterior} inside-arrival cells were not host edge cells`);
+      process.exitCode = 1;
+    }
     console.log(`   final checksum ${sim.lastChecksum.toString(16).padStart(8, "0")}`);
   }
   if (outFile) writeFileSync(outFile, lines.join("\n") + "\n");
@@ -186,9 +191,9 @@ function arrivalLine(sim: { society: unknown }): string {
     const { lon, lat } = p.capital;
     if (lon > 112 && lon < 155 && lat < -10 && lat > -45) aus++;
     if (lon > -170 && lon < -30) am++;
-    if (lon > 19.5 && lon < 26.5 && lat > 35 && lat < 41.5) gr++;
+    if (lon > 19 && lon < 28 && lat > 36 && lat < 42) gr++;
   }
-  return `arrivals ${st ? `spawned ${st.spawned} · inside ${st.inside} · outside ${st.outside} · far ${st.far}` : "n/a"} · alive in Australia ${aus} · Americas ${am} · Greece ${gr}`;
+  return `arrivals ${st ? `spawned ${st.spawned} · inside ${st.inside} · outside ${st.outside} · far ${st.far} · inside off-edge ${st.insideInterior ?? 0}${st.insideInterior ? " FAIL" : " OK"}` : "n/a"} · alive in Australia ${aus} · Americas ${am} · Greece ${gr}`;
 }
 
 const a = await run(flag("verify") ? "run A" : "run", flag("verify") ? 1 : slice, snapEvery, true);

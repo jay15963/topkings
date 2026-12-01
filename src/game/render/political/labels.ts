@@ -190,6 +190,24 @@ function abbrevOf(text: string): string | null {
   return out !== text ? out : words.length === 1 && ch.length <= 5 ? out : null;
 }
 
+/**
+ * The abbreviations a name may take, shortest first: abbrevOf's cut, then the same word cut one letter
+ * later each step, then the whole word ("NES." -> "NESS." -> "NESSA." -> "NESSARA").
+ */
+function abbrevCandidates(text: string): string[] {
+  const base = abbrevOf(text);
+  if (!base) return [];
+  const out = [base];
+  const words = text.split(/\s+/).filter(Boolean);
+  let w = words[0];
+  for (const x of words) if (Array.from(x).length > Array.from(w).length) w = x;
+  const ch = Array.from(w);
+  const k0 = base.endsWith(".") ? Array.from(base).length - 1 : ch.length;
+  for (let k = k0 + 1; k < ch.length - 1; k++) out.push(ch.slice(0, k).join("") + ".");
+  if (w !== text && w !== base) out.push(w);
+  return out;
+}
+
 interface Label {
   id: number;
   text: string;
@@ -1305,6 +1323,33 @@ export class Labels {
     return out;
   }
 
+  /**
+   * One abbreviation per realm near the screen, unique among them and among the full names there:
+   * the more populous realm keeps the shortest cut, a clashing one is lengthened ("NES." / "NESS."),
+   * and one with no distinct form left gets none (it is then hidden rather than doubled).
+   */
+  private uniqueAbbrevs(view: LabelView): Map<number, string> {
+    const out = new Map<number, string>();
+    const near: Label[] = [];
+    for (const l of this.labels.values()) {
+      if (l.band) continue;
+      if (!this.nearScreen(l.cur[(N >> 1) * 2], l.cur[(N >> 1) * 2 + 1], view, 400)) continue;
+      near.push(l);
+    }
+    const used = new Set<string>();
+    for (const l of near) used.add(l.text);
+    near.sort((a, b) => (b.pop > 0 ? b.pop : b.area * 200) - (a.pop > 0 ? a.pop : a.area * 200) || a.id - b.id);
+    for (const l of near) {
+      for (const c of abbrevCandidates(l.text)) {
+        if (used.has(c) && c !== l.text) continue;
+        used.add(c);
+        out.set(l.id, c);
+        break;
+      }
+    }
+    return out;
+  }
+
   private layout(view: LabelView): void {
     const t0 = performance.now();
     this.dbg.n++;
@@ -1323,6 +1368,8 @@ export class Labels {
     const T = this.aTint.array as Float32Array;
     const placed: Placed[] = [];
     this.growDbg.clear();
+    this.abbrDbg.clear();
+    const abbr = this.uniqueAbbrevs(view);
     for (const l of this.labels.values()) {
       const vars: Variant[] = [];
       const texts = l.band && l.short && l.short !== l.text ? [l.text, l.short] : [l.text];
@@ -1348,11 +1395,12 @@ export class Labels {
           // the whole name fits nowhere (Italy, Greece, the Maghreb on a phone Atlas): its abbreviation,
           // straight and compact around the capital, may lean a letter over its own coast
           if (!ok) {
-            const ab = abbrevOf(text);
+            const ab = abbr.get(l.id) ?? null;
             const f = ab ? this.fallback(l, view, ab, true, 0, true) : 0;
             if (f) {
               n = f;
               ok = true;
+              this.abbrDbg.set(l.text, ab as string);
             }
           }
           // lettered at the floor: in the Campanha it may still be raised to the readable size below
@@ -1577,11 +1625,12 @@ export class Labels {
   /** Debug counters: layouts run, variant / nudge switches, eased layout time (ms). */
   private dbg = { n: 0, sw: 0, ms: 0 };
   private growDbg = new Map<string, string>();
+  private abbrDbg = new Map<string, string>();
 
   debugInfo(): Record<string, unknown> {
     const shown: string[] = [];
     for (const l of this.labels.values()) if (l.showT === 1 && l.alive && !l.band) shown.push(`${l.text}:${l.show.toFixed(2)}:${l.mode}`);
-    return { hud: this.hud.map((b) => b.map(Math.round)), obstacles: this.obstacles.length, hidden: this.hidden, shown, layouts: this.dbg.n, switches: this.dbg.sw, layoutMs: +this.dbg.ms.toFixed(2), grow: [...this.growDbg].map(([k, v]) => `${k}:${v}`).slice(-40) };
+    return { hud: this.hud.map((b) => b.map(Math.round)), obstacles: this.obstacles.length, hidden: this.hidden, shown, layouts: this.dbg.n, switches: this.dbg.sw, layoutMs: +this.dbg.ms.toFixed(2), grow: [...this.growDbg].map(([k, v]) => `${k}:${v}`).slice(-40), abbr: [...this.abbrDbg].map(([k, v]) => `${k}=${v}`) };
   }
 
   /** Debug: one label's state (null when it has none). */

@@ -29,6 +29,7 @@ import FollowOnboarding from "./hud/FollowOnboarding";
 import Year0Screen from "./hud/Year0Screen";
 import { exposeDebugHandle } from "./hud/hudStore";
 import { attachSimHud } from "./hud/simHud";
+import { capitalizePeopleNames, rememberArrivalPeople } from "./hud/peopleNames";
 import styles from "./GameRoot.module.css";
 
 type Phase = "loading" | "title" | "leaving" | "playing";
@@ -261,7 +262,9 @@ export default function GameRoot() {
           }
           bus.emit("simSnapshot", s);
           const nowS = performance.now() / 1000;
+          rememberArrivalPeople(s.arrivals);
           for (const e of events) {
+            capitalizePeopleNames(e);
             bus.emit("chronicleEvent", e);
             if (BIRTH_EVENT_TYPES.includes(e.type)) bus.emit("civBorn", e);
             const sfx = sfxForEvent(e, followCtx);

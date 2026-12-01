@@ -317,6 +317,10 @@ export const ARRIVAL_KIN_CHANCE = 0.4;
 // ---- Poleis (rugged peninsulas / islands of the Old World cluster fragment into city-states) ----
 /** rugged × density above which a town feels the polis pull. */
 export const POLIS_MIN = 0.12;
-/** Loyalty-equation penalty per unit of polis pull, × min(2, capKm / POLIS_KM − 1). */
-export const POLIS_LOYALTY = 2.4;
-export const POLIS_KM = 110;
+/** Loyalty-equation penalty at full polis pull (pull = min(1, polis / POLIS_FULL)), × min(2, capKm / POLIS_KM − 1).
+ *  Strong on purpose: ~120 km from the capital in a rugged dense land is enough to drift free. */
+export const POLIS_LOYALTY = 5;
+export const POLIS_FULL = 0.3;
+export const POLIS_KM = 60;
+/** Extra pull when the town and its capital are on different shores (a sea or a high range between). */
+export const POLIS_SPLIT_LOYALTY = 2;

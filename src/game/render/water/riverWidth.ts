@@ -64,9 +64,9 @@ export const RIVER_CANAL_HALF_KM = 0.22;
 /** Stone quay painted on each side of the canal (beyond RIVER_CANAL_HALF_KM), km. */
 export const RIVER_QUAY_KM = 0.07;
 /** Minimum length (km, measured outward from the core rim along the centre line) over which a river eases from the canal back to its full bed. */
-export const RIVER_EASE_MIN_KM = 7.5;
+export const RIVER_EASE_MIN_KM = 10;
 /** Ease length per km of half-width the river gains (a gentle taper: never a pinch at the town edge). */
-export const RIVER_EASE_PER_KM = 5;
+export const RIVER_EASE_PER_KM = 7;
 /** Farthest reach (km from the anchor) of core + margin + ease: must stay inside the 3×3 settlement-mask cells town.ts scans (≥ ~17 km). */
 export const RIVER_EASE_MAX_KM = 16;
 /** Extra margin (km) added to the town core radius before the river may start widening again. */
