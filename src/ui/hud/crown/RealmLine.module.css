@@ -1,0 +1,89 @@
+/* The realm numbers under the date (TopBar plate in realm mode). */
+
+.root {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 4px;
+  white-space: nowrap;
+  animation: lineIn 0.8s ease 0.2s both;
+}
+
+@keyframes lineIn {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(-3px);
+  }
+}
+
+.item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.item + .item::before {
+  content: "";
+  align-self: center;
+  width: 4px;
+  height: 4px;
+  margin-right: 7px;
+  background: var(--gold);
+  transform: rotate(45deg);
+  opacity: 0.8;
+}
+
+.label {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #cdb98a;
+}
+
+.value {
+  display: inline-block;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  font-variant-numeric: lining-nums tabular-nums;
+  color: #fff3d0;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+  animation: flicker 0.9s ease-out both;
+}
+
+/* a gold flicker each time the number changes */
+@keyframes flicker {
+  0% {
+    color: #fff;
+    text-shadow:
+      0 0 8px rgba(246, 217, 138, 1),
+      0 0 16px rgba(246, 217, 138, 0.7);
+    transform: translateY(-1px) scale(1.08);
+  }
+  100% {
+    color: #fff3d0;
+  }
+}
+
+.item[data-warn] .value {
+  color: #ffb39c;
+}
+
+.item[data-wide] {
+  display: none;
+}
+
+@media (min-width: 1200px) {
+  .item[data-wide] {
+    display: inline-flex;
+  }
+  .value {
+    font-size: 15px;
+  }
+  .label {
+    font-size: 11px;
+  }
+}

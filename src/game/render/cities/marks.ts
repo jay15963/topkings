@@ -12,6 +12,9 @@
  * candle (warm halo, picked up by bloom; brighter for bigger towns). A town that gains a stage pops
  * its standard (scale 1.6 → 1 with a bounce) inside an expanding gold ring.
  * Hidden under the cloud sea (gessoAt).
+ * A people on the move (GDD §4 "Povos que chegam", iB.w = 1) carries a bigger tent standard that walks
+ * (a gentle bob and sway on uAnimTime) inside a slow gold halo, from the whole Atlas down to the close
+ * Campanha: its stage-0 miniature is only ~1 km across and would be lost among the trees.
  */
 import { LUME_GLSL, LUME_TAIL } from "../lume/glsl";
 
@@ -29,12 +32,13 @@ const QUAD = "2.6";
 
 export const MARK_VERT = LUME_GLSL + SLOT_GLSL + /* glsl */ `
 attribute vec4 iA;   // slot, stage, capital, growAt (uAnimTime s; -1e6 = no pop)
-attribute vec4 iB;   // seed, shownAt, hiddenAt (uAnimTime s: declutter fades), 0
+attribute vec4 iB;   // seed, shownAt, hiddenAt (uAnimTime s: declutter fades), 1 = migrating people
 varying vec2 vQ;
 flat varying vec4 vInfo;   // stage, capital, pop 0..1 (1 = settled), night
 flat varying vec3 vCiv;
 varying float vA;
 varying float vBudget;
+varying float vArr;
 void main() {
   vec4 s0 = markSlot(iA.x, 0);
   vec4 s1 = markSlot(iA.x, 1);
@@ -46,13 +50,15 @@ void main() {
   float kmpp = kmPerPixelAt(wp);
   float foot = stage < 0.5 ? 3.0 : stage < 1.5 ? 5.0 : stage < 2.5 ? 8.0 : stage < 3.5 ? 12.0 : 18.0;
   float footPx = foot / max(kmpp, 1e-5);
-  float a = (1.0 - smoothstep(26.0, 44.0, footPx)) * (1.0 - gessoAt(ll));
+  float arr = iB.w;
+  // a migrating camp keeps its standard much closer in (the camp is a speck among the trees)
+  float a = (1.0 - smoothstep(mix(26.0, 90.0, arr), mix(44.0, 150.0, arr), footPx)) * (1.0 - gessoAt(ll));
   // the screen-space declutter fades standards in and out (no popping while zooming)
   a *= smoothstep(0.0, 0.45, uAnimTime - iB.y) * (1.0 - smoothstep(0.0, 0.45, uAnimTime - iB.z));
   if (a < 0.01) { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); return; }
   // half-height in CSS px by stage; capitals a little taller
   // smaller toward the whole-world Atlas, where many realms share the screen
-  float px = (4.2 + stage * 1.6 + iA.z * 2.0) * mix(1.0, 0.74, smoothstep(2.5, 12.0, kmpp));
+  float px = (4.2 + stage * 1.6 + iA.z * 2.0) * mix(1.0, 0.74, smoothstep(2.5, 12.0, kmpp)) * mix(1.0, 1.8, arr);
   // stage-up pop: 1.6 → 1 with a damped bounce
   float pop = clamp((uAnimTime - iA.w) / 2.4, 0.0, 1.0);
   float scale = 1.0 + 0.6 * exp(-pop * 5.0) * cos(pop * 14.0) * step(pop, 0.999);
@@ -60,13 +66,19 @@ void main() {
   vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
   vec2 q = position.xy * ${QUAD};
   float s = px * kmpp;
-  vec3 world = wp + (right * q.x * scale + up * (q.y * scale + 1.05)) * s;
+  // the walking people: a bob of the step and a slight sway (frozen on pause with uAnimTime)
+  float walk = uAnimTime * 3.4 + iB.x * 6.2832;
+  float bob = arr * 0.1 * abs(sin(walk));
+  float sw = arr * 0.07 * sin(walk * 0.5);
+  vec2 qr = vec2(q.x + sw * q.y, q.y);
+  vec3 world = wp + (right * qr.x * scale + up * (qr.y * scale + 1.05 + bob)) * s;
   vQ = q;
   // night: the candle glow shares the region's light budget (near / wide, by zoom), so crowded
   // heartlands stay a field of warm points instead of one white-gold mass
   float budget = mix(s0.w, s1.w, smoothstep(1.5, 8.0, kmpp));
   vInfo = vec4(stage, iA.z, pop, (1.0 - daylightAt(ll)));
   vBudget = budget;
+  vArr = arr;
   vCiv = srgb2lin(s1.rgb);
   vA = a;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
@@ -79,6 +91,7 @@ flat varying vec4 vInfo;
 flat varying vec3 vCiv;
 varying float vA;
 varying float vBudget;
+varying float vArr;
 vec3 mkC(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 float sdBox(vec2 p, vec2 b) { vec2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
 // The standard's shape (negative inside) and which part: 0 fill, 1 rod/pole (gold), 2 crown.
@@ -130,7 +143,7 @@ void main() {
   vec3 cream = mkC(250., 240., 214.);
   vec3 inkC = mkC(46., 34., 40.);
   vec3 fill = vCiv * (0.9 + 0.25 * smoothstep(-0.6, 0.8, p.y - p.x * 0.4));
-  if (stage < 0.5) fill = mix(mkC(214., 186., 140.), vCiv, step(abs(p.y + 0.15), 0.12));
+  if (stage < 0.5) fill = mix(mix(mkC(214., 186., 140.), vCiv, 0.45 * vArr), vCiv, step(abs(p.y + 0.15), 0.12 + 0.05 * vArr));
   if (stage > 3.5 && part < 0.5) {
     // a gold boss on the great city's banner
     fill = mix(fill, gold, 1.0 - smoothstep(0.17 - aa, 0.17 + aa, length(p - vec2(0.0, 0.15))));
@@ -151,6 +164,15 @@ void main() {
   float a = body + shadow;
   vec3 rgb = col * body + vec3(0.02, 0.015, 0.03) * shadow;
   vec3 add = mkC(255., 178., 96.) * glow * 1.6 + gold * ring * 2.0;
+  if (vArr > 0.5) {
+    // a slow gold halo breathing behind the people on the move (and a thin rim of light around the tent)
+    float hr = length((p - vec2(0.0, -0.1)) * vec2(1.0, 1.25));
+    float breathe = 0.65 + 0.35 * sin(uAnimTime * 1.8);
+    float halo = exp(-hr * hr * 0.9) * (1.0 - body) * breathe;
+    float rim = (1.0 - smoothstep(0.0, 0.1 + aa, abs(d + 0.02))) * 0.6;
+    add += gold * (halo * 0.16 + rim * breathe * 0.3);
+    a = max(a, halo * 0.18);
+  }
   gl_FragColor = vec4((rgb + add) * vA, a * vA);
   if (gl_FragColor.a < 0.002 && max(add.r, add.g) * vA < 0.002) discard;
   ${LUME_TAIL}

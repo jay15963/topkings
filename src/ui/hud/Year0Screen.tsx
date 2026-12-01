@@ -15,6 +15,7 @@ import { yearASFromDay } from "@/game/time/calendar";
 import { EventGlyph } from "./eventGlyphs";
 import { prefersReducedMotion } from "./hudStore";
 import { attachSimHud, fmtInt, fmtYear, useSimState } from "./simHud";
+import { attachCrown, useCrownData } from "./crown/crownStore";
 import styles from "./Year0Screen.module.css";
 
 export interface Year0ScreenProps {
@@ -123,12 +124,48 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
   const [nume, setNume] = useState("");
   const [tree, setTree] = useState<LineageDetail | null>(null);
   const openedRef = useRef(false);
+  /** M2a "Fim da linhagem" (docs/M2-SPEC.md §9.9): the same folio, opened when the dynasty dies out. */
+  const [extinct, setExtinct] = useState(false);
+  const crown = useMemo(() => attachCrown(bus), [bus]);
+  useCrownData(crown);
+  const dynastyExtinct = crown.data.dynasty?.status === "extinct";
+  const extinctRef = useRef(false);
+
+  const loadLegacy = (lineageId: number, polityId: number) => {
+    if (lineageId) {
+      void sim.query({ kind: "legacy", lineageId }).then((r) => {
+        if (r.kind === "legacy") setScore(r.score);
+      });
+      void sim.query({ kind: "lineage", lineageId }).then((r) => {
+        if (r.kind === "lineage") setTree(r.detail);
+      });
+    }
+    if (polityId)
+      void sim.query({ kind: "polity", id: polityId }).then((r) => {
+        if (r.kind === "polity" && r.detail?.nume) setNume(r.detail.nume.fullName);
+      });
+  };
+
+  useEffect(() => {
+    if (!dynastyExtinct || extinctRef.current || openedRef.current) return;
+    extinctRef.current = true;
+    const d = crown.data.dynasty!;
+    setExtinct(true);
+    setHidden(false);
+    bus.emit("civSelect", { polityId: 0 });
+    loadLegacy(d.lineageId, store.follow.polityId);
+    setOpen(true);
+    bus.emit("sfx", { name: "open" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dynastyExtinct]);
 
   useEffect(
     () =>
       bus.on("silence", ({ phase }) => {
         if (phase !== "end" || openedRef.current) return;
         openedRef.current = true;
+        setExtinct(false);
+        setHidden(false);
         store.setEnded(true);
         bus.emit("civSelect", { polityId: 0 });
         bus.emit("chronicleToggle", { open: false });
@@ -203,20 +240,25 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
     );
   }
 
-  const name = score?.name || store.follow.name || "o mundo";
+  const house = crown.data.dynasty?.houseName ?? "";
+  const name = (extinct ? house : "") || score?.name || store.follow.name || "o mundo";
   return (
     <div className={styles.root} role="dialog" aria-modal="true" aria-label="O Silêncio: Crônica e Legado" style={{ pointerEvents: "auto" }}>
       <div className={styles.folio}>
         <span className={styles.paper} aria-hidden />
         <header className={styles.header}>
-          <p className={styles.kicker}>Ano 0 · o Silêncio</p>
+          <p className={styles.kicker}>{extinct ? `${fmtYear(store.yearAS)} · Fim da linhagem` : "Ano 0 · o Silêncio"}</p>
           <h2 className={styles.title}>
             <span className={styles.initial} aria-hidden>
               <span className={styles.initialLetter}>{name.charAt(0).toUpperCase()}</span>
             </span>
             <span>{name.slice(1)}</span>
           </h2>
-          <p className={styles.sub}>O ouro se apagou. Resta o que foi escrito.</p>
+          <p className={styles.sub}>
+            {extinct
+              ? `${crown.data.dynasty?.rulers ?? 0} governantes, e nenhum herdeiro. Os povos que ela fez seguem sem ela.`
+              : "O ouro se apagou. Resta o que foi escrito."}
+          </p>
         </header>
 
         <div className={styles.cols}>
@@ -246,7 +288,7 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
         </div>
 
         <footer className={styles.footer}>
-          <p className={styles.star}>
+          <p className={styles.star} hidden={extinct}>
             <span className={styles.starGlyph} aria-hidden>
               <svg viewBox="-12 -12 24 24" width="22" height="22">
                 <path d="M0 -10.5 L2.2 -2.6 L10 0 L2.2 2.6 L0 10.5 L-2.2 2.6 L-10 0 L-2.2 -2.6 Z" fill="#f6d98a" />
@@ -265,7 +307,7 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
                 setHidden(true);
               }}
             >
-              Contemplar o mundo
+              {extinct ? "Continuar como espectador" : "Contemplar o mundo"}
             </button>
             <button
               type="button"

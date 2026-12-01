@@ -12,6 +12,7 @@ import { clamp } from "./types";
 import { ChoirSection, hornSwell, playBuffer } from "./voices";
 import { kBiquad } from "./nodes";
 import { Moments } from "./moments";
+import { CrownSounds } from "./crown";
 
 /** Minimum seconds between two plays of the same sound (anti-spam, protects the mix). */
 const MIN_GAP: Record<SfxName, number> = {
@@ -38,7 +39,7 @@ const MIN_GAP: Record<SfxName, number> = {
   follow: 1,
   lacuna: 3,
   silence: 5,
-  // M2a (A Coroa): placeholders until ui-audio voices them (docs/M2-SPEC.md §10); play() ignores them.
+  // M2a (A Coroa), docs/M2-SPEC.md §10: voiced in crown.ts.
   dynasty: 2,
   warDeclared: 1.5,
   peace: 1.5,
@@ -89,23 +90,23 @@ const LEVEL: Record<SfxName, number> = {
   follow: 0.9,
   lacuna: 0.9,
   silence: 1,
-  dynasty: 1,
+  dynasty: 0.85,
   warDeclared: 1,
   peace: 1,
-  armySelect: 0.8,
+  armySelect: 1.6,
   orderGiven: 0.9,
-  orderRejected: 0.6,
-  routeDraw: 0.5,
+  orderRejected: 0.8,
+  routeDraw: 1.4,
   armyRaised: 1,
-  armyArrived: 0.8,
+  armyArrived: 1.4,
   battleStart: 1.1,
   battleCommit: 1,
   battleRetreat: 1,
   battleWon: 1,
   battleLost: 1,
-  siegeBegin: 1,
+  siegeBegin: 1.5,
   siegeFell: 1.1,
-  colonists: 0.9,
+  colonists: 1.6,
   tormenta: 1.1,
   tremor: 1.1,
   rulerDied: 1,
@@ -127,6 +128,7 @@ export class Sfx {
   private lastSpeed = 0;
   private awakenAt = -Infinity;
   private readonly moments: Moments;
+  private readonly crown: CrownSounds;
 
   constructor(
     private readonly ctx: BaseAudioContext,
@@ -139,6 +141,7 @@ export class Sfx {
     this.room = mixer.layer("sfx", 0.3, 1);
     this.hall = mixer.layer("sfx", 0.75, 1);
     this.moments = new Moments(ctx, this, bank, rng.fork());
+    this.crown = new CrownSounds(ctx, this, bank, rng.fork());
   }
 
   /** Returns false when rate-limited or not ready. */
@@ -218,6 +221,29 @@ export class Sfx {
         break;
       case "silence":
         this.moments.silence(t, key, g);
+        break;
+      // ---- M2a "A Coroa" (docs/M2-SPEC.md §10) ----
+      case "dynasty":
+      case "warDeclared":
+      case "peace":
+      case "armySelect":
+      case "orderGiven":
+      case "orderRejected":
+      case "routeDraw":
+      case "armyRaised":
+      case "armyArrived":
+      case "battleStart":
+      case "battleCommit":
+      case "battleRetreat":
+      case "battleWon":
+      case "battleLost":
+      case "siegeBegin":
+      case "siegeFell":
+      case "colonists":
+      case "tormenta":
+      case "tremor":
+      case "rulerDied":
+        this.crown[name](t, key, g);
         break;
     }
     return true;

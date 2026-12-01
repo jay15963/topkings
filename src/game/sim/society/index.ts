@@ -11,13 +11,17 @@
  *   it when they calm down; keep that bit when writing the field texture.
  * - `cultureField` is updated yearly (and when new land is first owned).
  */
-import type { SettlementBlock, SimWorldApi, SocietyApi } from "../types";
+import type { SettlementBlock, SimWorldApi, SocietyApi, StateCodec } from "../types";
+import { createSocietyBridge, type WarBridge } from "./bridge";
+import { createSocietyCodec } from "./codec";
 import { SocietyEngine } from "./engine";
 
-export function createSociety(world: SimWorldApi): SocietyApi & { engine: SocietyEngine } {
+export function createSociety(world: SimWorldApi): SocietyApi & { engine: SocietyEngine; bridge: WarBridge; codec: StateCodec } {
   const e = new SocietyEngine(world);
   return {
     engine: e,
+    bridge: createSocietyBridge(e),
+    codec: createSocietyCodec(e),
     init: () => e.init(),
     daily: (day) => e.daily(day),
     fillEmitters: (sink) => e.fillEmitters(sink),

@@ -1,17 +1,1227 @@
 /**
- * render-armies (docs/M2-SPEC.md §7.2, GDD §7 / §9 "Exércitos"): army miniatures on round bases with a
- * procedural heraldic standard and a strength plate, colonist wagons, march sway + dust + footprints,
- * committed routes and the route preview as Catmull-Rom ribbons (segments coloured by kind), the
- * selection ring + ZOC disc, the battle bubble, siege tent rings. Owned by render-armies.
+ * render-armies (docs/M2-SPEC.md §7.2, GDD §7 / §9 "Exércitos"): army miniatures on round bases —
+ * 3 to 7 painted figurines by strength (spears, shields, a horn bearer, the standard bearer) dressed
+ * by culture style, a heraldic standard painted from the polity's FlagSpec (totemic pennant before
+ * ~1500 a.S.), the base rim in the realm's colour (gold filet for the player) — at a FIXED km size
+ * (UNIT_BASE_KM × unitScale, ≤ 1.5×). Far out (Atlas, or when the toy is a few px) a screen-space
+ * standard pin + parchment strength plate take over (UI symbols, decluttered). March sway/bob, dust
+ * and footprints, standards fluttering in the wind, idle breathing, all on uAnimTime. Positions
+ * extrapolate along the Catmull-Rom route at speedKmDay × (clockDay − snapshot.day), clamped to
+ * MAX_LEAD_DAYS_CONTACT and the next waypoint; corrections ease over ~0.4 s (never a jump, also after
+ * an exact-pause rewind). Committed routes (dashed ink ribbons, gold arrowheads), the route preview
+ * (a quill stroke drawing itself, coloured segments, day ticks, a destination mark + ETA pennant),
+ * the selection ring + ZOC disc, battle bubbles (dust dome, trampled ground, clashing hosts, sparks,
+ * smoke when a side breaks). Every drawn unit is registered in ctx.picks each update.
  *
- * ARCHITECT STUB: draws nothing (no ugly placeholder ever reaches the screen). Replace the body, keep
- * the export. Contract: read ctx.sim (snapshot.armies / armyRoutes / battles / sieges, selectedArmy,
- * routePreview, clockDay); FIXED km size via unitScale() (contract.ts); register every drawn unit in
- * ctx.picks each update (begin() + add()); renderOrder RENDER_ORDER.routes / armies / battleFx.
+ * Draw calls: units near, units far, decals, routes, fx, domes, pins = 7 (≤ 8). No per-frame
+ * allocation on the hot path (records are created when units appear; route ribbons are rebuilt
+ * only when the drawn route set changes).
  */
-import type { LayerContext, RenderLayer } from "../core/contract";
+import * as THREE from "three";
+import type { FrameInfo, LayerContext, RenderLayer } from "../core/contract";
+import { BAND_ATLAS_KM, kmPerPixelAt, project, RENDER_ORDER, UNIT_BASE_KM, UNIT_PIN_FROM_WIDTH_KM, unitScale, unproject, W } from "../core/contract";
+import type { ArmyInfo, ArmyRoute, BattleInfo, FlagSpec, PolityInfo, RGB, RoutePlan, RouteSegmentKind } from "../../sim/types";
+import { ARMY_FLAG } from "../../sim/types";
+import { MAX_LEAD_DAYS_CONTACT } from "../../sim/protocol";
+import { packFlag, type PackedFlag } from "./flags";
+import { buildDecalGrid, buildDome, buildQuad, buildUnitKit, buildUnitKitFar } from "./geometry";
+import { RouteCurve, type CurvePoint } from "./curve";
+import { daysCodes, packCodes, PlateGlyphs, strengthCodes } from "./glyphs";
+import { FAKE_POLITIES, WarFake, warFakeMode } from "./fake";
+import { BATTLE_CLEAR_FRAC, UNIT_CLEAR_FOOT, UnitClearing } from "./clearing";
+import {
+  DECAL,
+  DECAL_FRAG,
+  DECAL_VERT,
+  DOME_FRAG,
+  DOME_VERT,
+  FX,
+  FX_FRAG,
+  FX_VERT,
+  MAX_ROUTES,
+  PIN,
+  PIN_FRAG,
+  PIN_VERT,
+  ROUTE_FRAG,
+  ROUTE_KIND,
+  ROUTE_VERT,
+  UNIT_FRAG,
+  UNIT_VERT,
+} from "./shaders";
+
+/** Screen footprint (CSS px) below which the far kit is drawn. */
+const LOD_FAR_PX = 9;
+/** Pins fade in as the miniature shrinks below these footprints (CSS px). */
+const PIN_IN_PX = 8;
+const PIN_OUT_PX = 14;
+/** Correction easing time constant (s): ~0.4 s to settle. */
+const EASE_TAU = 0.12;
+/** Beyond this jump (km) a correction is not eased (a new unit or a teleport). */
+const SNAP_KM = 400;
+const NEVER = 1e9;
+const FX_CAP = 2048;
+const SEL_RING_MIN_PX = 17;
+
+interface UnitRec {
+  id: number;
+  info: ArmyInfo;
+  polity: number;
+  col: RGB;
+  flag: PackedFlag;
+  style: number;
+  seed: number;
+  /** Displayed scene position (x unwrapped, continuous) and heading (rad). */
+  x: number;
+  z: number;
+  heading: number;
+  /** Raw target this frame, and the eased correction added to it. */
+  tx: number;
+  tz: number;
+  offX: number;
+  offZ: number;
+  hasPos: boolean;
+  /** km along the committed route currently shown (routes hide the part behind). */
+  km: number;
+  alpha: number;
+  visible: boolean;
+  dying: boolean;
+  march: number;
+  battle: number;
+  /** Battle placement (clash side), set each frame. */
+  inBattle: boolean;
+  bx: number;
+  bz: number;
+  bHeading: number;
+  /** Strength plate chars. */
+  plateMen: number;
+  plateCodes: number[];
+  platePacked: number;
+  /** Declutter: kept this round, and the eased pin/plate alpha. */
+  keep: boolean;
+  pin: number;
+  footPx: number;
+  y: number;
+  selectedAt: number;
+  dust: number;
+  bornAt: number;
+  /** Declutter scratch: screen position (CSS px) and priority. */
+  sx: number;
+  sy: number;
+  pri: number;
+}
+
+interface RouteRec {
+  rev: number;
+  curve: RouteCurve;
+}
+
+interface BattleRec {
+  id: number;
+  info: BattleInfo;
+  x: number;
+  z: number;
+  startAt: number;
+  pulseAt: number;
+  pulseReal: number;
+  endAt: number;
+  days: number;
+  axis: number;
+  colA: RGB;
+  colD: RGB;
+  seed: number;
+  spark: number;
+  smoke: number;
+}
+
+/** A growable instanced batch with named vec4 attributes. */
+class Batch {
+  readonly geo = new THREE.InstancedBufferGeometry();
+  readonly mesh: THREE.Mesh;
+  private cap = 0;
+  data: Record<string, Float32Array> = {};
+  count = 0;
+
+  constructor(
+    kit: THREE.BufferGeometry,
+    private names: string[],
+    mat: THREE.ShaderMaterial,
+    order: number,
+    name: string,
+    initial = 64,
+  ) {
+    for (const k of Object.keys(kit.attributes)) this.geo.setAttribute(k, kit.getAttribute(k));
+    this.geo.setIndex(kit.getIndex());
+    this.mesh = new THREE.Mesh(this.geo, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = order;
+    this.mesh.name = name;
+    this.ensure(initial);
+    this.geo.instanceCount = 0;
+  }
+
+  ensure(n: number): void {
+    if (n <= this.cap) return;
+    let cap = Math.max(16, this.cap);
+    while (cap < n) cap *= 2;
+    for (const k of this.names) {
+      const old = this.data[k];
+      const arr = new Float32Array(cap * 4);
+      if (old) arr.set(old);
+      this.data[k] = arr;
+      const a = new THREE.InstancedBufferAttribute(arr, 4);
+      a.setUsage(THREE.DynamicDrawUsage);
+      this.geo.setAttribute(k, a);
+    }
+    this.cap = cap;
+  }
+
+  begin(): void {
+    this.count = 0;
+  }
+
+  /** Reserve one instance; returns its float offset (write 4 floats per attribute at it). */
+  next(): number {
+    this.ensure(this.count + 1);
+    return this.count++ * 4;
+  }
+
+  commit(): void {
+    for (const k of this.names) {
+      const a = this.geo.getAttribute(k) as THREE.InstancedBufferAttribute;
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, Math.max(1, this.count) * 4);
+      a.needsUpdate = true;
+    }
+    this.geo.instanceCount = this.count;
+    this.mesh.visible = this.count > 0;
+  }
+
+  dispose(): void {
+    this.geo.dispose();
+  }
+}
+
+function set4(a: Float32Array, o: number, x: number, y: number, z: number, w: number): void {
+  a[o] = x;
+  a[o + 1] = y;
+  a[o + 2] = z;
+  a[o + 3] = w;
+}
+
+function figuresFor(men: number): number {
+  return men < 2000 ? 3 : men < 5000 ? 4 : men < 10000 ? 5 : men < 20000 ? 6 : 7;
+}
+
+function wrapDelta(d: number): number {
+  return d - W * Math.round(d / W);
+}
+
+function angleLerp(a: number, b: number, k: number): number {
+  let d = b - a;
+  d -= Math.PI * 2 * Math.round(d / (Math.PI * 2));
+  return a + d * k;
+}
+
+const NO_BATTLES: readonly BattleInfo[] = [];
+
+const KIND_CODE: Record<RouteSegmentKind, number> = {
+  march: ROUTE_KIND.march,
+  attrition: ROUTE_KIND.attrition,
+  embark: ROUTE_KIND.embark,
+  sea: ROUTE_KIND.sea,
+  ford: ROUTE_KIND.ford,
+  enemyZoc: ROUTE_KIND.enemyZoc,
+};
+
+/** Unified per-frame input (the worker's snapshot or the ?warfake feed). */
+interface Feed {
+  version: number;
+  day: number;
+  clockDay: number;
+  armies: readonly ArmyInfo[];
+  routes: readonly ArmyRoute[] | undefined;
+  battles: readonly BattleInfo[];
+  playerPolity: number;
+  selectedArmy: number;
+  preview: RoutePlan | null;
+}
+
+class ArmiesLayer implements RenderLayer {
+  readonly name = "armies";
+  readonly object = new THREE.Group();
+  /** Tree clearings under hosts and battle bubbles (vegetation reads them via UNIT_CLEAR_GLSL). */
+  readonly clearing = new UnitClearing();
+  private ctx: LayerContext;
+  private mats: THREE.ShaderMaterial[] = [];
+  private near: Batch;
+  private far: Batch;
+  private decals: Batch;
+  private fx: Batch;
+  private domes: Batch;
+  private pins: Batch;
+  private routeMesh: THREE.Mesh;
+  private routeMat: THREE.ShaderMaterial;
+  private routeInfo: THREE.Vector4[] = [];
+  private routeHead: THREE.Vector4[] = [];
+  private routeKey = 0;
+  /** Drawn route slots: unit id (0 = preview) per slot. */
+  private routeSlots: number[] = [];
+  private routeSlotCount = 0;
+  private glyphs: PlateGlyphs;
+
+  private units = new Map<number, UnitRec>();
+  private routes = new Map<number, RouteRec>();
+  private battles = new Map<number, BattleRec>();
+  private polities = new Map<number, PolityInfo>();
+  private lastVersion = -1;
+  private lastClockDay = -Infinity;
+  private primed = false;
+  private lastSelected = 0;
+  private selectedAt = -NEVER;
+  private preview: RoutePlan | null = null;
+  private previewCurve: RouteCurve | null = null;
+  private previewAt = -NEVER;
+  private previewSerial = 0;
+  private declutterAt = -NEVER;
+  private fxHead = 0;
+  private fxDirtyLo = FX_CAP;
+  private fxDirtyHi = -1;
+  private rng = 0x2545f491;
+  private cp: CurvePoint = { x: 0, z: 0, dx: 0, dz: -1 };
+  private ll = { lon: 0, lat: 0 };
+  private xz = { x: 0, z: 0 };
+  private v3 = new THREE.Vector3();
+  private codes: number[] = [];
+  private fake: WarFake | null = null;
+  /** Reused per-frame view of the real snapshot (no allocation per frame). */
+  private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], playerPolity: 0, selectedArmy: 0, preview: null };
+  private fakeVersionSeen = -1;
+  private stats = { units: 0, near: 0, far: 0, pins: 0, routes: 0, battles: 0 };
+
+  constructor(ctx: LayerContext) {
+    this.ctx = ctx;
+    this.object.name = "armies";
+    const fm = warFakeMode();
+    if (fm !== null) this.fake = new WarFake(fm, (lon, lat) => ctx.assets.isLand(lon, lat));
+    this.glyphs = new PlateGlyphs();
+    const base = { ...ctx.uniforms } as unknown as Record<string, THREE.IUniform>;
+    const premult: Partial<THREE.ShaderMaterialParameters> = {
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    };
+    const mk = (vert: string, frag: string, extra: Record<string, THREE.IUniform>, opts: Partial<THREE.ShaderMaterialParameters> = {}) => {
+      const m = new THREE.ShaderMaterial({ uniforms: { ...base, ...extra }, vertexShader: vert, fragmentShader: frag, ...opts });
+      this.mats.push(m);
+      return m;
+    };
+    const unitMat = mk(UNIT_VERT, UNIT_FRAG, {}, { side: THREE.DoubleSide });
+    const U = ["iA", "iB", "iC", "iD", "iE"];
+    this.near = new Batch(buildUnitKit(), U, unitMat, RENDER_ORDER.armies, "armies.near");
+    this.far = new Batch(buildUnitKitFar(), U, unitMat, RENDER_ORDER.armies, "armies.far");
+    const decalMat = mk(DECAL_VERT, DECAL_FRAG, {}, { ...premult, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    this.decals = new Batch(buildDecalGrid(8), ["iA", "iB", "iC"], decalMat, RENDER_ORDER.routes - 0.5, "armies.decals", 128);
+    const fxMat = mk(FX_VERT, FX_FRAG, {}, premult);
+    this.fx = new Batch(buildQuad(), ["iA", "iB", "iC"], fxMat, RENDER_ORDER.armies + 1, "armies.fx", FX_CAP);
+    for (let i = 0; i < FX_CAP; i++) {
+      set4(this.fx.data.iA, i * 4, 0, 0, 0, -NEVER);
+      set4(this.fx.data.iB, i * 4, 0, 0, 0, 1);
+    }
+    this.fx.count = FX_CAP;
+    this.fx.commit();
+    const domeMat = mk(DOME_VERT, DOME_FRAG, {}, premult);
+    this.domes = new Batch(buildDome(), ["iA", "iB", "iC", "iD"], domeMat, RENDER_ORDER.battleFx, "armies.domes", 8);
+    const pinMat = mk(PIN_VERT, PIN_FRAG, { tGlyphs: { value: this.glyphs.texture } }, { ...premult, depthTest: false });
+    this.pins = new Batch(buildQuad(), ["iA", "iB", "iC", "iD", "iE"], pinMat, RENDER_ORDER.labels - 1, "armies.pins", 128);
+    for (let i = 0; i < MAX_ROUTES; i++) {
+      this.routeInfo.push(new THREE.Vector4());
+      this.routeHead.push(new THREE.Vector4());
+    }
+    this.routeMat = mk(ROUTE_VERT, ROUTE_FRAG, { uRouteInfo: { value: this.routeInfo }, uRouteHead: { value: this.routeHead } }, {
+      ...premult,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    });
+    this.routeMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.routeMat);
+    this.routeMesh.frustumCulled = false;
+    this.routeMesh.renderOrder = RENDER_ORDER.routes;
+    this.routeMesh.name = "armies.routes";
+    this.routeMesh.visible = false;
+    for (const m of [this.decals.mesh, this.routeMesh, this.near.mesh, this.far.mesh, this.fx.mesh, this.domes.mesh, this.pins.mesh]) this.object.add(m);
+    if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
+      (window as unknown as Record<string, unknown>).__topkingsArmies = {
+        stats: () => ({
+          ...this.stats,
+          drawCalls: this.object.children.filter((c) => c.visible).length,
+          trisNearKit: (this.near.geo.getIndex()?.count ?? 0) / 3,
+          trisFarKit: (this.far.geo.getIndex()?.count ?? 0) / 3,
+        }),
+        unit: (id: number) => {
+          const u = this.units.get(id);
+          if (!u) return null;
+          const ll = unproject(u.x, u.z);
+          return { lon: ll.lon, lat: ll.lat, x: u.x, z: u.z, km: u.km, alpha: u.alpha, footPx: u.footPx, pin: u.pin, heading: u.heading };
+        },
+      };
+    }
+  }
+
+  // ------------------------------------------------------------------ input
+
+  private readFeed(f: FrameInfo): Feed | null {
+    const sim = this.ctx.sim;
+    if (this.fake) {
+      const fr = this.fake.frame(f.uniforms.uAnimTime.value, sim.selectedArmy, sim.routePreview);
+      if (fr.version !== this.fakeVersionSeen) {
+        this.fakeVersionSeen = fr.version;
+        this.polities.clear();
+      }
+      return fr;
+    }
+    const s = sim.snapshot;
+    if (!s || !s.armies) return null;
+    if (sim.version !== this.lastVersion) {
+      this.polities.clear();
+      for (const p of s.polities) this.polities.set(p.id, p);
+    }
+    const fd = this.feedOut;
+    fd.version = sim.version;
+    fd.day = s.day;
+    fd.clockDay = sim.clockDay;
+    fd.armies = s.armies;
+    fd.routes = s.armyRoutes;
+    fd.battles = s.battles ?? NO_BATTLES;
+    fd.playerPolity = sim.playerPolity;
+    fd.selectedArmy = sim.selectedArmy;
+    fd.preview = sim.routePreview;
+    return fd;
+  }
+
+  private polityLook(id: number): { color: RGB; flag: FlagSpec | null; style: number } {
+    const fp = FAKE_POLITIES.get(id);
+    if (fp) return { color: fp.color, flag: fp.flag, style: fp.style };
+    const p = this.polities.get(id);
+    if (p) return { color: p.color, flag: p.flag, style: -1 };
+    return { color: [150, 140, 130], flag: null, style: -1 };
+  }
+
+  /** Culture style of a unit: its home settlement's style (else the realm capital's, else a hash). */
+  private styleFor(a: ArmyInfo, fallback: number): number {
+    if (fallback >= 0) return fallback;
+    const s = this.ctx.sim.snapshot?.settlements;
+    if (s) {
+      const want = a.homeSettlementId || this.polities.get(a.polityId)?.capitalId || 0;
+      if (want) for (let i = 0; i < s.count; i++) if (s.id[i] === want) return s.style[i];
+    }
+    return (a.polityId * 7) % 6;
+  }
+
+  private sync(feed: Feed, now: number): void {
+    // routes first (units read them)
+    if (feed.routes) for (const r of feed.routes) this.routes.set(r.armyId, { rev: r.rev, curve: new RouteCurve(r.plan) });
+    const seen = new Set<number>();
+    for (const a of feed.armies) {
+      seen.add(a.id);
+      let u = this.units.get(a.id);
+      const look = this.polityLook(a.polityId);
+      if (!u) {
+        u = {
+          id: a.id,
+          info: a,
+          polity: a.polityId,
+          col: look.color,
+          flag: [0, 0, 0, 0],
+          style: this.styleFor(a, look.style),
+          seed: ((a.id * 0.618034) % 1) + 0.01,
+          x: 0,
+          z: 0,
+          heading: (a.headingDeg * Math.PI) / 180,
+          tx: 0,
+          tz: 0,
+          offX: 0,
+          offZ: 0,
+          hasPos: false,
+          km: 0,
+          alpha: 0,
+          visible: false,
+          dying: false,
+          march: 0,
+          battle: 0,
+          inBattle: false,
+          bx: 0,
+          bz: 0,
+          bHeading: 0,
+          plateMen: -1,
+          plateCodes: [],
+          platePacked: 0,
+          keep: false,
+          pin: 0,
+          footPx: 0,
+          y: 0,
+          selectedAt: -NEVER,
+          dust: 0,
+          bornAt: this.primed ? now : -NEVER,
+          sx: 0,
+          sy: 0,
+          pri: 0,
+        };
+        this.units.set(a.id, u);
+      }
+      u.info = a;
+      u.dying = false;
+      u.col = look.color;
+      packFlag(look.flag, u.flag);
+      if (u.polity !== a.polityId) {
+        u.polity = a.polityId;
+        u.style = this.styleFor(a, look.style);
+      }
+    }
+    for (const [id, u] of this.units) if (!seen.has(id)) u.dying = true;
+    // routes of dead units
+    for (const id of this.routes.keys()) if (!this.units.has(id)) this.routes.delete(id);
+    this.syncBattles(feed, now);
+    this.primed = true;
+  }
+
+  private syncBattles(feed: Feed, now: number): void {
+    const live = new Set<number>();
+    for (const b of feed.battles) {
+      live.add(b.id);
+      let r = this.battles.get(b.id);
+      project(b.lon, b.lat, this.xz);
+      if (!r) {
+        const ca = this.polityLook(b.attacker.polityIds[0] ?? 0).color;
+        const cd = this.polityLook(b.defender.polityIds[0] ?? 0).color;
+        r = {
+          id: b.id,
+          info: b,
+          x: this.xz.x,
+          z: this.xz.z,
+          startAt: now,
+          pulseAt: now,
+          pulseReal: this.ctx.uniforms.uRealTime.value,
+          endAt: NEVER,
+          days: b.days,
+          axis: 0,
+          colA: ca,
+          colD: cd,
+          seed: (b.id * 0.37) % 1,
+          spark: 0,
+          smoke: 0,
+        };
+        this.battles.set(b.id, r);
+      }
+      r.info = b;
+      if (b.days !== r.days) {
+        r.days = b.days;
+        r.pulseAt = now;
+        r.pulseReal = this.ctx.uniforms.uRealTime.value;
+        this.burst(r);
+      }
+      if (b.state === "ended" && r.endAt === NEVER) r.endAt = now;
+    }
+    for (const r of this.battles.values()) if (!live.has(r.id) && r.endAt === NEVER) r.endAt = now;
+  }
+
+  // ------------------------------------------------------------------ fx
+
+  private rand(): number {
+    this.rng = (this.rng * 1664525 + 1013904223) >>> 0;
+    return this.rng / 4294967296;
+  }
+
+  private spawn(x: number, z: number, lift: number, vx: number, vz: number, vy: number, life: number, s0: number, s1: number, type: number, now: number): void {
+    const i = this.fxHead;
+    this.fxHead = (this.fxHead + 1) % FX_CAP;
+    const o = i * 4;
+    set4(this.fx.data.iA, o, x, z, lift, now);
+    set4(this.fx.data.iB, o, vx, vz, vy, life);
+    set4(this.fx.data.iC, o, s0, s1, type, this.rand());
+    if (i < this.fxDirtyLo) this.fxDirtyLo = i;
+    if (i > this.fxDirtyHi) this.fxDirtyHi = i;
+  }
+
+  private burst(r: BattleRec): void {
+    const now = this.ctx.uniforms.uAnimTime.value;
+    const rad = r.info.radiusKm;
+    for (let k = 0; k < 14; k++) {
+      const a = this.rand() * Math.PI * 2;
+      const d = this.rand() * rad * 0.2;
+      this.spawn(r.x + Math.cos(a) * d, r.z + Math.sin(a) * d, 0.05, Math.cos(a) * rad * 0.08, Math.sin(a) * rad * 0.08, 0.25 + this.rand() * 0.3, 0.7, rad * 0.025, rad * 0.01, FX.spark, now);
+    }
+    this.spawn(r.x, r.z, 0, 0, 0, 0, 1.1, rad * 0.2, rad * 0.9, FX.ring, now);
+  }
+
+  private commitFx(): void {
+    const a = this.fx.geo.getAttribute("iA") as THREE.InstancedBufferAttribute;
+    const b = this.fx.geo.getAttribute("iB") as THREE.InstancedBufferAttribute;
+    const c = this.fx.geo.getAttribute("iC") as THREE.InstancedBufferAttribute;
+    if (this.fxDirtyHi < this.fxDirtyLo) return;
+    for (const at of [a, b, c]) {
+      at.clearUpdateRanges();
+      at.addUpdateRange(this.fxDirtyLo * 4, (this.fxDirtyHi - this.fxDirtyLo + 1) * 4);
+      at.needsUpdate = true;
+    }
+    this.fxDirtyLo = FX_CAP;
+    this.fxDirtyHi = -1;
+  }
+
+  // ------------------------------------------------------------------ per frame
+
+  update(f: FrameInfo): void {
+    const feed = this.readFeed(f);
+    const u = f.uniforms;
+    const now = u.uAnimTime.value;
+    const real = u.uRealTime.value;
+    const picks = this.ctx.picks;
+    picks.begin();
+    if (!feed && this.units.size === 0 && this.battles.size === 0) {
+      this.object.visible = false;
+      this.clearing.begin(0, 0);
+      this.publishClearing(f);
+      return;
+    }
+    this.object.visible = true;
+    let discontinuity = false;
+    if (feed && feed.version !== this.lastVersion) {
+      this.lastVersion = feed.version;
+      this.sync(feed, now);
+      discontinuity = true;
+    }
+    if (!feed) for (const r of this.units.values()) r.dying = true;
+    const clockDay = feed ? feed.clockDay : this.lastClockDay;
+    if (clockDay < this.lastClockDay - 1e-6) discontinuity = true; // exact-pause rewind
+    this.lastClockDay = clockDay;
+    const snapDay = feed ? feed.day : 0;
+    const player = feed?.playerPolity ?? 0;
+    const selected = feed?.selectedArmy ?? 0;
+    if (selected !== this.lastSelected) {
+      this.lastSelected = selected;
+      this.selectedAt = real;
+    }
+    const preview = feed?.preview ?? null;
+    if (preview !== this.preview) {
+      this.preview = preview;
+      this.previewCurve = preview && preview.ok && preview.points.length >= 2 ? new RouteCurve(preview) : null;
+      this.previewAt = real;
+      this.previewSerial++;
+    }
+
+    const view = f.view;
+    const widthKm = view.widthKm;
+    const footKm = UNIT_BASE_KM * unitScale(widthKm);
+    const miniFade = 1 - smooth(UNIT_PIN_FROM_WIDTH_KM * 0.82, UNIT_PIN_FROM_WIDTH_KM, widthKm);
+    const ease = 1 - Math.exp(-f.dt / EASE_TAU);
+    const animDt = f.animDt;
+    const exag = u.uExaggeration.value;
+
+    // ---- battle placement: the founding hosts meet at the bubble's centre, facing each other
+    for (const b of this.battles.values()) {
+      if (b.endAt !== NEVER) continue;
+      const info = b.info;
+      let ax = 0;
+      let az = 0;
+      for (const id of info.attacker.armyIds) {
+        const r = this.units.get(id);
+        if (r) {
+          project(r.info.lon, r.info.lat, this.xz);
+          ax += wrapDelta(this.xz.x - b.x);
+          az += this.xz.z - b.z;
+        }
+      }
+      for (const id of info.defender.armyIds) {
+        const r = this.units.get(id);
+        if (r) {
+          project(r.info.lon, r.info.lat, this.xz);
+          ax -= wrapDelta(this.xz.x - b.x);
+          az -= this.xz.z - b.z;
+        }
+      }
+      const l = Math.hypot(ax, az);
+      if (l > 1e-6) b.axis = Math.atan2(ax / l, -az / l);
+      this.placeSide(b, info.attacker.armyIds, 1, footKm);
+      this.placeSide(b, info.defender.armyIds, -1, footKm);
+    }
+
+    // ---- units
+    this.clearing.begin(view.centerX, view.centerZ);
+    this.near.begin();
+    this.far.begin();
+    this.decals.begin();
+    let nUnits = 0;
+    for (const [id, r] of this.units) {
+      const a = r.info;
+      const own = player !== 0 && a.polityId === player;
+      r.visible = !r.dying && (own || a.seen);
+      // alpha: rise when shown, sink when hidden or gone
+      const target = r.visible ? 1 : 0;
+      r.alpha += (target - r.alpha) * Math.min(1, f.dt / 0.35);
+      if (Math.abs(target - r.alpha) < 0.002) r.alpha = target;
+      if (r.dying && r.alpha <= 0.002) {
+        this.units.delete(id);
+        r.inBattle = false;
+        continue;
+      }
+      // raw target position
+      let tx: number;
+      let tz: number;
+      let th = r.heading;
+      const route = this.routes.get(id);
+      const moving = (a.flags & ARMY_FLAG.moving) !== 0 && a.speedKmDay > 0;
+      if (r.inBattle && (a.flags & ARMY_FLAG.inBattle) !== 0) {
+        tx = r.bx;
+        tz = r.bz;
+        th = r.bHeading;
+      } else if (route && route.rev === a.routeRev && a.routeRev !== 0) {
+        const c = route.curve;
+        let km = a.routeKm;
+        if (moving) {
+          const lead = Math.max(0, Math.min(MAX_LEAD_DAYS_CONTACT, clockDay - snapDay));
+          km = Math.min(km + a.speedKmDay * lead, c.nextWaypointKm(a.routeKm), c.totalKm);
+        }
+        r.km = km;
+        c.at(km, this.cp);
+        tx = this.cp.x;
+        tz = this.cp.z;
+        if (moving) th = Math.atan2(this.cp.dx, -this.cp.dz);
+      } else {
+        project(a.lon, a.lat, this.xz);
+        tx = this.xz.x;
+        tz = this.xz.z;
+        if (!r.hasPos || !moving) th = (a.headingDeg * Math.PI) / 180;
+      }
+      r.inBattle = false;
+      if (!r.hasPos) {
+        r.hasPos = true;
+        r.x = tx;
+        r.z = tz;
+        r.heading = th;
+        r.offX = r.offZ = 0;
+        if (this.primed && r.bornAt === now) this.raiseFx(tx, tz, footKm, now);
+      } else if (discontinuity || Math.abs(wrapDelta(tx - r.tx)) > SNAP_KM * 0.25 || Math.abs(tz - r.tz) > SNAP_KM * 0.25) {
+        // a new snapshot (or a rewind): keep what is on screen, ease the difference away
+        r.offX = wrapDelta(r.x - tx);
+        r.offZ = r.z - tz;
+        if (Math.hypot(r.offX, r.offZ) > SNAP_KM) r.offX = r.offZ = 0;
+      }
+      r.tx = tx;
+      r.tz = tz;
+      r.offX -= r.offX * ease;
+      r.offZ -= r.offZ * ease;
+      r.x = tx + r.offX;
+      r.z = tz + r.offZ;
+      r.heading = angleLerp(r.heading, th, Math.min(1, f.dt * 5));
+      const marchT = moving && !(a.flags & ARMY_FLAG.inBattle) ? 1 : 0;
+      r.march += (marchT - r.march) * Math.min(1, f.dt * 2.5);
+      const battleT = a.flags & ARMY_FLAG.inBattle ? 1 : 0;
+      r.battle += (battleT - r.battle) * Math.min(1, f.dt * 2.5);
+      if (r.alpha <= 0.002) continue;
+      nUnits++;
+      // ground + screen footprint
+      unproject(r.x, r.z, this.ll);
+      r.y = Math.max(0, this.ctx.assets.groundKmAt(this.ll.lon, this.ll.lat, widthKm, u.uSeabedScale.value)) * exag;
+      const xn = r.x + W * Math.round((view.centerX - r.x) / W);
+      r.footPx = footKm / Math.max(1e-6, kmPerPixelAt(f, xn, r.y, r.z));
+      const sel = id === selected;
+      if (sel && r.selectedAt !== this.selectedAt) r.selectedAt = this.selectedAt;
+      // off screen: nothing to draw or pick (pins are handled by the declutter)
+      const vb = view.visibleBoundsXZ;
+      const m = Math.max(footKm * 3, (sel ? a.zocKm : 0) + footKm);
+      if (xn < vb.minX - m || xn > vb.maxX + m || r.z < vb.minZ - m || r.z > vb.maxZ + m) continue;
+      // picks (screen-space radius; the copy nearest the view centre)
+      // (lifted to the toy's middle, so a tap on the figures or the standard lands too)
+      if (r.visible && r.alpha > 0.3) picks.add(id, xn, r.y + footKm * 0.2 * Math.min(1.3, Math.max(0.82, exag / 9)) * miniFade, r.z);
+      // the miniature
+      const rise = easeOutBack(r.alpha) * miniFade;
+      if (rise > 0.002 && r.footPx > 0.8) {
+        const b = r.footPx < LOD_FAR_PX ? this.far : this.near;
+        const o = b.next();
+        const d = b.data;
+        let bits = 0;
+        if (own) bits += 1;
+        if (sel) bits += 2;
+        if (a.kind === "colonists") bits += 4;
+        if (a.flags & ARMY_FLAG.inBattle) bits += 16;
+        if (a.flags & ARMY_FLAG.starving) bits += 32;
+        if (a.flags & ARMY_FLAG.retreating) bits += 64;
+        set4(d.iA, o, r.x, r.z, r.heading, footKm);
+        set4(d.iB, o, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, bits);
+        set4(d.iC, o, a.kind === "colonists" ? 4 : figuresFor(a.men), r.style, r.seed, r.march);
+        set4(d.iD, o, r.flag[0], r.flag[1], r.flag[2], r.flag[3]);
+        set4(d.iE, o, r.battle, Math.max(0.003, rise), r.selectedAt, 0);
+        // trees part around the base (only once the toy is big enough for trees to crowd it)
+        if (r.footPx > 2) this.clearing.add(r.x, r.z, footKm * UNIT_CLEAR_FOOT, rise * smooth(2, 5, r.footPx));
+        // contact shadow
+        const so = this.decals.next();
+        set4(this.decals.data.iA, so, r.x + footKm * 0.07, r.z + footKm * 0.06, footKm * 0.62, 0);
+        set4(this.decals.data.iB, so, DECAL.shadow, 0, 0, 0);
+        set4(this.decals.data.iC, so, 0, 0, 0, rise);
+        // footprints behind a marching host
+        if (r.march > 0.05 && r.footPx > 4) {
+          const hl = footKm * 1.2;
+          const fx = Math.sin(r.heading);
+          const fz = -Math.cos(r.heading);
+          const to = this.decals.next();
+          set4(this.decals.data.iA, to, r.x - fx * (footKm * 0.45 + hl), r.z - fz * (footKm * 0.45 + hl), hl, r.heading);
+          set4(this.decals.data.iB, to, DECAL.trail, 0, 0.3, 0);
+          set4(this.decals.data.iC, to, 0, 0, 0, r.march * rise);
+        }
+        // march dust
+        if (animDt > 0 && r.march > 0.1 && r.footPx > 3) {
+          r.dust += animDt * 5 * r.march;
+          while (r.dust >= 1) {
+            r.dust -= 1;
+            const fx = Math.sin(r.heading);
+            const fz = -Math.cos(r.heading);
+            const side = (this.rand() - 0.5) * footKm * 0.9;
+            const back = footKm * (0.3 + this.rand() * 0.35);
+            this.spawn(
+              r.x - fx * back - fz * side,
+              r.z - fz * back + fx * side,
+              0.0,
+              -fx * footKm * 0.12 + (this.rand() - 0.5) * footKm * 0.1,
+              -fz * footKm * 0.12 + (this.rand() - 0.5) * footKm * 0.1,
+              0.012 + this.rand() * 0.02,
+              1.1 + this.rand() * 0.6,
+              footKm * 0.1,
+              footKm * (0.24 + this.rand() * 0.12),
+              FX.dust,
+              now,
+            );
+          }
+        }
+      }
+      // selection ring + ZOC disc
+      if (sel && r.visible) {
+        const zo = this.decals.next();
+        set4(this.decals.data.iA, zo, r.x, r.z, Math.max(a.zocKm, footKm * 2), 0);
+        set4(this.decals.data.iB, zo, DECAL.zoc, this.selectedAt, 0, 0);
+        set4(this.decals.data.iC, zo, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, r.alpha);
+        const ro = this.decals.next();
+        set4(this.decals.data.iA, ro, r.x, r.z, footKm * 0.72, 0);
+        set4(this.decals.data.iB, ro, DECAL.ring, this.selectedAt, 0, SEL_RING_MIN_PX);
+        set4(this.decals.data.iC, ro, 1, 0.8, 0.4, r.alpha);
+      }
+    }
+
+    // ---- battles: trampled ground, dome, dust, sparks, smoke
+    this.domes.begin();
+    let nBattles = 0;
+    for (const [id, b] of this.battles) {
+      const ended = b.endAt !== NEVER;
+      if (ended && now - b.endAt > 4.5) {
+        this.battles.delete(id);
+        continue;
+      }
+      nBattles++;
+      const rad = b.info.radiusKm;
+      const fadeG = ended ? Math.max(0, 1 - (now - b.endAt) / 4) : Math.min(1, (now - b.startAt) / 0.8);
+      const go = this.decals.next();
+      set4(this.decals.data.iA, go, b.x, b.z, rad * 0.62, b.seed * 6.28);
+      set4(this.decals.data.iB, go, DECAL.battle, 0, b.pulseAt, 0);
+      set4(this.decals.data.iC, go, 0, 0, 0, fadeG);
+      // the melee field is cleared (the hosts clash there); the outer trampled ring keeps its woods
+      this.clearing.add(b.x, b.z, Math.max(footKm * 2.5, rad * BATTLE_CLEAR_FRAC), fadeG);
+      const dmo = this.domes.next();
+      const dd = this.domes.data;
+      set4(dd.iA, dmo, b.x, b.z, rad, b.startAt);
+      set4(dd.iB, dmo, b.pulseAt, b.endAt, b.axis, 1);
+      set4(dd.iC, dmo, b.colA[0] / 255, b.colA[1] / 255, b.colA[2] / 255, b.seed);
+      set4(dd.iD, dmo, b.colD[0] / 255, b.colD[1] / 255, b.colD[2] / 255, 0);
+      if (animDt > 0) {
+        const rpx = rad / Math.max(1e-6, view.kmPerPixel);
+        if (rpx > 5) {
+          if (!ended) {
+            b.spark += animDt * 18;
+            while (b.spark >= 1) {
+              b.spark -= 1;
+              const along = (this.rand() - 0.5) * footKm * 1.6;
+              const ax = Math.sin(b.axis);
+              const az = -Math.cos(b.axis);
+              const px = b.x - az * along + ax * (this.rand() - 0.5) * footKm * 0.25;
+              const pz = b.z + ax * along + az * (this.rand() - 0.5) * footKm * 0.25;
+              this.spawn(px, pz, 0.08 + this.rand() * 0.1, (this.rand() - 0.5) * footKm * 0.6, (this.rand() - 0.5) * footKm * 0.6, 0.12 + this.rand() * 0.2, 0.45 + this.rand() * 0.3, footKm * 0.05, footKm * 0.02, FX.spark, now);
+              if (this.rand() < 0.4) {
+                const a2 = this.rand() * Math.PI * 2;
+                const d2 = Math.sqrt(this.rand()) * rad * 0.55;
+                this.spawn(b.x + Math.cos(a2) * d2, b.z + Math.sin(a2) * d2, 0, Math.cos(a2) * rad * 0.03, Math.sin(a2) * rad * 0.03, 0.04, 2.2 + this.rand(), rad * 0.08, rad * 0.22, FX.battleDust, now);
+              }
+            }
+          } else if (now - b.endAt < 3.2) {
+            b.smoke += animDt * 9;
+            while (b.smoke >= 1) {
+              b.smoke -= 1;
+              const a2 = this.rand() * Math.PI * 2;
+              const d2 = Math.sqrt(this.rand()) * rad * 0.4;
+              this.spawn(b.x + Math.cos(a2) * d2, b.z + Math.sin(a2) * d2, 0.05, u.uWind.value.x * rad * 0.02, u.uWind.value.y * rad * 0.02, 0.09 + this.rand() * 0.05, 3 + this.rand() * 1.5, rad * 0.1, rad * 0.35, FX.smoke, now);
+            }
+          }
+        }
+      }
+    }
+    this.domes.commit();
+    this.publishClearing(f);
+
+    // ---- route preview destination mark
+    const pc = this.previewCurve;
+    if (pc) {
+      const n = pc.n - 1;
+      const dmo = this.decals.next();
+      set4(this.decals.data.iA, dmo, pc.xs[n], pc.zs[n], footKm * 0.9, 0);
+      set4(this.decals.data.iB, dmo, DECAL.dest, this.previewAt, 0, 14);
+      set4(this.decals.data.iC, dmo, 1, 0.8, 0.4, 1);
+    }
+    this.near.commit();
+    this.far.commit();
+    this.decals.commit();
+    this.commitFx();
+
+    // ---- routes
+    this.updateRoutes(player, selected);
+
+    // ---- pins + plates (screen space), decluttered a few times per second
+    this.updatePins(f, player, selected, widthKm, real);
+
+    this.stats.units = nUnits;
+    this.stats.near = this.near.count;
+    this.stats.far = this.far.count;
+    this.stats.battles = nBattles;
+  }
+
+  /** Hosts of one battle side stand shoulder to shoulder, facing the other side across the centre. */
+  /**
+   * Commit the clearing discs and, once the lead has added the vegetation hook uniforms
+   * (uUnitClear: Vector4[UNIT_CLEAR_MAX], uUnitClearCount) to WorldUniforms, write them.
+   */
+  private publishClearing(f: FrameInfo): void {
+    this.clearing.commit();
+    const u = f.uniforms as unknown as { uUnitClear?: { value: THREE.Vector4[] }; uUnitClearCount?: { value: number } };
+    if (u.uUnitClear && u.uUnitClear.value !== this.clearing.discs) u.uUnitClear.value = this.clearing.discs;
+    if (u.uUnitClearCount) u.uUnitClearCount.value = this.clearing.count;
+  }
+
+  private placeSide(b: BattleRec, ids: readonly number[], sgn: number, footKm: number): void {
+    const dx = Math.sin(b.axis);
+    const dz = -Math.cos(b.axis);
+    const n = ids.length;
+    for (let i = 0; i < n; i++) {
+      const r = this.units.get(ids[i]);
+      if (!r) continue;
+      const lat = (i - (n - 1) / 2) * footKm * 1.08;
+      r.inBattle = true;
+      r.bx = b.x + dx * sgn * footKm * 0.6 - dz * lat;
+      r.bz = b.z + dz * sgn * footKm * 0.6 + dx * lat;
+      r.bHeading = b.axis + (sgn > 0 ? Math.PI : 0);
+    }
+  }
+
+  private raiseFx(x: number, z: number, footKm: number, now: number): void {
+    this.spawn(x, z, 0, 0, 0, 0, 1.0, footKm * 0.4, footKm * 1.8, FX.ring, now);
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2;
+      this.spawn(x + Math.cos(a) * footKm * 0.4, z + Math.sin(a) * footKm * 0.4, 0, Math.cos(a) * footKm * 0.5, Math.sin(a) * footKm * 0.5, 0.02, 1.2, footKm * 0.18, footKm * 0.5, FX.dust, now);
+    }
+  }
+
+  // ------------------------------------------------------------------ routes
+
+  private updateRoutes(player: number, selected: number): void {
+    // which routes to draw: the player's marching hosts (selected bold) + the preview
+    let key = 17;
+    let n = 0;
+    for (const [id, r] of this.units) {
+      if (n >= MAX_ROUTES - 1) break;
+      const a = r.info;
+      if (!r.visible || !(player !== 0 && a.polityId === player) || !(a.flags & ARMY_FLAG.moving)) continue;
+      const rt = this.routes.get(id);
+      if (!rt || rt.rev !== a.routeRev) continue;
+      key = (Math.imul(key, 31) + id) | 0;
+      key = (Math.imul(key, 31) + rt.rev) | 0;
+      key = (Math.imul(key, 31) + (id === selected ? 1 : 2)) | 0;
+      this.routeSlots[n++] = id;
+    }
+    if (this.previewCurve) {
+      key = (Math.imul(key, 31) + 1000003 + this.previewSerial) | 0;
+      this.routeSlots[n++] = 0;
+    }
+    key = (Math.imul(key, 31) + n) | 0;
+    this.routeSlotCount = n;
+    if (key !== this.routeKey) {
+      this.routeKey = key;
+      this.buildRoutes();
+    }
+    // per-frame: heads (traveled part) and info
+    for (let i = 0; i < n; i++) {
+      const id = this.routeSlots[i];
+      if (id === 0) {
+        const p = this.previewCurve!;
+        this.routeInfo[i].set(2, this.previewAt, p.totalKm, Math.max(0.5, this.preview?.etaDays ?? 1));
+        this.routeHead[i].set(-1, 1, 0.8, 0.4);
+      } else {
+        const r = this.units.get(id)!;
+        const c = this.routes.get(id)!.curve;
+        this.routeInfo[i].set(id === selected ? 1 : 0, 0, c.totalKm, 1);
+        this.routeHead[i].set(r.km, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255);
+      }
+    }
+    this.routeMesh.visible = n > 0;
+    this.stats.routes = n;
+  }
+
+  private buildRoutes(): void {
+    const verts: number[] = [];
+    const side: number[] = [];
+    const along: number[] = [];
+    const dir: number[] = [];
+    const kind: number[] = [];
+    const slot: number[] = [];
+    const ref: number[] = [];
+    const idx: number[] = [];
+    const cp = this.cp;
+    const kms: number[] = [];
+    for (let s = 0; s < this.routeSlotCount; s++) {
+      const id = this.routeSlots[s];
+      const curve = id === 0 ? this.previewCurve! : this.routes.get(id)!.curve;
+      const plan = curve.plan;
+      const total = curve.totalKm;
+      if (total <= 0) continue;
+      const step = Math.max(0.8, Math.min(6, total / 320));
+      kms.length = 0;
+      for (let k = 0; k < total; k += step) kms.push(k);
+      kms.push(total);
+      for (const sg of plan.segments) kms.push(sg.fromKm, sg.toKm);
+      for (let i = 0; i < curve.n; i++) kms.push(curve.km[i]);
+      kms.sort((p, q) => p - q);
+      const segs = plan.segments;
+      const kindAt = (km: number) => {
+        for (const sg of segs) if (km >= sg.fromKm && km <= sg.toKm) return KIND_CODE[sg.kind] ?? 0;
+        return 0;
+      };
+      const r0 = curve.xs[0];
+      for (let i = 0; i < kms.length - 1; i++) {
+        const k0 = kms[i];
+        const k1 = kms[i + 1];
+        if (k1 - k0 < 1e-4) continue;
+        const kd = kindAt((k0 + k1) * 0.5);
+        const base = verts.length / 3;
+        for (const k of [k0, k1]) {
+          curve.at(k, cp);
+          for (const sd of [-1, 1]) {
+            verts.push(cp.x, 0, cp.z);
+            side.push(sd);
+            along.push(k);
+            dir.push(cp.dx, cp.dz);
+            kind.push(kd);
+            slot.push(s);
+            ref.push(r0);
+          }
+        }
+        idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+    g.setAttribute("aSide", new THREE.Float32BufferAttribute(side, 1));
+    g.setAttribute("aAlong", new THREE.Float32BufferAttribute(along, 1));
+    g.setAttribute("aDir", new THREE.Float32BufferAttribute(dir, 2));
+    g.setAttribute("aKind", new THREE.Float32BufferAttribute(kind, 1));
+    g.setAttribute("aRoute", new THREE.Float32BufferAttribute(slot, 1));
+    g.setAttribute("aRef", new THREE.Float32BufferAttribute(ref, 1));
+    g.setIndex(idx);
+    this.routeMesh.geometry.dispose();
+    this.routeMesh.geometry = g;
+  }
+
+  // ------------------------------------------------------------------ pins + plates
+
+  private updatePins(f: FrameInfo, player: number, selected: number, widthKm: number, real: number): void {
+    const p = this.pins;
+    p.begin();
+    const atlas = widthKm >= BAND_ATLAS_KM;
+    const pinForced = smooth(UNIT_PIN_FROM_WIDTH_KM * 0.8, UNIT_PIN_FROM_WIDTH_KM, widthKm);
+    // declutter: greedy by priority over projected boxes, ~5 Hz
+    if (real - this.declutterAt > 0.2) {
+      this.declutterAt = real;
+      this.declutter(f, player, selected, atlas);
+    }
+    let nPins = 0;
+    const k = Math.min(1, f.dt / 0.25);
+    for (const [id, r] of this.units) {
+      if (r.alpha <= 0.002) continue;
+      const a = r.info;
+      const own = player !== 0 && a.polityId === player;
+      const sel = id === selected;
+      const inB = (a.flags & ARMY_FLAG.inBattle) !== 0;
+      const pinWant = Math.max(pinForced, 1 - smooth(PIN_IN_PX, PIN_OUT_PX, r.footPx));
+      const plateWant = own || sel || inB || !atlas ? 1 : 0;
+      const tgt = r.keep ? 1 : 0;
+      r.pin += (tgt - r.pin) * k;
+      const vis = r.pin * r.alpha;
+      if (vis <= 0.003) continue;
+      let bits = 0;
+      if (own) bits += 1;
+      if (sel) bits += 2;
+      if (inB) bits += 4;
+      if (a.flags & ARMY_FLAG.starving) bits += 8;
+      const miniPx = Math.min(r.footPx, 60) * (1 - pinForced);
+      // the standard pin
+      const pa = vis * pinWant;
+      if (pa > 0.003) {
+        const o = p.next();
+        const d = p.data;
+        const hw = 7.5;
+        const hh = 10;
+        set4(d.iA, o, r.x, r.z, miniPx * 0.55, PIN.standard);
+        set4(d.iB, o, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, pa);
+        set4(d.iC, o, r.flag[0], r.flag[1], r.flag[2], r.flag[3]);
+        set4(d.iD, o, hw, hh, hw * 0.62, hh);
+        set4(d.iE, o, 0, 0, bits, r.selectedAt);
+        nPins++;
+      }
+      // the strength plate
+      const la = vis * plateWant * (pinWant > 0.5 ? 1 : smooth(4, 10, r.footPx));
+      if (la > 0.003) {
+        if (r.plateMen !== a.men) {
+          r.plateMen = a.men;
+          strengthCodes(a.men, r.plateCodes);
+          r.platePacked = packCodes(r.plateCodes);
+        }
+        const nc = r.plateCodes.length;
+        const hh = 6.5;
+        const hw = (plateEm(r.plateCodes) * hh * 2 + 10) / 2;
+        const o = p.next();
+        const d = p.data;
+        const below = pinWant > 0.5 ? hh + 2 : hh + 3 + miniPx * 0.42;
+        set4(d.iA, o, r.x, r.z, 0, PIN.plate);
+        set4(d.iB, o, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, la);
+        set4(d.iC, o, 0, 0, 0, 0);
+        set4(d.iD, o, hw, hh, pinWant > 0.5 ? 2 : 0, -below);
+        set4(d.iE, o, r.platePacked, nc, bits, r.selectedAt);
+      }
+    }
+    // battle pins (where the bubble is too small to read)
+    for (const b of this.battles.values()) {
+      const rpx = b.info.radiusKm / Math.max(1e-6, f.view.kmPerPixel);
+      const ended = b.endAt !== NEVER;
+      const al = (1 - smooth(18, 40, rpx)) * (ended ? Math.max(0, 1 - (f.uniforms.uAnimTime.value - b.endAt) / 2) : 1);
+      if (al <= 0.003) continue;
+      const o = p.next();
+      const d = p.data;
+      set4(d.iA, o, b.x, b.z, 0, PIN.battle);
+      set4(d.iB, o, 0.8, 0.2, 0.15, al);
+      set4(d.iC, o, 0, 0, 0, 0);
+      set4(d.iD, o, 10, 10, 0, 12);
+      set4(d.iE, o, 0, 0, 4, b.pulseReal);
+    }
+    // the preview's ETA pennant at the destination
+    const pc = this.previewCurve;
+    if (pc && this.preview) {
+      const n = pc.n - 1;
+      const o = p.next();
+      const d = p.data;
+      const since = Math.min(1, Math.max(0, (real - this.previewAt - 0.3) / 0.25));
+      set4(d.iA, o, pc.xs[n], pc.zs[n], 4, PIN.standard);
+      set4(d.iB, o, 1, 0.8, 0.3, since);
+      set4(d.iC, o, 0, 0, 0, 0); // a plain gold pennant
+      set4(d.iD, o, 8, 11, 8 * 0.62, 11);
+      set4(d.iE, o, 0, 0, 1, -NEVER);
+      daysCodes(this.preview.etaDays, this.codes);
+      const nc = this.codes.length;
+      const hh = 7;
+      const o2 = p.next();
+      set4(d.iA, o2, pc.xs[n], pc.zs[n], 0, PIN.plate);
+      set4(d.iB, o2, 0.9, 0.7, 0.3, since);
+      set4(d.iC, o2, 0, 0, 0, 0);
+      set4(d.iD, o2, (plateEm(this.codes) * hh * 2 + 10) / 2, hh, 2, -(hh + 2));
+      set4(d.iE, o2, packCodes(this.codes), nc, 1, -NEVER);
+    }
+    p.commit();
+    this.stats.pins = nPins;
+  }
+
+  private declutterList: UnitRec[] = [];
+  private declutterKept: UnitRec[] = [];
+
+  private declutter(f: FrameInfo, player: number, selected: number, atlas: boolean): void {
+    const cam = f.camera3;
+    const vw = f.view.viewportWidth;
+    const vh = f.view.viewportHeight;
+    const cand = this.declutterList;
+    cand.length = 0;
+    for (const [id, r] of this.units) {
+      r.keep = false;
+      if (r.alpha <= 0.002 || !r.visible) continue;
+      const xn = r.x + W * Math.round((f.view.centerX - r.x) / W);
+      this.v3.set(xn, r.y, r.z).project(cam);
+      if (this.v3.z > 1 || Math.abs(this.v3.x) > 1.2 || Math.abs(this.v3.y) > 1.2) continue;
+      const a = r.info;
+      let pri = a.men / 1e6;
+      if (id === selected) pri += 1000;
+      if (player !== 0 && a.polityId === player) pri += 100;
+      if (a.flags & ARMY_FLAG.inBattle) pri += 50;
+      r.sx = ((this.v3.x + 1) / 2) * vw;
+      r.sy = ((1 - this.v3.y) / 2) * vh;
+      r.pri = pri;
+      cand.push(r);
+    }
+    cand.sort((p, q) => q.pri - p.pri);
+    const kept = this.declutterKept;
+    kept.length = 0;
+    // boxes: pin + plate stack around the anchor; a little tighter at the Atlas
+    const bw = atlas ? 20 : 26;
+    const bh = atlas ? 26 : 32;
+    for (const r of cand) {
+      let ok = true;
+      for (const k of kept) {
+        if (Math.abs(k.sx - r.sx) < bw && Math.abs(k.sy - r.sy) < bh) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok || r.pri >= 1000) {
+        r.keep = true;
+        kept.push(r);
+      }
+    }
+  }
+
+  dispose(): void {
+    for (const b of [this.near, this.far, this.decals, this.fx, this.domes, this.pins]) b.dispose();
+    this.routeMesh.geometry.dispose();
+    for (const m of this.mats) m.dispose();
+    this.glyphs.dispose();
+    if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsArmies;
+  }
+}
+
+/** Width of a plate's text in em (digits 0.6, the comma 0.32: same as PIN_FRAG). */
+function plateEm(codes: readonly number[]): number {
+  let w = 0;
+  for (const c of codes) w += c === 10 ? 0.32 : 0.6;
+  return w;
+}
+
+function smooth(a: number, b: number, v: number): number {
+  const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** 0 → 1 with a small overshoot (the toy is set down and settles). */
+function easeOutBack(t: number): number {
+  if (t >= 1) return 1;
+  if (t <= 0) return 0;
+  const c1 = 1.6;
+  const c3 = c1 + 1;
+  const s = t - 1;
+  return 1 + c3 * s * s * s + c1 * s * s;
+}
 
 export function createArmiesLayer(ctx: LayerContext): RenderLayer | null {
-  void ctx;
-  return null;
+  return new ArmiesLayer(ctx);
 }

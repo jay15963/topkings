@@ -18,7 +18,8 @@ import {
   type WorkerToMain,
 } from "./protocol";
 import { Simulation, type SnapshotPool } from "./Simulation";
-import { SIM_CELLS, type PolityInfo, type SettlementBlock, type SimSnapshot } from "./types";
+import { CheckpointError } from "./save/checkpoint";
+import { SIM_CELLS, type PolityInfo, type SettlementBlock, type SimCheckpoint, type SimSnapshot } from "./types";
 import { fetchDataSource } from "./world";
 
 const ctx = self as unknown as {
@@ -44,6 +45,24 @@ let endedSent = false;
 /** M2a breakpoints: a halt was posted; advance targets are ignored until "haltAck". */
 let haltPosted = false;
 const pendingQueries: Extract<MainToWorker, { type: "query" }>[] = [];
+/** M2a save/resume: checkpoint requests, answered between slices (the sim sits on a day boundary). */
+const pendingCheckpoints: number[] = [];
+
+/**
+ * Answer a checkpoint request. The protocol has no failure reply yet, so an unsupported/failed save
+ * is reported as a NON-fatal error whose message starts with `checkpoint:<rid>:` (SimClient resolves
+ * that request with null).
+ */
+function answerCheckpoint(s: Simulation, rid: number): void {
+  try {
+    const checkpoint = s.checkpoint();
+    checkpoint.savedAt = Date.now(); // UI "salvo há 2 min" only; never read by the sim
+    post({ type: "checkpoint", rid, checkpoint }, [checkpoint.state]);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    post({ type: "error", message: `checkpoint:${rid}: ${why}`, fatal: false });
+  }
+}
 
 // ---- buffer pool: SNAPSHOT_POOL buffers per size class; settlements blocks recycled ----
 const FIELD_BYTES = SIM_CELLS * 4;
@@ -208,6 +227,8 @@ function slice(): void {
     const q = pendingQueries.shift();
     if (q) post({ type: "queryResult", qid: q.qid, result: s.query(q.query) });
   }
+  // Checkpoints next: between slices the sim sits on a whole day (§2.15).
+  while (pendingCheckpoints.length) answerCheckpoint(s, pendingCheckpoints.shift() as number);
   // Labels are recomputed between snapshots (keeps snapshot builds within budget).
   if (s.labelsStale) s.refreshLabels();
   let simulated = 0;
@@ -238,16 +259,18 @@ function slice(): void {
     lastProgressDay = s.day;
     post({ type: "progress", simDay: s.day });
   }
-  // Snapshot cadence (§3): ≤ 10 Hz with ≥ 1 influence tick; ≤ 20 Hz when urgent; once when caught up.
+  // Snapshot cadence (§3): ≤ 10 Hz with ≥ 1 influence tick (or, once a dynasty rules, ≥ 1 new day,
+  // §3.2: the battle card must see every battle day); ≤ 20 Hz when urgent; once when caught up.
   const caughtUp = s.day >= target || s.ended;
   const since = t - lastSnapAt;
+  const worthy = s.ticksPending > 0 || s.daysPending > 0;
   if (
     (s.hasUrgent && since >= SNAPSHOT_URGENT_INTERVAL_MS) ||
-    (s.ticksPending > 0 && since >= SNAPSHOT_MIN_INTERVAL_MS) ||
-    (caughtUp && (s.ticksPending > 0 || s.hasUrgent || snapshotOwed) && since >= SNAPSHOT_URGENT_INTERVAL_MS)
+    (worthy && since >= SNAPSHOT_MIN_INTERVAL_MS) ||
+    (caughtUp && (worthy || s.hasUrgent || snapshotOwed) && since >= SNAPSHOT_URGENT_INTERVAL_MS)
   ) {
     sendSnapshot(s, t);
-  } else if (caughtUp && (s.ticksPending > 0 || s.hasUrgent)) snapshotOwed = true;
+  } else if (caughtUp && (worthy || s.hasUrgent)) snapshotOwed = true;
 
   if (s.ended && !endedSent) {
     endedSent = true;
@@ -257,7 +280,8 @@ function slice(): void {
     post({
       type: "ended",
       day: s.day,
-      followLineage: s.followLineage,
+      // The Legado is the dynasty's once one rules (M2), else the followed band's (M1).
+      followLineage: s.crown.playerLineage || s.followLineage,
       stats: stats.kind === "stats" ? stats.stats : { day: s.day, polities: { band: 0, tribe: 0, chiefdom: 0, kingdom: 0, empire: 0 }, births: {}, settlements: [], pop: 0, checksum: 0 },
     });
   }
@@ -266,12 +290,33 @@ function slice(): void {
   else if (snapshotOwed) setTimeout(() => schedule(), SNAPSHOT_URGENT_INTERVAL_MS);
 }
 
+/**
+ * Build the Simulation: from the checkpoint when `init.restore` is given (§2.15), else from day 0
+ * (with the dev fast-forward). A checkpoint that does not match this build (seed, protocol, codec
+ * versions, a module without codec yet, corrupt bytes) is reported as a non-fatal error and the
+ * world starts fresh.
+ */
+async function createSim(msg: Extract<MainToWorker, { type: "init" }>): Promise<Simulation> {
+  const base = { seed: msg.seed, source: fetchDataSource(msg.basePath), replay: msg.replay };
+  const cp: SimCheckpoint | undefined = msg.restore;
+  if (cp) {
+    try {
+      return await Simulation.create({ ...base, restore: cp });
+    } catch (err) {
+      if (!(err instanceof CheckpointError)) throw err;
+      post({ type: "error", message: `restore: ${err.message} — starting a new world`, fatal: false });
+      return Simulation.create({ ...base, replay: undefined, startDay: msg.startDay });
+    }
+  }
+  return Simulation.create({ ...base, startDay: msg.startDay });
+}
+
 ctx.onmessage = (e) => {
   const msg = e.data;
   switch (msg.type) {
     case "init":
       if (sim) return;
-      void Simulation.create({ seed: msg.seed, source: fetchDataSource(msg.basePath), startDay: msg.startDay, replay: msg.replay })
+      void createSim(msg)
         .then((s) => {
           sim = s;
           s.onYear = (yearAS, checksum) => post({ type: "checksum", yearAS, checksum });
@@ -303,6 +348,10 @@ ctx.onmessage = (e) => {
       post({ type: "orderResult", result: sim.submitOrder(msg.env) });
       snapshotOwed = true;
       schedule();
+      break;
+    case "checkpoint":
+      pendingCheckpoints.push(msg.rid);
+      if (sim) schedule();
       break;
     case "setBreakpoints":
       sim?.setBreakpoints(msg.categories);

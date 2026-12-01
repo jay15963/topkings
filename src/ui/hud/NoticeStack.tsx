@@ -24,6 +24,7 @@ import { svgId } from "./glyphs";
 import { EventGlyph } from "./eventGlyphs";
 import { haptic, hud, prefersReducedMotion, useLeftHanded } from "./hudStore";
 import { attachSimHud } from "./simHud";
+import { attachCrown, useCrownView } from "./crown/crownStore";
 import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
 import { flyWidthFor } from "./fly";
 import { isArrivalKind } from "@/game/demo/simEvents";
@@ -47,7 +48,14 @@ interface Item {
   n: Notice;
   leaving: Leaving;
   roll?: Roll;
+  /** M2a: the battle a "battleStarted" alert card is about (retired when that battle ends). */
+  battleId?: number;
 }
+
+/** M2a war alerts (WarAlert.kind): one live card per kind — a newer alert replaces the older card. */
+const WAR_ALERT_KINDS = new Set(["battleStarted", "armyArrived", "siegeStarted", "besieged", "starving", "colonistsArrived"]);
+/** Cards that go stale once the player's wars are over (everything of the war but the peace itself). */
+const WAR_STORY_KINDS = new Set([...WAR_ALERT_KINDS, "warDeclared", "battle", "siegeBegan", "siegeFell", "siegeLifted"]);
 
 interface Toast {
   id: number;
@@ -110,19 +118,49 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const simStore = useMemo(() => attachSimHud(bus), [bus]);
   // Remaining running-time life of each visible card (s); declared before the notice handler uses it.
   const lifeRef = useRef(new Map<number, number>());
+  // M2a layout (docs/M2-SPEC.md §9.12): under the realm line, and one card while a unit is selected.
+  const crown = useMemo(() => attachCrown(bus), [bus]);
+  useCrownView(crown);
+  const realmMode = crown.player !== 0;
+  const unitSelected = crown.selected !== 0 || crown.camp !== 0;
+  const maxVisible = unitSelected ? 1 : MAX_VISIBLE;
 
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
 
   useEffect(() => {
+    // The alert behind the next notice (GameRoot emits warAlert, then reports it to the laws).
+    let lastAlert: { kind: string; title: string; battleId: number } | null = null;
     const offs = [
+      bus.on("warAlert", (a) => {
+        lastAlert = { kind: a.kind, title: a.title, battleId: a.battleId };
+      }),
       bus.on("notice", (n) => {
         const st = time.state;
+        const alert = lastAlert && lastAlert.kind === n.kind && lastAlert.title === n.title ? lastAlert : null;
+        lastAlert = null;
         const importance = n.eventId !== undefined ? (simStore.byId.get(n.eventId)?.importance ?? 0) : 0;
         // Arrivals come in waves: they fold together at any speed ("5 povos chegaram em 3 anos").
         const rollable = n.category === "distant" && !n.paused && importance < 3 && (st.speed >= ROLL_MIN_SPEED || isArrivalKind(n.kind));
+        const warAlert = !!n.kind && WAR_ALERT_KINDS.has(n.kind);
         setItems((list) => {
+          if (warAlert) {
+            // Collapse: a live card of the same alert kind is replaced by the newer one (count kept).
+            const j = list.findIndex((it) => !it.leaving && it.n.kind === n.kind);
+            if (j >= 0) {
+              const it = list[j];
+              lifeRef.current.delete(it.n.id);
+              const out = list.slice();
+              out[j] = {
+                ...it,
+                n: { ...n, id: it.n.id, paused: it.n.paused || n.paused },
+                roll: { count: (it.roll?.count ?? 1) + 1, firstDay: it.roll?.firstDay ?? it.n.day },
+                battleId: alert?.battleId || it.battleId,
+              };
+              return out;
+            }
+          }
           if (rollable) {
             // Fold into the live distant card of the same kind, if it is still young.
             const j = list.findIndex(
@@ -157,7 +195,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
           // that arrived on the same day (it is the reason the world stopped).
           let i = 0;
           while (i < list.length && list[i].n.paused && !n.paused && list[i].n.day === n.day) i++;
-          const next = [...list.slice(0, i), { n, leaving: null }, ...list.slice(i)];
+          const next = [...list.slice(0, i), { n, leaving: null, battleId: alert?.battleId || undefined }, ...list.slice(i)];
           return next.slice(0, MAX_KEPT);
         });
       }),
@@ -169,6 +207,47 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const dismiss = useCallback((id: number, how: Exclude<Leaving, null>) => {
     setItems((list) => list.map((it) => (it.n.id === id && !it.leaving ? { ...it, leaving: how } : it)));
   }, []);
+
+  // M2a: retire war cards that went stale — a battle alert once its battle has ended, and the whole
+  // war story (alerts, declarations, battle results) once the player is at peace with everyone.
+  useEffect(() => {
+    let atWar = false;
+    const check = () => {
+      const pid = crown.player;
+      if (!pid) return;
+      const wars = crown.data.wars.filter((w) => w.attackers.includes(pid) || w.defenders.includes(pid));
+      const peaceNow = atWar && wars.length === 0;
+      atWar = wars.length > 0;
+      const stale = (it: Item) => {
+        if (it.leaving) return false;
+        if (it.battleId) {
+          const b = crown.battle(it.battleId);
+          if (!b || b.state === "ended") return true;
+        }
+        return peaceNow && !!it.n.kind && WAR_STORY_KINDS.has(it.n.kind);
+      };
+      if (!itemsRef.current.some(stale)) return;
+      // On screen: fold away; still queued: dropped unseen.
+      setItems((list) => {
+        const out: Item[] = [];
+        let shown = 0;
+        for (const it of list) {
+          if (it.leaving) {
+            out.push(it);
+            continue;
+          }
+          const onScreen = shown++ < MAX_VISIBLE;
+          if (!stale(it)) out.push(it);
+          else if (onScreen) out.push({ ...it, leaving: "expire" });
+        }
+        return out;
+      });
+    };
+    const off = crown.subscribeData(check);
+    return () => {
+      off();
+    };
+  }, [crown]);
 
   const gone = useCallback(
     (id: number) => {
@@ -270,7 +349,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   let shown = 0;
   for (const it of items) {
     if (it.leaving) visible.push(it);
-    else if (shown < MAX_VISIBLE) {
+    else if (shown < maxVisible) {
       visible.push(it);
       shown++;
     }
@@ -280,7 +359,14 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const activeCount = items.filter((it) => !it.leaving).length;
 
   return (
-    <div className={styles.root} style={{ pointerEvents: "none" }} data-left={left || undefined} data-paused={paused || undefined}>
+    <div
+      className={styles.root}
+      style={{ pointerEvents: "none" }}
+      data-left={left || undefined}
+      data-paused={paused || undefined}
+      data-realm={realmMode || undefined}
+      data-unit={unitSelected || undefined}
+    >
       <div className={styles.stack} aria-live="polite">
         {visible.map((it) => (
           <NoticeCard

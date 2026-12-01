@@ -1,10 +1,18 @@
 /**
  * War AI (docs/M2-SPEC.md §6): every AI realm plays with the SAME Order objects as the player, through
- * the same validation (crown dispatcher → war.applyOrder). Owned by sim-orders.
+ * the same validation (crown dispatcher → war.applyOrder). Owned by sim-crown.
  *
- * ARCHITECT STUB: thinks nothing, orders nothing. Replace the body, keep the exports.
+ * - Strategy (monthly, sharded `id % 12`): war intents held ≥ 365 days, declarations, raising,
+ *   peace offers/answers, disbanding (ai/strategy.ts).
+ * - Tactics (daily, sharded `armyId % 5`, only for armies of REAL wars): defend / attack / siege /
+ *   occupy, battle decisions (ai/tactics.ts).
+ * - The headless bot (`--crown bot`) runs the same code for the player's realm through the logged path.
+ * In spectator mode (no dynasty) nothing runs: M1 history stays bit-identical.
  */
-import type { CrownContext, DiplomacyView, Order, OrderResult } from "../types";
+import type { Order, OrderResult, StateReader, StateWriter } from "../types";
+import type { AiHost } from "./host";
+import { Strategy } from "./strategy";
+import { Tactics } from "./tactics";
 
 /** How the AI hands its orders to the crown dispatcher (same path as the player's, minus the log). */
 export type SubmitAiOrder = (order: Order, day: number) => Omit<OrderResult, "seq" | "beforeDay">;
@@ -15,15 +23,42 @@ export interface WarAiApi {
   /** Strategy: declare war, offer/answer peace, raise/disband, colonists, focus. After war.monthly. */
   monthly(day: number): void;
   checksum(h: number): number;
+  /** A war just started: both sides think at the next monthly whatever their shard. */
+  wake(polities: readonly number[]): void;
+  /** Current war intents (M2b Profecia; harness metrics). */
+  intents(): ReadonlyMap<number, { target: number; day: number; mode: string }>;
+  save(w: StateWriter): void;
+  load(r: StateReader): void;
 }
 
-export function createWarAi(ctx: CrownContext, diplomacy: DiplomacyView, submit: SubmitAiOrder): WarAiApi {
-  void ctx;
-  void diplomacy;
-  void submit;
+export type { AiHost } from "./host";
+
+export function createWarAi(host: AiHost): WarAiApi {
+  const strategy = new Strategy(host);
+  const tactics = new Tactics(host);
   return {
-    daily() {},
-    monthly() {},
-    checksum: (h) => h,
+    daily(day) {
+      tactics.daily(day);
+    },
+    monthly(day) {
+      if (!host.warsEnabled) return;
+      strategy.monthly(day);
+      tactics.prune(day);
+    },
+    wake(polities) {
+      for (const p of polities) strategy.urgent.add(p);
+    },
+    intents: () => strategy.intents,
+    checksum(h) {
+      return tactics.checksum(strategy.checksum(h));
+    },
+    save(w) {
+      strategy.save(w);
+      tactics.save(w);
+    },
+    load(r) {
+      strategy.load(r);
+      tactics.load(r);
+    },
   };
 }

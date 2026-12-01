@@ -25,6 +25,7 @@ import type {
   RouteQuery,
   SiegeInfo,
   SocietyBridge,
+  StateCodec,
   WarAlert,
   WarInfo,
 } from "./crownTypes";
@@ -1085,4 +1086,6 @@ export interface SocietyApi {
   stats(): Omit<SimStats, "checksum">;
   /** M2a hooks for war/crown (docs/M2-SPEC.md §2.2); absent in stand-in societies. */
   readonly bridge?: SocietyBridge;
+  /** Save/resume (docs/M2-SPEC.md §2.15): society/codec.ts. Optional for stand-in societies. */
+  readonly codec?: StateCodec;
 }

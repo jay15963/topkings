@@ -64,6 +64,8 @@ const half = THREE.DataUtils.toHalfFloat;
  * (stepKm, maxSub) it returns for the river's rank (riverSmoothing), so up close a river bends instead
  * of zig-zagging.
  */
+const smooth01 = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+
 export function buildRiverTiles(
   rivers: River[],
   binLonDeg: number,
@@ -92,11 +94,46 @@ export function buildRiverTiles(
     // (ends counted separately: a head key's first owner may be the river itself)
     const ends = new Map<string, number>();
     for (const r of rivers) if (!r.lake && r.points.length) ends.set(pkey(r.points[r.points.length - 1]), (ends.get(pkey(r.points[r.points.length - 1])) ?? 0) + 1);
+    // Tolerance search (M2a-1 fix, Nile notch at 30.87E 27.98N): the data's piece heads are often a
+    // few hundred metres off the previous piece's end or course, so the exact key misses them and the
+    // piece starts with a source taper (a square notch + width step). A head within CONT_KM of any
+    // point of another river counts as a continuation too.
+    const CONT_KM = 1.5;
+    const CELL = 0.02; // degrees (~2.2 km): a 3×3 neighbourhood covers CONT_KM at any latitude used
+    const grid = new Map<string, { r: River; lon: number; lat: number }[]>();
+    const gk = (i: number, j: number) => `${i},${j}`;
+    for (const r of rivers) {
+      if (r.lake) continue;
+      for (const q of r.points) {
+        const k = gk(Math.floor(q[0] / CELL), Math.floor(q[1] / CELL));
+        let b = grid.get(k);
+        if (!b) grid.set(k, (b = []));
+        b.push({ r, lon: q[0], lat: q[1] });
+      }
+    }
+    const nearOther = (r: River, lon: number, lat: number): boolean => {
+      const i0 = Math.floor(lon / CELL);
+      const j0 = Math.floor(lat / CELL);
+      const kx = 111.32 * Math.cos((lat * Math.PI) / 180);
+      const lim = CONT_KM * CONT_KM;
+      for (let di = -1; di <= 1; di++)
+        for (let dj = -1; dj <= 1; dj++) {
+          const b = grid.get(gk(i0 + di, j0 + dj));
+          if (!b) continue;
+          for (const e of b) {
+            if (e.r === r) continue;
+            const dx = (e.lon - lon) * kx;
+            const dy = (e.lat - lat) * 110.57;
+            if (dx * dx + dy * dy <= lim) return true;
+          }
+        }
+      return false;
+    };
     for (const r of rivers) {
       if (r.lake || r.points.length < 2) continue;
       const k = pkey(r.points[0]);
       const o = owner.get(k);
-      if ((o && o !== r) || (ends.get(k) ?? 0) > 0) contSet.add(r);
+      if ((o && o !== r) || (ends.get(k) ?? 0) > 0 || nearOther(r, r.points[0][0], r.points[0][1])) contSet.add(r);
     }
   }
   // Relaxed (corner-rounded) polylines first, so a tributary whose mouth sits on a vertex of its parent
@@ -193,9 +230,34 @@ export function buildRiverTiles(
       q.z[n - 1] = bz;
     }
   }
+  // Same-rank continuation pairs (piece A's end key = piece B's head key, B a continuation): the joint
+  // shares one miter (no square notch where the course bends at the junction) and B eases from A's
+  // stroke weight to its own over JOIN_EASE_KM (no width step) — M2a-1 fix, Nile at 30.84E 28.04N.
+  const JOIN_EASE_KM = 30;
+  const headOf = new Map<string, Pre>();
+  for (const q of pre) if (contSet.has(q.r) && !headOf.has(q.k0)) headOf.set(q.k0, q);
+  const nextOf = new Map<Pre, Pre>();
+  const prevOf = new Map<Pre, Pre>();
+  for (const q of pre) {
+    const nx = headOf.get(q.k1);
+    if (!nx || nx === q || nx.r.rank !== q.r.rank || prevOf.has(nx)) continue;
+    nextOf.set(q, nx);
+    prevOf.set(nx, q);
+  }
+  const perpOf = (x: number[], z: number[], i: number, j: number): [number, number] => {
+    const dx = x[j] - x[i];
+    const dz = z[j] - z[i];
+    const l = Math.hypot(dx, dz) || 1;
+    return [-dz / l, dx / l];
+  };
   for (const q of pre) {
     const r = q.r;
     const [minLon, maxLon, minLat, maxLat] = q.bb;
+    const nextP = nextOf.get(q);
+    const prevP = prevOf.get(q);
+    // (taken before resampling: q.x/q.z are the relaxed course whose end vertices the pieces share)
+    const joinEnd = nextP && nextP.x.length > 1 ? perpOf(nextP.x, nextP.z, 0, 1) : null;
+    const joinHead = prevP && prevP.x.length > 1 ? perpOf(prevP.x, prevP.z, prevP.x.length - 2, prevP.x.length - 1) : null;
     let xs: number[] = q.x;
     let zs: number[] = q.z;
     if (smooth) {
@@ -263,12 +325,10 @@ export function buildRiverTiles(
         pz = dx / l;
       }
       if (i === 0) {
-        ax = px;
-        az = pz;
+        [ax, az] = joinHead ?? [px, pz];
       }
       if (i === n - 1) {
-        px = ax;
-        pz = az;
+        [px, pz] = joinEnd ?? [ax, az];
       }
       let mx = ax + px;
       let mz = az + pz;
@@ -290,10 +350,10 @@ export function buildRiverTiles(
         t.miter.push(hmx);
         t.miter.push(hmz);
         t.info.push(side ? hRt : hL);
-        t.info.push(hW);
+        t.info.push(prevP ? half(prevP.r.width + (r.width - prevP.r.width) * smooth01(along[i] / JOIN_EASE_KM)) : hW);
         t.info.push(hR);
         t.info.push(hT);
-        t.end.push(half(Math.min(60, total - along[i])));
+        t.end.push(half(nextP ? 60 : Math.min(60, total - along[i])));
       }
       if (xs[i] < t.minX) t.minX = xs[i];
       if (xs[i] > t.maxX) t.maxX = xs[i];

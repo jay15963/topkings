@@ -12,6 +12,7 @@ import type { NascenteType } from "@/game/core/types";
 import { MOON_NAMES } from "@/game/time/calendar";
 import { createRng } from "@/game/core/names";
 import { NascenteGlyph } from "./hud/glyphs";
+import ContinueButton, { type ContinueSummary } from "./hud/crown/ContinueButton";
 import styles from "./TitleScreen.module.css";
 
 export interface TitleScreenProps {
@@ -21,6 +22,9 @@ export interface TitleScreenProps {
   /** True while fading out after the player tapped start. */
   leaving: boolean;
   onStart: () => void;
+  /** M2a save/resume (docs/M2-SPEC.md §2.15): the autosave, offered as "Continuar" (null = none). */
+  saved?: ContinueSummary | null;
+  onContinue?: () => void;
 }
 
 const PHRASES = [
@@ -53,7 +57,7 @@ const RETE = (() => {
   });
 })();
 
-export default function TitleScreen({ progress, ready, leaving, onStart }: TitleScreenProps) {
+export default function TitleScreen({ progress, ready, leaving, onStart, saved, onContinue }: TitleScreenProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const dustRef = useRef<HTMLCanvasElement>(null);
@@ -223,9 +227,23 @@ export default function TitleScreen({ progress, ready, leaving, onStart }: Title
             </span>
             <span className={styles.pct}>{Math.round(pct * 100)}%</span>
           </span>
-          <span className={styles.prompt}>Tocar para despertar o mundo</span>
+          <span className={styles.prompt}>{saved ? "Tocar para despertar um mundo novo" : "Tocar para despertar o mundo"}</span>
         </div>
       </div>
+
+      {saved && onContinue && (
+        <div className={styles.continueSlot}>
+          <ContinueButton
+            save={saved}
+            disabled={!ready}
+            onContinue={() => {
+              if (!ready || startedRef.current) return;
+              startedRef.current = true;
+              onContinue();
+            }}
+          />
+        </div>
+      )}
 
       <canvas ref={dustRef} className={styles.dust} aria-hidden />
 

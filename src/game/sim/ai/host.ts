@@ -1,0 +1,34 @@
+/**
+ * What the war AI sees of the crown (docs/M2-SPEC.md §6). Owned by sim-crown.
+ * The AI never mutates war/society state: every action is an Order through `submit` (AI realms,
+ * delegated player armies) or `submitBot` (the headless bot playing the player's realm: those
+ * orders are queued and applied at the next day boundary through the LOGGED player path, so a replay
+ * of the order log with the bot switched off reproduces the game exactly).
+ */
+import type { ArmyInfo, BattleInfo, Order, OrderResult, PolityId } from "../types";
+import type { CrownShared } from "../crown/shared";
+import type { Diplomacy } from "../crown/diplomacy";
+import type { Dynasty } from "../crown/dynasty";
+
+export type AiResult = Omit<OrderResult, "seq" | "beforeDay">;
+
+export interface AiHost {
+  readonly sh: CrownShared;
+  readonly dip: Diplomacy;
+  readonly dyn: Dynasty;
+  /** Society stopped its own M1 conquest (a dynasty rules): the crown drives every war. */
+  readonly warsEnabled: boolean;
+  /** The headless bot plays the player's realm with this same AI. */
+  readonly bot: boolean;
+  /** AI path: validated exactly like a player order (minus the log). `forPlayer`: a delegated player army. */
+  submit(order: Order, day: number, forPlayer?: boolean): AiResult;
+  /** Bot path: queued, applied before the next day through the logged player path. */
+  submitBot(order: Order): void;
+  /** Every live unit today (cached per day; allocates, so only on days with real wars). */
+  armiesToday(day: number): readonly ArmyInfo[];
+  /** Battles now (war.battles() drains the ended ones: the host hands those to the next snapshot). */
+  battles(): readonly BattleInfo[];
+  /** Adjacency (pairKey set; ≤ 1 year old, rolling scan) while wars are enabled. */
+  borders(day: number): ReadonlySet<number>;
+  readonly playerPolity: PolityId;
+}

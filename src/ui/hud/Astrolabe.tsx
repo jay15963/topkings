@@ -102,6 +102,8 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
   const dir = left ? -1 : 1;
 
   const [speed, setSpeed] = useState<Speed>(() => time.state.speed);
+  /** M2a: speed cap (GDD §2 "vel. máx. 1 durante a batalha"); moons above it are chained. */
+  const [cap, setCap] = useState<number>(() => time.maxSpeed);
   const [paused, setPaused] = useState(() => time.state.paused);
   const [reason, setReason] = useState<PauseReason | null>(() => time.pauseReason);
   const [southern, setSouthern] = useState(false);
@@ -137,6 +139,7 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
     let last = performance.now();
     let sunAngle = 0;
     let lagging = false;
+    let capNow = time.maxSpeed;
     const offs = [
       bus.on("time", (t) => {
         const now = performance.now();
@@ -148,6 +151,11 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
           sunAngle = (sunAngle + dt * (5 + t.speed * 9)) % 360;
           const sun = sunRef.current;
           if (sun) sun.style.transform = `rotate(${sunAngle.toFixed(2)}deg)`;
+        }
+        const mx = time.maxSpeed;
+        if (mx !== capNow) {
+          capNow = mx;
+          setCap(mx);
         }
         const lag = !t.paused && t.effectiveDaysPerSecond < SPEED_DAYS_PER_SECOND[t.speed] * 0.85;
         if (lag !== lagging) {
@@ -169,7 +177,7 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
       bus.on("camera", (c) => setSouthern(c.lat < 0)),
     ];
     return () => offs.forEach((off) => off());
-  }, [bus]);
+  }, [bus, time]);
 
   // ------------------------------------------------------------------ keyboard
   useEffect(() => {
@@ -692,6 +700,7 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
               data-state={m.state}
               data-hover={hover === m.s || dragTarget === m.s || undefined}
               data-pressed={pressed === m.s || undefined}
+              data-locked={m.s > cap || undefined}
               role="button"
               tabIndex={0}
               aria-label={`Velocidade ${m.s}: ${SPEED_NAME[m.s]}, ${SPEED_RHYTHM[m.s]}`}
@@ -720,6 +729,14 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
                 <circle r={m.s === 5 ? 9.2 : 10.4} className={styles.moonDark} />
                 <path d={moonLitPath(m.s === 5 ? 9.2 : 10.4, SPEED_PHASE[m.s])} className={styles.moonLit} fill={`url(#${uid}-lit)`} />
               </g>
+              {m.s > cap && (
+                <g className={styles.chain} aria-hidden>
+                  <path d="M-9 9 L9 -9" stroke="#7f1f0f" strokeWidth={4} strokeLinecap="round" />
+                  <path d="M-9 9 L9 -9" stroke="#d9502f" strokeWidth={2.2} strokeLinecap="round" />
+                  <rect x={-3.4} y={-2.6} width={6.8} height={5.6} rx={1} fill="#c2381f" stroke="#f6d98a" strokeWidth={0.7} />
+                  <path d="M-1.9 -2.6 L-1.9 -4.4 C-1.9 -6.6 1.9 -6.6 1.9 -4.4 L1.9 -2.6" fill="none" stroke="#f6d98a" strokeWidth={0.9} />
+                </g>
+              )}
             </g>
           </g>
         ))}

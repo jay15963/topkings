@@ -10,7 +10,8 @@
  *
  * Data (written by ./passes.ts and ./index.ts):
  *   tSimField  RGBA8 NEAREST: owner R+256G, B = ctrl, A = FIELD_FLAG bits (1 contested, 64 unrest).
- *   tSimPalette RGBA8 NEAREST 256×256: polity sRGB (eased, map-mode aware).
+ *   tSimPalette RGBA8 NEAREST 256×256: polity sRGB (eased, map-mode aware); A = war index 1..254 of a
+ *               belligerent (255 at peace, 0 dead). Rows 247..254 = war matrix + player id (./palette.ts).
  *   tPoliticalA RGBA8 LINEAR: R = border distance km / PL_DIST_KM (jump flood), G = wet-edge glow,
  *               B = transfer colour progress (0 old → 1 new), A = transfer line / front progress.
  *   tPoliticalB RGBA8 NEAREST: R+256G = owner before the latest transfer, B = slot (1..8 stamp,
@@ -23,7 +24,10 @@
  * inside and pools pigment in the 0–8 px band at the border (and at the coast), edge darkening, paper
  * granulation, an ink line 1.5–2.5 px, hatching on contested land, a 5 s wet glow on newly gained land,
  * an ember pulse where a basin is fermenting (prenúncio), the crack racing along a new border with a
- * glowing fissure, the stamp's ink front spreading over the merged basin. Emissive parts are computed in
+ * glowing fissure, the stamp's ink front spreading over the merged basin.
+ * M2a: the player's realm wears a thin gold-leaf inner border (a hair inside its ink line and its coast,
+ * catching the light); shared borders of two realms at war become a vermilion front: a wider ink stroke
+ * with embers drifting along it, a slow breathing glow and a scorched band on both banks. Emissive parts are computed in
  * politicalAlbedo and added in politicalLit (shared through file-scope globals).
  */
 const PL_DIST_KM = "600.0";
@@ -37,6 +41,29 @@ float plLine = 0.0;   // ink line coverage (politicalLit lifts it a little by mo
 ivec2 plWrapCell(ivec2 c) { int x = c.x % 1024; if (x < 0) x += 1024; return ivec2(x, clamp(c.y, 0, 511)); }
 vec3 plColLin(float id) { return srgb2lin(simPolityColor(id).rgb); }
 float plFlag(int bits, int m) { return (bits & m) != 0 ? 1.0 : 0.0; }
+
+// ---- M2a war state (palette alpha + matrix rows, see ./palette.ts setWar) ----
+#define PL_WAR_ROW 247
+float plWarIdx(float id) {
+  if (id <= 0.0 || id >= float(PL_WAR_ROW * 256)) return 0.0;
+  float a = floor(simPolityColor(id).a * 255.0 + 0.5);
+  return a > 0.5 && a < 254.5 ? a : 0.0;
+}
+bool plAtWar(float a, float b) {
+  float ia = plWarIdx(a);
+  float ib = plWarIdx(b);
+  if (ia == 0.0 || ib == 0.0) return false;
+  int t = int(ia) * 8 + (int(ib) >> 5);
+  vec4 v = texelFetch(tSimPalette, ivec2(t & 255, PL_WAR_ROW + (t >> 8)), 0);
+  int bit = int(ib) & 31;
+  int ch = bit >> 3;
+  float byteF = ch == 0 ? v.r : ch == 1 ? v.g : ch == 2 ? v.b : v.a;
+  return ((int(byteF * 255.0 + 0.5) >> (bit & 7)) & 1) == 1;
+}
+float plPlayer() {
+  vec4 v = texelFetch(tSimPalette, ivec2(0, PL_WAR_ROW), 0);
+  return floor(v.r * 255.0 + 0.5) + 256.0 * floor(v.g * 255.0 + 0.5);
+}
 
 // OKLab (linear sRGB in/out).
 vec3 plOklab(vec3 c) {
@@ -222,11 +249,12 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
   unrest /= sumW;
   ctrlTop /= max(topW, 1e-4);
 
-  // Culturas map mode: the layer swaps in a culture-tagged field (A bit 128) whose B channel holds the
+  // Culturas map mode: the layer swaps in a culture-tagged field (A bits core|frontier = 6 both set, a pair
+  // the sim never writes together; bit 128 is FIELD_FLAG.ravaged since M2a) whose B channel holds the
   // index (1..255) of a MINORITY culture on that cell (cell culture != the owner's culture; 0 = none);
   // ctrl is not carried there. The minority colour sits in palette row 255 (texel 65280 + index).
   float minW = 0.0; float minIdx = 0.0;
-  bool cultTagged = (fl[0] & 128) != 0 || (fl[1] & 128) != 0 || (fl[2] & 128) != 0 || (fl[3] & 128) != 0;
+  bool cultTagged = (fl[0] & 6) == 6 || (fl[1] & 6) == 6 || (fl[2] & 6) == 6 || (fl[3] & 6) == 6;
   if (cultTagged) {
     ctrlTop = 1.0;
     float bestMw = 0.0;
@@ -335,6 +363,23 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     }
   }
 
+  // ---- M2a: the player's realm, a thin gold-leaf inner border (a hair inside its ink line and coast) ----
+  float player = plPlayer();
+  if (player > 0.0 && top == player) {
+    float gc = mix(3.1, 3.6, closeK);                                     // px inside the border line
+    float gw = 0.6 + 0.25 * worldNoise(xz, 2.0, 541) + 0.25 * (1.0 - zoomK);   // half width px (beaten leaf)
+    float gB = 1.0 - smoothstep(gw - 0.35, gw + 0.35, abs(dPx - gc));
+    float coastPxG = max(coastSdfKm(ll), 0.0) / max(kmpp, 1e-4);
+    float gC = (1.0 - smoothstep(gw - 0.35, gw + 0.35, abs(coastPxG - gc - 0.6))) * 0.8;
+    float leaf = max(gB, gC) * (0.72 + 0.28 * worldNoise(xz, 6.0, 547));  // leaf laid in flakes
+    leaf *= smoothstep(0.3, 0.7, ia.a) * vis * shore;
+    vec3 leafCol = srgb2lin(vec3(1.0, 0.84, 0.42));
+    col = mix(col, leafCol, leaf * 0.95);
+    // the leaf catches the light: a glint sweeping with device tilt / pointer and a slow breath
+    float glint = pow(0.5 + 0.5 * sin(dot(xz, vec2(0.0021, 0.0013)) * 6.0 + uGyro.x * 3.0 + uGyro.y * 2.0 + uRealTime * 0.35), 6.0);
+    plEmit += gold * leaf * (0.20 + 0.6 * glint);
+  }
+
   // ---- ink line 1.5–2.5 px (both sides of the border draw their half) ----
   if (top > 0.0 || sec > 0.0) {
     float halfW = mix(0.75, 1.25, worldNoise(xz, 1.0, 471)) + 0.9 * sel;
@@ -367,7 +412,43 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     } else if (slot > 0.0 && !crack) {
       line *= smoothstep(0.2, 0.9, lineP);                                 // old union borders dissolve under the ink
     }
-    lineCol = mix(lineCol, gold, sel);
+    // ---- M2a war front: two realms at war share this border ----
+    float front = top > 0.0 && sec > 0.0 && plAtWar(top, sec) ? 1.0 : 0.0;
+    if (front > 0.0) {
+      vec3 verm = srgb2lin(vec3(0.80, 0.16, 0.08));
+      float fW = halfW * 1.55 + 0.55;
+      // a war that just broke out: the vermilion ink runs along the border over ~2 s with a bright flare
+      vec4 ig = texelFetch(tSimPalette, ivec2(1, PL_WAR_ROW), 0);
+      float igA = floor(ig.b * 255.0 + 0.5);
+      float igB = floor(ig.a * 255.0 + 0.5);
+      float wa = plWarIdx(top);
+      float wb = plWarIdx(sec);
+      float age = 1e3;
+      if (igA > 0.0 && igB > 0.0 && ((wa == igA && wb == igB) || (wa == igB && wb == igA))) {
+        float t0 = (floor(ig.r * 255.0 + 0.5) + 256.0 * floor(ig.g * 255.0 + 0.5)) / 16.0;
+        age = mod(uAnimTime - t0 + 8192.0, 4096.0);
+      }
+      float reveal = smoothstep(-0.15, 0.0, clamp(age / 2.2, 0.0, 1.2) - worldNoise(xz, 0.35, 577));
+      float flare = exp(-age * 0.9) * reveal;
+      front = reveal;
+      float fLine = 1.0 - smoothstep(fW - 0.4, fW + 0.4, dPx);
+      fLine *= (0.82 + 0.18 * worldNoise(xz, 6.0, 557)) * reveal;
+      float core = 1.0 - smoothstep(0.0, max(fW * 0.45, 0.6), dPx);
+      // embers drifting along the front (world-anchored dashes that slide with the animation clock)
+      float along = worldNoise(xz, 1.2, 563) * 9.0 + (xz.x + xz.y) / max(kmpp * 14.0, 1e-3);
+      float ember = smoothstep(0.55, 0.95, sin(along - uAnimTime * 1.7) * 0.5 + 0.5) * core;
+      float breath = 0.55 + 0.45 * sin(uAnimTime * 1.25 + worldNoise(xz, 0.5, 569) * 3.0);
+      // scorched band on both banks (sec is only known within a cell of the border: keep it near)
+      float band = (1.0 - smoothstep(fW, fW + 6.0, dPx)) * (1.0 - smoothstep(0.0, 1.0, dKm / (PL_CELL_KM * 0.7)));
+      band *= reveal;
+      col = mix(col, col * vec3(0.78, 0.62, 0.55), band * 0.45 * vis * shore);
+      line = max(line, fLine);
+      lineCol = mix(lineCol, mix(mix(ink, verm, 0.85), verm * 1.15, core * 0.6), reveal);
+      plEmit += verm * (fLine * (0.18 + 0.22 * breath + 2.2 * flare) + ember * 0.9 * reveal) * vis * shore;
+      plEmit += vec3(1.0, 0.55, 0.2) * (1.0 - smoothstep(fW, fW + 10.0, dPx)) * flare * 0.5 * vis * shore;
+      plEmit += vec3(0.9, 0.25, 0.08) * band * breath * 0.07 * vis * shore;
+    }
+    lineCol = mix(lineCol, gold, sel * (1.0 - 0.6 * front));
     float shimmer = 0.75 + 0.25 * sin(uRealTime * 2.4 + dot(xz, vec2(0.002, 0.003)) + uGyro.x * 2.0);
     plEmit += gold * line * sel * 0.55 * shimmer * vis;
     col = mix(col, lineCol, line * 0.9 * vis * shore);

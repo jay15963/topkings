@@ -130,6 +130,13 @@ export interface SharedUniforms {
   uKmPerPixel: U<number>;
   /** 1 when a water layer is registered (terrain stops painting its temporary flat sea). */
   uWaterLayer: U<number>;
+  /**
+   * M2a unit clearings (render-armies writes; vegetation reads via UNIT_CLEAR_GLSL in
+   * render/armies/clearing.ts): up to 24 discs (scene x, scene z, radius km, strength 0..1).
+   */
+  uUnitClear: U<Vector4[]>;
+  /** Number of live discs in uUnitClear (0 = no clearing). */
+  uUnitClearCount: U<number>;
 
   // ---- M1 hooks (docs/M1-SPEC.md §6 "Render hooks"). Defaults are no-ops; owners only SET values. ----
   /**
@@ -343,6 +350,8 @@ export const RENDER_ORDER = {
   rascunhos: 26,
   /** Stamp seal / crack fx above the ground. */
   politicalFx: 48,
+  /** M2a: army standard pins + strength plates (screen-space; hide under the cloud sea themselves). */
+  armyPins: 54,
   /** Curved civ labels (above miniatures, below clouds). */
   labels: 55,
   /** The Lacuna void + rim, just above the night veil. */

@@ -15,7 +15,10 @@ import { datePlate, SEASONS, type Season } from "@/game/time/calendar";
 import { SeasonGlyph, svgId } from "./glyphs";
 import { hud, prefersReducedMotion, useLeftHanded, type MenuTab } from "./hudStore";
 import MenuPanel from "./MenuPanel";
-import { attachSimHud, useSimEvents, useSimState } from "./simHud";
+import { attachSimHud, useSimEvents, useSimState, useSimWorld } from "./simHud";
+import { attachCrown, useCrownData } from "./crown/crownStore";
+import RealmLine from "./crown/RealmLine";
+import Flag from "./flags/Flag";
 import styles from "./TopBar.module.css";
 
 export interface TopBarProps {
@@ -58,6 +61,13 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
   const eventsVersion = useSimEvents(simHud);
   useSimState(simHud);
   const chronicleOpen = simHud.chronicleOpen;
+  // M2a (docs/M2-SPEC.md §9.2): with a ruling dynasty the plate becomes the realm line, top-left.
+  const crown = useMemo(() => attachCrown(bus), [bus]);
+  useCrownData(crown);
+  useSimWorld(simHud);
+  const dynasty = crown.data.dynasty;
+  const realmMode = !!dynasty && dynasty.status === "ruling" && !!crown.data.realm;
+  const realmPolity = realmMode ? simHud.polity(dynasty.polityId) : undefined;
   const [paused, setPaused] = useState(() => time.state.paused);
   const [reason, setReason] = useState<PauseReason | null>(() => time.pauseReason);
   const [menu, setMenuState] = useState<MenuState>({ open: false, closing: false, tab: "som" });
@@ -183,8 +193,16 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
 
   return (
     <div className={styles.root} style={{ pointerEvents: "none" }} data-left={left || undefined}>
-      <div className={styles.plateWrap}>
+      <div className={styles.plateWrap} data-realm={realmMode || undefined}>
         <div ref={plateRef} className={styles.plate} data-paused={paused || undefined}>
+          {realmMode && (
+            <button
+              type="button"
+              className={styles.realmTap}
+              aria-label={`Abrir a ficha do reino: ${dynasty.houseName}`}
+              onClick={() => bus.emit("civSelect", { polityId: dynasty.polityId })}
+            />
+          )}
           <span ref={capitalRef} className={styles.capital} aria-hidden>
             <svg viewBox="-16 -16 32 32" width="100%" height="100%">
               <defs>
@@ -207,6 +225,13 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
           </span>
           <span className={styles.text}>
             <span className={styles.line1}>
+              {realmMode && (
+                <>
+                  {realmPolity && <Flag spec={realmPolity.flag} size={15} className={styles.houseFlag} />}
+                  <span className={styles.house}>{dynasty.houseName}</span>
+                  <span className={styles.sep} aria-hidden />
+                </>
+              )}
               <span ref={yearRef} className={styles.year} />
               <span className={styles.sep} aria-hidden />
               <span ref={seasonRef} className={styles.season} />
@@ -216,6 +241,7 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
             <span className={styles.line2}>
               <span ref={dayRef} className={styles.day} />
             </span>
+            {realmMode && <RealmLine realm={crown.data.realm!} />}
           </span>
         </div>
         <div className={styles.ribbon} data-show={!!pauseText || undefined} data-auto={reason === "auto" || undefined} aria-live="polite">

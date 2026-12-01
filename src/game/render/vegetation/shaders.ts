@@ -2,6 +2,7 @@
 import { WORLD_GLSL } from "../core/contract";
 import { GESSO_GLSL } from "../fog/glsl";
 import { TOWN_GLSL } from "../water/town";
+import { UNIT_CLEAR_GLSL } from "../armies/clearing";
 
 /**
  * Near a town the trees shrink to the houses' scale (orchards and copses beside the walls, not giant
@@ -21,7 +22,7 @@ float vegTownCap(vec2 ll, float h) {
 `;
 
 /** Per-instance presence: level crossfade (sprouting), global Atlas fade and birth growth. */
-const VEG_COMMON = TOWN_GLSL + VEG_TOWN_GLSL + /* glsl */ `
+const VEG_COMMON = TOWN_GLSL + VEG_TOWN_GLSL + UNIT_CLEAR_GLSL + /* glsl */ `
 attribute vec4 iA;   // x, z, cellKm, birth (uRealTime s)
 attribute vec4 iB;   // rnd, size multiplier, (tree) Tmean °C / (shadow) crown radius, (tree) Tamp / (shadow) crown height
 attribute vec4 iC;   // lat, moisture, fx (>0 Ermo, <0 savanna), raw elevation km
@@ -58,7 +59,8 @@ float vegPresence(out float kmppApprox) {
   float born = clamp((uRealTime - iA.w) / mix(0.7, 1.4, uReducedMotion) - h3 * 0.6, 0.0, 1.0);
   // M1: towns and their fields are cleared (trees shrink away as a settlement grows)
   float clear = settlementClearAt(vec2(degrees(iA.x / TK_R), iC.x));
-  return fin * fout * g * born * (1.0 - clear);
+  // M2a: hosts and battle bubbles part the forest (render-armies fills uUnitClear)
+  return fin * fout * g * born * (1.0 - clear) * (1.0 - unitClearAt(iA.xy));
 }
 `;
 

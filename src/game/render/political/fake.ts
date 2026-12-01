@@ -645,3 +645,56 @@ export class FakePolitics {
     return out;
   }
 }
+
+/** A fake war state for `?warfake=1` (render-political §7.3): the player's realm + pairs at war. */
+export interface FakeWarState {
+  player: number;
+  pairs: [number, number][];
+}
+
+/**
+ * DEV ONLY (`?warfake=1`): pick a player realm and a few wars from the current borders so the gold
+ * border and the vermilion fronts can be built and screenshotted without the war simulation. The player
+ * is `preferred` (the real dynasty / followed band) when it holds land, else the realm with the most
+ * land; it fights its two biggest neighbours, and two other neighbouring realms far from it fight each
+ * other. A complete previous pick is kept while all its realms are alive (no flicker when borders drift)
+ * and the player realm is kept while it lives.
+ */
+export function pickFakeWars(
+  pairs: Iterable<number>,
+  area: Map<number, number>,
+  preferred: number,
+  prev: FakeWarState | null,
+): FakeWarState | null {
+  const alive = (id: number) => (area.get(id) ?? 0) > 0;
+  // a complete previous pick (two fronts for the player + one elsewhere) is kept while its realms live
+  if (prev && prev.pairs.length >= 3 && prev.pairs.every(([a, b]) => alive(a) && alive(b)) && (!preferred || preferred === prev.player || !alive(preferred))) return prev;
+  const nb = new Map<number, number[]>();
+  const add = (a: number, b: number) => {
+    const l = nb.get(a);
+    if (l) l.push(b);
+    else nb.set(a, [b]);
+  };
+  for (const k of pairs) {
+    const a = Math.floor(k / 65536);
+    const b = k % 65536;
+    add(a, b);
+    add(b, a);
+  }
+  const byArea = [...area.keys()].filter((id) => nb.has(id)).sort((a, b) => (area.get(b) ?? 0) - (area.get(a) ?? 0) || a - b);
+  const keep = prev && alive(prev.player) && nb.has(prev.player) && (!preferred || preferred === prev.player) ? prev.player : 0;
+  const player = keep || (preferred && alive(preferred) && nb.has(preferred) ? preferred : byArea[0]);
+  if (!player) return null;
+  const enemies = [...(nb.get(player) ?? [])].sort((a, b) => (area.get(b) ?? 0) - (area.get(a) ?? 0) || a - b).slice(0, 2);
+  const out: [number, number][] = enemies.map((e) => [player, e]);
+  const busy = new Set([player, ...enemies]);
+  const near = new Set<number>([player, ...enemies, ...(nb.get(player) ?? [])]);
+  for (const id of byArea) {
+    if (busy.has(id) || near.has(id)) continue;
+    const foe = (nb.get(id) ?? []).filter((o) => !busy.has(o) && !near.has(o)).sort((a, b) => (area.get(b) ?? 0) - (area.get(a) ?? 0) || a - b)[0];
+    if (!foe) continue;
+    out.push([id, foe]);
+    break;
+  }
+  return { player, pairs: out };
+}

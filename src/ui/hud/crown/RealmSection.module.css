@@ -1,0 +1,505 @@
+/* Crown part of the realm card (inside the CivCard's main column). */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+  animation: ink 0.6s ease 0.15s both;
+}
+
+@keyframes ink {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+
+.ruler {
+  margin: 0;
+  font-family: var(--font-text);
+  font-size: 13.5px;
+  line-height: 1.25;
+}
+
+.ruler strong {
+  font-family: var(--font-display);
+  color: #9e2a14;
+}
+
+.ruler span {
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+.econ {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+  margin: 0;
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(138, 100, 33, 0.4);
+}
+
+.econ dt {
+  font-family: var(--font-display);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #8a6421;
+}
+
+.econ dd {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.econ dd small {
+  font-family: var(--font-text);
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.econ dd[data-warn] {
+  color: #9e2a14;
+}
+
+.h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 4px 0 0;
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #8a6421;
+}
+
+.h small {
+  font-family: var(--font-text);
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-soft);
+}
+
+.empty {
+  margin: 0;
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.armyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--ink);
+  background: rgba(255, 248, 228, 0.7);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.5);
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.armyRow:active {
+  transform: scale(0.97);
+}
+
+.armyRow[data-fighting] {
+  box-shadow: inset 0 0 0 1.5px #c2381f;
+}
+
+.armyName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  color: #1f3a8a;
+}
+
+.armyMen {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  background: linear-gradient(180deg, #fff6dc, #e8cf98);
+  box-shadow: inset 0 0 0 1px #8a6421;
+}
+
+.city {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 0 6px;
+  border-bottom: 1px dashed rgba(138, 100, 33, 0.35);
+}
+
+.cityHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cityName {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.cityMeta {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.chip,
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 22px;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  color: var(--ink);
+  background: rgba(255, 248, 228, 0.8);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.55);
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.chip:active,
+.btn:active {
+  transform: scale(0.94);
+}
+
+.chip[data-on] {
+  color: #fff3c4;
+  background: linear-gradient(180deg, #3f8f69, #1e5a40);
+  box-shadow:
+    0 0 0 1.5px #f6d98a,
+    0 0 0 3px #4d360f;
+}
+
+.chip[data-raise] {
+  color: #9e2a14;
+}
+
+.chip[data-raise][data-on] {
+  color: #fff1d6;
+  background: linear-gradient(180deg, #d9502f, #8e2410);
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.raise {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(194, 56, 31, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(194, 56, 31, 0.35);
+  animation: ink 0.4s ease both;
+}
+
+.slider {
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  accent-color: #a87522;
+  cursor: pointer;
+}
+
+.raiseLine {
+  flex: 1;
+  font-family: var(--font-text);
+  font-size: 12.5px;
+}
+
+.raiseLine b {
+  font-family: var(--font-display);
+  font-size: 15px;
+}
+
+.gold,
+.war {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 22px;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: #fff1c0;
+  background: radial-gradient(circle at 30% 25%, #e0a93e 0%, #a87522 55%, #6a4510 100%);
+  box-shadow:
+    0 0 0 1.5px #f6d98a,
+    0 0 0 3px #4d360f,
+    0 4px 8px rgba(10, 6, 2, 0.35);
+  text-shadow: 0 1px 0 rgba(40, 20, 0, 0.6);
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.gold:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.gold:active,
+.war:active {
+  transform: scale(0.95);
+}
+
+.war {
+  flex-wrap: wrap;
+  background: linear-gradient(180deg, #b23218, #7f1f0f);
+  box-shadow:
+    0 0 0 1.5px #f6d98a,
+    0 0 0 3px #4d1408,
+    0 4px 8px rgba(10, 6, 2, 0.35);
+}
+
+.war small {
+  font-family: var(--font-text);
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.war[data-armed] {
+  animation: armed 0.8s ease-in-out infinite;
+}
+
+@keyframes armed {
+  50% {
+    box-shadow:
+      0 0 0 2px #fff3c4,
+      0 0 0 3.5px #4d1408,
+      0 0 20px rgba(214, 85, 58, 0.8);
+  }
+}
+
+.relation {
+  margin: 0;
+  font-family: var(--font-text);
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+
+.relation[data-war] strong {
+  font-family: var(--font-display);
+  color: #9e2a14;
+}
+
+/* ------------------------------------------------------------------ the dock (sticky primary action) */
+
+/* The sheet's last grid row, pinned to its bottom edge while the rest scrolls under it. */
+.dock {
+  grid-column: 1 / -1;
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px -12px -12px -10px;
+  padding: 8px 12px 10px 10px;
+  border-radius: 0 0 8px 8px;
+  background:
+    linear-gradient(180deg, rgba(236, 218, 178, 0.96) 0%, rgba(228, 205, 156, 0.98) 100%);
+  box-shadow: 0 -1px 0 rgba(138, 100, 33, 0.45);
+  animation: ink 0.5s ease 0.1s both;
+}
+
+/* Paper fading into the dock: the content visibly runs on under it. */
+.dock::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -22px;
+  height: 22px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(236, 218, 178, 0), rgba(236, 218, 178, 0.92));
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+/* "There is more above the dock": a gold chevron bobbing on the fade. */
+.dock::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -16px;
+  width: 9px;
+  height: 9px;
+  margin-left: -5px;
+  border-right: 2px solid #8a6421;
+  border-bottom: 2px solid #8a6421;
+  rotate: 45deg;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+:global([data-more]) > .dock::before {
+  opacity: 1;
+}
+
+:global([data-more]) > .dock::after {
+  opacity: 0.85;
+  animation: bob 1.4s ease-in-out infinite;
+}
+
+@keyframes bob {
+  50% {
+    translate: 0 3px;
+  }
+}
+
+.dock .relation {
+  font-size: 13px;
+}
+
+.row[data-fill] > * {
+  flex: 1;
+  justify-content: center;
+}
+
+/* The own realm's call to arms: a vermilion seal-button, full width. */
+.cta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 7px;
+  min-height: 46px;
+  padding: 4px 16px;
+  border: 0;
+  border-radius: 23px;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: 0.03em;
+  color: #fff1d6;
+  text-shadow: 0 1px 0 rgba(60, 10, 0, 0.6);
+  background: radial-gradient(circle at 30% 20%, #e0613c 0%, #b23218 50%, #7f1f0f 100%);
+  box-shadow:
+    0 0 0 1.5px #f6d98a,
+    0 0 0 3px #4d1408,
+    0 4px 10px rgba(10, 6, 2, 0.4);
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+  animation: ctaGlow 2.6s ease-in-out 0.8s infinite;
+}
+
+.cta small {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.cta:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.cta:disabled {
+  cursor: default;
+  opacity: 0.5;
+  filter: saturate(0.4);
+  animation: none;
+}
+
+@keyframes ctaGlow {
+  50% {
+    box-shadow:
+      0 0 0 1.5px #fff3c4,
+      0 0 0 3px #4d1408,
+      0 0 16px rgba(224, 97, 60, 0.7);
+  }
+}
+
+.raiseWhere {
+  width: 100%;
+  font-family: var(--font-text);
+  font-size: 13px;
+}
+
+.raiseWhere b {
+  font-family: var(--font-display);
+  color: #9e2a14;
+}
+
+.dock .raise {
+  padding: 4px 8px 6px;
+}
+
+.dock .slider {
+  height: 34px;
+}
+
+.dock .raiseLine {
+  flex: 1 1 100%;
+}
+
+@media (max-height: 500px) {
+  .dock {
+    gap: 4px;
+    padding: 6px 12px 8px 10px;
+  }
+  .dock .raiseLine {
+    font-size: 12px;
+  }
+  .econ dd {
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cta,
+  :global([data-more]) > .dock::after {
+    animation: none;
+  }
+}

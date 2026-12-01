@@ -138,6 +138,9 @@ export class Music {
 
   private intensity = 0.5;
   private intensityTarget = 0.5;
+  /** M2a: the player's war (0..1) and battle (0..1) from the scene: drums thicken, tempo lifts. */
+  private war = 0;
+  private battle = 0;
   private zoomT = 1;
   private lastSceneT = -1;
   private paused = false;
@@ -206,6 +209,8 @@ export class Music {
   }
 
   setScene(s: AudioScene, t: number): void {
+    this.war = clamp01(s.war ?? 0);
+    this.battle = clamp01(s.battle ?? 0);
     const target = s.paused ? 0.12 : clamp01((clamp(s.speed, 1, 5) - 1) / 4);
     this.intensityTarget = target;
     if (this.lastSceneT < 0 || t <= this.lastSceneT) {
@@ -287,7 +292,7 @@ export class Music {
   // ------------------------------------------------------------ structure
 
   private bpm(): number {
-    return 56 + 22 * this.intensity;
+    return 56 + 22 * this.intensity + 8 * this.battle;
   }
 
   private nextKey(prev: Key): Key {
@@ -659,7 +664,9 @@ export class Music {
   // ------------------------------------------------------------ frame drum
 
   private drumAmount(): number {
-    return this.paused ? 0 : smoothstep(0.45, 0.95, this.intensity);
+    if (this.paused) return 0;
+    // M2a: at war the frame drums never fall silent; in a battle they play full.
+    return Math.max(smoothstep(0.45, 0.95, this.intensity), 0.85 * smoothstep(0.05, 0.8, this.war), this.battle);
   }
 
   private drumBar(t: number): number {
@@ -686,7 +693,7 @@ export class Music {
         [6, "tek", 0.45],
         [7, "tek", 0.3],
       ];
-      let pattern = this.intensity > 0.8 ? busy : basic;
+      let pattern = this.intensity > 0.8 || this.battle > 0.5 ? busy : basic;
       if (phrasePos === 3 && this.intensity > 0.7) {
         pattern = [...pattern, [5, "tek", 0.35], [6.5, "tek", 0.4], [7, "dum", 0.5], [7.5, "tek", 0.45]];
       }

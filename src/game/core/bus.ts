@@ -46,8 +46,12 @@ export interface GameEvents {
   civBorn: ChronicleEvent;
   /** A stamp/crack transfer happened (render-political animates; audio plays stamp/crack). */
   transfer: TransferFx;
-  /** UI → GameRoot: follow this band (onboarding tap, or "Escolher por mim" with polityId = 0 → most fertile). */
-  followBand: { polityId: PolityId; auto?: boolean };
+  /**
+   * UI → GameRoot: follow this band (onboarding tap, or "Escolher por mim" with polityId = 0 → most fertile).
+   * M2a: the FIRST choice founds the player's dynasty (`foundDynasty`) unless `spectate` ("Só assistir",
+   * M1 spectator mode); later choices only change the followed band.
+   */
+  followBand: { polityId: PolityId; auto?: boolean; spectate?: boolean };
   /** GameRoot → all: the followed band/lineage is now this (polityId 0 = none). */
   followChanged: { polityId: PolityId; lineageId: LineageId; name: string };
   /** UI → GameRoot: "Revelar o mundo" (spectator view: fog off). */

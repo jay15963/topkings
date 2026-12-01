@@ -230,6 +230,32 @@ class CitiesLayer implements RenderLayer {
             heads: this.heads.map((h) => [h.id, h.x, h.z]),
           };
         },
+        /** Internals of one town (dev): stage, style, flags, visibility, LOD and its plan's part counts. */
+        town: (id: number) => {
+          const t = this.towns.get(id);
+          if (!t) return null;
+          const plan = t.visible ? this.planOf(t) : t.plan;
+          const live = plan ? plan.parts.filter((p) => p.lod <= t.lod && p.minStage <= t.stage && t.stage <= p.maxStage) : [];
+          return {
+            stage: t.stage,
+            style: t.style,
+            flags: t.flags,
+            polity: t.polity,
+            visible: t.visible,
+            lod: t.lod,
+            px: t.px,
+            x: t.x,
+            z: t.z,
+            tx: t.tx,
+            tz: t.tz,
+            parts: plan?.parts.length ?? -1,
+            live: live.length,
+            liveFill: live.filter((p) => t.stage > p.minStage || t.fill >= p.fill).length,
+            fill: t.fill,
+            emitters: plan?.emitters.length ?? -1,
+            grounds: plan?.grounds.length ?? -1,
+          };
+        },
         arrivals: () =>
           [...this.arrivalTown.values()].map((id) => {
             const t = this.towns.get(id);
@@ -393,6 +419,7 @@ class CitiesLayer implements RenderLayer {
       const own = a.settlementId ? this.towns.get(a.settlementId) : undefined;
       if (own) {
         own.tcol = a.color;
+        if (this.arrivalTown.get(a.id) !== own.id) this.marksDirty = true;
         this.arrivalTown.set(a.id, own.id);
         this.arrivalSet.add(own.id);
         continue;
@@ -455,6 +482,7 @@ class CitiesLayer implements RenderLayer {
       if (t) this.trails.settle(t.x, t.z, t.col, now);
       this.trails.forget(key);
       this.arrivalTown.delete(key);
+      this.marksDirty = true;   // its standard stops walking
     }
   }
 
@@ -921,7 +949,7 @@ class CitiesLayer implements RenderLayer {
       const cap = t.flags & SETTLEMENT_FLAG.capital ? 1 : 0;
       // pop only for a real stage-up seen live (not on load or for a new founding)
       const grewAt = t.prevStage >= 0 && t.stage > t.prevStage ? t.growAt : LONG_AGO;
-      m.push([t.slot, t.stage, cap, grewAt], [(t.id % 997) / 997, t.markOn, t.marked ? NEVER : t.markOff, 0]);
+      m.push([t.slot, t.stage, cap, grewAt], [(t.id % 997) / 997, t.markOn, t.marked ? NEVER : t.markOff, this.arrivalSet.has(t.id) ? 1 : 0]);
     }
     m.commit();
     this.marksEndAt = end;
@@ -1033,7 +1061,8 @@ class CitiesLayer implements RenderLayer {
       const footPx = (STAGE_FOOTPRINT_KM[t.stage] ?? 3) / kmpp;
       const x = t.x + W * Math.round((v.centerX - t.x) / W);
       const inView = x > b.minX - mx && x < b.maxX + mx && t.z > b.minZ - mz && t.z < b.maxZ + mz;
-      const vis = inView && footPx > 1.5;
+      // (a migrating camp stays "visible" far out: its standard is the only thing that shows it there)
+      const vis = inView && (footPx > 1.5 || this.arrivalSet.has(t.id));
       if (vis !== t.visible) {
         t.visible = vis;
         this.dirty = true;
@@ -1045,7 +1074,8 @@ class CitiesLayer implements RenderLayer {
         t.lod = lod;
         if (vis) this.dirty = true;
       }
-      if (inView && footPx < 44 && (t.stage >= minMarkStage || (t.flags & SETTLEMENT_FLAG.capital) !== 0 || this.arrivalSet.has(t.id))) cands.push(t);
+      const arriving = this.arrivalSet.has(t.id);
+      if (inView && footPx < (arriving ? 150 : 44) && (t.stage >= minMarkStage || (t.flags & SETTLEMENT_FLAG.capital) !== 0 || arriving)) cands.push(t);
       if (changed) {
         this.writeSlot(t, true);
         slotsChanged = true;

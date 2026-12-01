@@ -1,0 +1,242 @@
+/**
+ * War AI tactics (docs/M2-SPEC.md §6): every AI army of a REAL war thinks every 5 days (sharded by
+ * `armyId % 5`), at once when idle; re-plans at most every AI_REPLAN_MIN_DAYS. Priorities: defend own
+ * land → attack a weaker field army → siege the nearest walled settlement (capital first) → occupy
+ * unwalled ones → march on the enemy capital. Battle decisions in act 2 (§2.6): commit reserves when
+ * morale lags the enemy's by > 0.1; retreat when morale < 0.35 and power < 0.7× the enemy's.
+ * Owned by sim-crown. Same Order objects as the player; no state is mutated here.
+ */
+import {
+  AI_REPLAN_MIN_DAYS,
+  ARMY_FLAG,
+  marchKmPerDay,
+  simCellOf,
+  type ArmyInfo,
+  type BattleInfo,
+  type BattleSide,
+  type Order,
+  type PolityId,
+  type StateReader,
+  type StateWriter,
+} from "../types";
+import { kmBetween } from "../society/dmath";
+import { fnvWord } from "../world/math";
+import { readJson, writeJson } from "../save/codec";
+import { yearASOf } from "../crown/shared";
+import type { AiHost } from "./host";
+
+const DEFEND_DAYS = 10;
+const ATTACK_DAYS = 15;
+const SIEGE_DAYS = 20;
+/** Close enough to start a siege (km). */
+const AT_KM = 12;
+
+const power = (a: ArmyInfo) => a.men * a.quality * a.morale;
+
+export class Tactics {
+  readonly host: AiHost;
+  /** Last day an order was issued to each army (re-plan throttle), by army id. */
+  lastOrder = new Map<number, number>();
+  /** Battles (id) and sides already decided this act: id*2 + side. */
+  decided = new Set<number>();
+  /**
+   * The same memory for units the headless BOT drives (the player's, not delegated). Never folded
+   * into the checksum: a replay of the bot's order log (bot off) has no such memory and must match.
+   */
+  botLastOrder = new Map<number, number>();
+  botDecided = new Set<number>();
+  private enemies: number[] = [];
+
+  constructor(host: AiHost) {
+    this.host = host;
+  }
+
+  /** Who drives this army: "ai" path, "bot" path, or nobody (the human). */
+  private controller(a: ArmyInfo): "ai" | "aiPlayer" | "bot" | null {
+    const h = this.host;
+    if (a.polityId !== h.playerPolity) return "ai";
+    if (a.flags & ARMY_FLAG.delegated) return "aiPlayer";
+    return h.bot ? "bot" : null;
+  }
+
+  private send(ctl: "ai" | "aiPlayer" | "bot", order: Order, day: number): boolean {
+    if (ctl === "bot") {
+      this.host.submitBot(order);
+      return true;
+    }
+    return this.host.submit(order, day, ctl === "aiPlayer").ok;
+  }
+
+  daily(day: number): void {
+    const h = this.host;
+    if (!h.warsEnabled || !h.dip.anyReal) return;
+    const armies = h.armiesToday(day);
+    if (!armies.length) return;
+    let anyBattle = false;
+    for (const a of armies) if (a.flags & ARMY_FLAG.inBattle) anyBattle = true;
+    if (anyBattle) this.battles(day, armies);
+    const speed = marchKmPerDay(yearASOf(day));
+    for (const a of armies) {
+      if (a.kind !== "army") continue;
+      if (a.flags & (ARMY_FLAG.inBattle | ARMY_FLAG.retreating)) continue;
+      const ctl = this.controller(a);
+      if (!ctl) continue;
+      const memo = ctl === "bot" ? this.botLastOrder : this.lastOrder;
+      const last = memo.get(a.id) ?? -1e9;
+      if (day - last < AI_REPLAN_MIN_DAYS) continue;
+      const idle = !(a.flags & ARMY_FLAG.moving) && !(a.flags & ARMY_FLAG.besieging);
+      if (a.id % 5 !== day % 5 && !idle) continue;
+      const enemies = h.dip.enemiesOf(a.polityId, true, this.enemies);
+      if (!enemies.length) continue;
+      if (this.decide(a, enemies, armies, speed, day, ctl)) memo.set(a.id, day);
+    }
+  }
+
+  private decide(a: ArmyInfo, enemies: readonly PolityId[], armies: readonly ArmyInfo[], speed: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
+    const h = this.host;
+    const owner = h.sh.ctx.field.owner;
+    const me = a.polityId;
+    const myPow = power(a);
+    // (1) defend own land.
+    let threat: ArmyInfo | null = null;
+    let threatKm = Infinity;
+    let prey: ArmyInfo | null = null;
+    let preyKm = Infinity;
+    for (const o of armies) {
+      if (o.kind !== "army" || !enemies.includes(o.polityId)) continue;
+      const km = kmBetween(a.lon, a.lat, o.lon, o.lat);
+      if (owner[simCellOf(o.lon, o.lat)] === me && km <= DEFEND_DAYS * speed && km < threatKm) {
+        threat = o;
+        threatKm = km;
+      }
+      if (km <= ATTACK_DAYS * speed && myPow >= 1.3 * power(o) && km < preyKm) {
+        prey = o;
+        preyKm = km;
+      }
+    }
+    if (threat) {
+      if (myPow >= 0.8 * power(threat)) return this.moveTo(a, threat.lon, threat.lat, day, ctl);
+      const b = h.sh.bridge;
+      const cap = b ? b.capitalOf(me) : 0;
+      const cs = cap && b ? b.settlement(cap) : null;
+      if (cs && kmBetween(a.lon, a.lat, cs.lon, cs.lat) > AT_KM) return this.moveTo(a, cs.lon, cs.lat, day, ctl);
+      if (a.posture !== "defender") return this.send(ctl, { kind: "setPosture", polityId: me, armyId: a.id, posture: "defender" }, day);
+      return false;
+    }
+    // (2) attack a weaker field army.
+    if (prey) return this.moveTo(a, prey.lon, prey.lat, day, ctl);
+    // (3) siege the nearest walled settlement (capital first), (4) else occupy an unwalled one.
+    const b = h.sh.bridge;
+    if (!b) return false;
+    let tgt = 0;
+    let tgtKm = Infinity;
+    let tgtLon = 0;
+    let tgtLat = 0;
+    let walled = false;
+    for (const e of enemies) {
+      const cap = b.capitalOf(e);
+      for (const sid of b.settlementsOf(e)) {
+        const s = b.settlement(sid);
+        if (!s) continue;
+        const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
+        const isWalled = s.stage >= 2;
+        // Capital first: it counts as 40 % nearer.
+        const eff = sid === cap ? km * 0.6 : km;
+        if (isWalled && km > SIEGE_DAYS * speed) continue;
+        if (eff < tgtKm) {
+          tgt = sid;
+          tgtKm = eff;
+          tgtLon = s.lon;
+          tgtLat = s.lat;
+          walled = isWalled;
+        }
+      }
+    }
+    if (!tgt) return false;
+    if (walled && kmBetween(a.lon, a.lat, tgtLon, tgtLat) <= AT_KM && !(a.flags & ARMY_FLAG.besieging)) {
+      if (this.send(ctl, { kind: "siege", polityId: me, armyId: a.id, settlementId: tgt }, day)) return true;
+    }
+    return this.moveTo(a, tgtLon, tgtLat, day, ctl);
+  }
+
+  private moveTo(a: ArmyInfo, lon: number, lat: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
+    // Already heading there (same destination cell): nothing to do.
+    if (a.etaDays >= 0 && Number.isFinite(a.destLon) && simCellOf(a.destLon, a.destLat) === simCellOf(lon, lat)) return false;
+    if (a.posture !== "marcha") this.send(ctl, { kind: "setPosture", polityId: a.polityId, armyId: a.id, posture: "marcha" }, day);
+    return this.send(ctl, { kind: "move", polityId: a.polityId, armyId: a.id, toLon: lon, toLat: lat }, day);
+  }
+
+  /** Battle decisions of AI-driven sides (act 2 only). */
+  private battles(day: number, armies: readonly ArmyInfo[]): void {
+    const h = this.host;
+    const list = h.battles();
+    for (const b of list) {
+      if (b.state !== "fighting" || b.act !== 2) continue;
+      this.side(b, b.attacker, b.defender, 0, day, armies);
+      this.side(b, b.defender, b.attacker, 1, day, armies);
+    }
+  }
+
+  private side(b: BattleInfo, s: BattleSide, o: BattleSide, k: number, day: number, armies: readonly ArmyInfo[]): void {
+    const key = b.id * 2 + k;
+    const pol = s.polityIds[0];
+    if (!pol) return;
+    // The side is AI-driven when its first army is (player armies need the delegated flag or the bot).
+    const lead = armies.find((a) => a.id === s.armyIds[0]);
+    const ctl = lead ? this.controller(lead) : pol === this.host.playerPolity ? null : "ai";
+    if (!ctl) return;
+    const decided = ctl === "bot" ? this.botDecided : this.decided;
+    if (decided.has(key)) return;
+    const myPow = s.men * s.morale;
+    const thPow = o.men * o.morale;
+    if (!s.retreating && s.morale < 0.35 && myPow < 0.7 * thPow) {
+      decided.add(key);
+      this.send(ctl, { kind: "retreat", polityId: pol, battleId: b.id }, day);
+      return;
+    }
+    if (!s.committed && s.reserves > 0 && s.morale < o.morale - 0.1) {
+      decided.add(key);
+      this.send(ctl, { kind: "commitReserves", polityId: pol, battleId: b.id }, day);
+    }
+  }
+
+  /** Drop memory of units/battles that no longer exist (monthly; sorted → fixed order). */
+  prune(day: number): void {
+    const live = new Set<number>();
+    for (const a of this.host.armiesToday(day)) live.add(a.id);
+    for (const memo of [this.lastOrder, this.botLastOrder])
+      for (const id of [...memo.keys()].sort((x, y) => x - y)) if (!live.has(id)) memo.delete(id);
+    if (this.decided.size || this.botDecided.size) {
+      const fighting = new Set<number>();
+      for (const b of this.host.battles()) if (b.state === "fighting") fighting.add(b.id);
+      for (const set of [this.decided, this.botDecided])
+        for (const key of [...set].sort((x, y) => x - y)) if (!fighting.has(Math.floor(key / 2))) set.delete(key);
+    }
+  }
+
+  checksum(h: number): number {
+    for (const id of [...this.lastOrder.keys()].sort((x, y) => x - y)) {
+      h = fnvWord(h, id);
+      h = fnvWord(h, this.lastOrder.get(id) ?? 0);
+    }
+    for (const k of [...this.decided].sort((x, y) => x - y)) h = fnvWord(h, k);
+    return h;
+  }
+
+  save(w: StateWriter): void {
+    const byKey = (a: [number, number], b: [number, number]) => a[0] - b[0];
+    writeJson(w, {
+      lastOrder: [...this.lastOrder].sort(byKey),
+      decided: [...this.decided].sort((a, b) => a - b),
+      botLastOrder: [...this.botLastOrder].sort(byKey),
+      botDecided: [...this.botDecided].sort((a, b) => a - b),
+    });
+  }
+  load(r: StateReader): void {
+    const s = readJson<{ lastOrder: [number, number][]; decided: number[]; botLastOrder: [number, number][]; botDecided: number[] }>(r);
+    this.lastOrder = new Map(s.lastOrder);
+    this.decided = new Set(s.decided);
+    this.botLastOrder = new Map(s.botLastOrder);
+    this.botDecided = new Set(s.botDecided);
+  }
+}

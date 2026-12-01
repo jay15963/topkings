@@ -23,6 +23,7 @@ import type {
   OrderResult,
   PolityId,
   PolityInfo,
+  SimCheckpoint,
   SimQuery,
   SimQueryResult,
   SimSnapshot,
@@ -38,6 +39,12 @@ export interface SimClientOptions {
   startDay?: number;
   /** M2a: player orders to replay (deterministic; dev `?replay=`). */
   replay?: OrderRecord[];
+  /**
+   * M2a save/resume (§2.15): resume this checkpoint instead of starting at day 0 (the state is copied
+   * to the worker, the object stays usable). A mismatch makes the worker start a fresh world and
+   * report a non-fatal error (`onRestoreFailed`).
+   */
+  restore?: SimCheckpoint;
 }
 
 type Fn<T> = (v: T) => void;
@@ -73,6 +80,11 @@ export class SimClient {
   private orderFns = new Set<Fn<OrderResult>>();
   private haltFns = new Set<Fn<{ day: number; eventIds: number[] }>>();
   private breakpoints: BreakpointCategories = [];
+  /** M2a lead cap (§3.5): the clock may lead the worker by at most this many days (≤ MAX_LEAD_DAYS). */
+  private leadCap = MAX_LEAD_DAYS;
+  private nextRid = 1;
+  private checkpointWaiters = new Map<number, (cp: SimCheckpoint | null) => void>();
+  private restoreFailFns = new Set<Fn<string>>();
 
   constructor(private readonly opts: SimClientOptions) {
     this.seed = opts.seed;
@@ -107,14 +119,19 @@ export class SimClient {
       // A worker that dies before its first snapshot must not hold the clock (GameRoot waits for ready).
       if (!this.ready) this.fatal = e.message || "worker failed to start";
     };
-    this.post({
+    const restore = this.opts.restore;
+    const init: MainToWorker = {
       type: "init",
       protocol: SIM_PROTOCOL_VERSION,
       seed: this.opts.seed,
       basePath: this.opts.basePath,
       startDay: this.opts.startDay,
-      replay: this.opts.replay,
-    });
+      replay: restore ? (this.opts.replay ?? []).filter((r) => r.beforeDay > restore.day) : this.opts.replay,
+      restore,
+    };
+    // Structured clone COPIES the state (≈ 1–6 MB, ~1 ms): the checkpoint stays valid, so a restart
+    // (React strict mode runs effects twice in dev: start → dispose → start) resumes it again.
+    this.post(init);
     if (this.breakpoints.length) this.post({ type: "setBreakpoints", categories: this.breakpoints });
   }
 
@@ -133,11 +150,50 @@ export class SimClient {
   readonly throttle: TimeThrottle = (requested) => {
     if (!this.worker || !this.ready || this.ended) return requested;
     const clockDay = Math.max(this.lastSent, this.simDay);
-    const room = this.simDay + MAX_LEAD_DAYS - clockDay;
+    const room = this.simDay + this.leadCap - clockDay;
     const allowed = Math.max(0, Math.min(requested, room));
-    this.setLagging(requested > 0 && allowed < requested * 0.999);
+    // "Lag" means the worker is MAX_LEAD_DAYS behind; a tighter lead cap (§3.5) holding the clock
+    // close to a selected unit is not lag (no simLag notice for it).
+    const roomFull = this.simDay + MAX_LEAD_DAYS - clockDay;
+    this.setLagging(requested > 0 && Math.max(0, Math.min(requested, roomFull)) < requested * 0.999);
     return allowed;
   };
+
+  /**
+   * M2a lead caps (docs/M2-SPEC.md §3.5; GameRoot calls it every frame, main thread only, no message):
+   * MAX_LEAD_DAYS_FOCUS (2) while a player unit is selected or an order mode is open,
+   * MAX_LEAD_DAYS_CONTACT (4) while a player army carries ARMY_FLAG.nearHostile, else MAX_LEAD_DAYS.
+   * Clamped to [1, MAX_LEAD_DAYS]. View state: it changes how far the clock may run ahead, never the sim.
+   */
+  setLeadCap(days: number): void {
+    const d = Number.isFinite(days) ? Math.floor(days) : MAX_LEAD_DAYS;
+    this.leadCap = d < 1 ? 1 : d > MAX_LEAD_DAYS ? MAX_LEAD_DAYS : d;
+  }
+
+  /** The lead cap in force (days). */
+  get leadCapDays(): number {
+    return this.leadCap;
+  }
+
+  /**
+   * Ask the worker for a checkpoint at its current day boundary (autosave every 60 s, on pause,
+   * hide, portrait; never during a halt — the caller checks). Resolves with null if the worker
+   * cannot save yet (a module without codec) or is not running.
+   */
+  checkpoint(): Promise<SimCheckpoint | null> {
+    return new Promise((resolve) => {
+      if (!this.worker || !this.ready) return resolve(null);
+      const rid = this.nextRid++;
+      this.checkpointWaiters.set(rid, resolve);
+      this.post({ type: "checkpoint", rid });
+    });
+  }
+
+  /** The worker could not resume the given checkpoint and started a fresh world (message = why). */
+  onRestoreFailed(fn: Fn<string>): () => void {
+    this.restoreFailFns.add(fn);
+    return () => this.restoreFailFns.delete(fn);
+  }
 
   /** Days the clock is ahead of the worker (0 when caught up). */
   get lagDays(): number {
@@ -244,6 +300,9 @@ export class SimClient {
     for (const settle of this.pending.values()) settle(null);
     for (const [seq, settle] of this.orderWaiters) settle({ seq, ok: false, reason: "invalid", beforeDay: 0 });
     this.orderWaiters.clear();
+    for (const settle of this.checkpointWaiters.values()) settle(null);
+    this.checkpointWaiters.clear();
+    this.restoreFailFns.clear();
     this.orderFns.clear();
     this.haltFns.clear();
     this.worker?.terminate();
@@ -341,10 +400,32 @@ export class SimClient {
         this.simDay = Math.max(this.simDay, msg.day);
         for (const fn of this.haltFns) fn(msg);
         break;
-      case "error":
+      case "checkpoint": {
+        const w = this.checkpointWaiters.get(msg.rid);
+        this.checkpointWaiters.delete(msg.rid);
+        w?.(msg.checkpoint);
+        break;
+      }
+      case "error": {
+        // Non-fatal checkpoint/restore failures carry a prefix (the protocol has no failure reply).
+        const m = /^checkpoint:(\d+):\s*([\s\S]*)$/.exec(msg.message);
+        if (m && !msg.fatal) {
+          const rid = Number(m[1]);
+          const w = this.checkpointWaiters.get(rid);
+          this.checkpointWaiters.delete(rid);
+          w?.(null);
+          console.warn(`[sim] checkpoint unavailable: ${m[2]}`);
+          break;
+        }
+        if (!msg.fatal && msg.message.startsWith("restore:")) {
+          console.warn(`[sim] ${msg.message}`);
+          for (const fn of this.restoreFailFns) fn(msg.message);
+          break;
+        }
         if (msg.fatal) this.fatal = msg.message;
         console.error(`[sim] worker ${msg.fatal ? "fatal " : ""}error: ${msg.message}`);
         break;
+      }
     }
   }
 }

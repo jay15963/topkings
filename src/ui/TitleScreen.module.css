@@ -542,6 +542,24 @@
   opacity: 0;
 }
 
+/* M2a "Continuar" (the autosave): bottom-right, clear of the astrolabe's prompt and the credits. */
+.continueSlot {
+  position: absolute;
+  right: calc(var(--safe-right, 0px) + 28px);
+  bottom: calc(var(--safe-bottom) + 40px);
+  z-index: 4;
+  max-width: min(46vw, 420px);
+  transition:
+    opacity 0.5s ease,
+    transform 0.6s ease;
+}
+
+.root[data-phase="leaving"] .continueSlot {
+  opacity: 0;
+  transform: translateY(10px) scale(0.96);
+  pointer-events: none;
+}
+
 @media (max-height: 430px) {
   .center {
     --astro: min(82vh, 86vw);
@@ -552,5 +570,19 @@
   }
   .status {
     bottom: 12%;
+  }
+  /* Phones: centred under the prompt, over the (then hidden) credits line. */
+  .continueSlot {
+    right: auto;
+    left: 50%;
+    bottom: calc(var(--safe-bottom) + 4px);
+    translate: -50% 0;
+    max-width: 92vw;
+  }
+  .continueSlot ~ .credits {
+    display: none;
+  }
+  .root:has(.continueSlot) .status {
+    bottom: 21%;
   }
 }

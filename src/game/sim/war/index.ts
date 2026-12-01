@@ -2,35 +2,41 @@
  * sim-war (docs/M2-SPEC.md §2, §5): units (armies + colonists), HPA* pathfinding, movement, zones of
  * control, postures, battles, sieges, occupation and the realm economy. Owned by sim-war.
  *
- * ARCHITECT STUB: a no-op WarApi with the final names. It owns nothing, changes nothing and folds
- * nothing into the checksum, so the M1 history is bit-identical. Replace the body, keep the export.
- * Rules: imports only src/game/sim/** + core/{types,names}.ts with relative paths; erasable TS; seeded
- * RNG only (createRng/mixSeed); no Math.sin/cos/exp/log/pow/atan2 in state-affecting code.
+ * The machine lives in ./engine (WarEngine); this file only adapts it to the WarApi contract.
+ * Spectator mode (no dynasty ever): every phase is a no-op and the checksum folds nothing, so the M1
+ * history is bit-identical. Rules: imports only src/game/sim/** + core/{types,names}.ts with relative
+ * paths; erasable TS; seeded RNG only; no Math.sin/cos/exp/log/pow/atan2 in state-affecting code.
  */
-import { SIM_CELLS, type RoutePlan, type WarApi, type WarContext } from "../types";
+import type { SiegeInfo, WarApi, WarContext } from "../types";
+import { WarEngine } from "./engine";
 
-export function createWar(ctx: WarContext): WarApi {
-  void ctx;
-  const occupation = new Uint16Array(SIM_CELLS);
-  const noRoute: RoutePlan = { ok: false, reason: "Ainda não é possível.", points: [], pointKm: [], segments: [], totalKm: 0, etaDays: -1, arriveDay: -1 };
+/** Sieges are the M2a-2 gate: none yet (shared empty list, no allocation per snapshot). */
+const NO_SIEGES: SiegeInfo[] = [];
+
+export function createWar(ctx: WarContext): WarApi & { engine: WarEngine } {
+  const e = new WarEngine(ctx);
   return {
-    init() {},
-    daily() {},
-    afterInfluence() {},
-    monthly() {},
-    yearly() {},
-    applyOrder: () => ({ ok: false, reason: "notImplemented" }),
-    plan: () => noRoute,
-    endWar() {},
-    warScore: () => 0,
-    armies: () => [],
-    drainRoutes: () => [],
-    battles: () => [],
-    sieges: () => [],
-    occupation,
-    occupationRev: 0,
-    economy: () => null,
-    drainAlerts: () => [],
-    checksum: (h) => h,
+    engine: e,
+    init: () => e.init(),
+    daily: (day) => e.daily(day),
+    afterInfluence: (day) => e.afterInfluence(day),
+    monthly: (day) => e.monthly(day),
+    yearly: (day) => e.yearly(day),
+    applyOrder: (order, day) => e.applyOrder(order, day),
+    plan: (q, day) => e.plan(q, day),
+    endWar: (war, terms, winners, day) => e.endWar(war, terms, winners, day),
+    warScore: (war, attackers, defenders) => e.warScore(war, attackers, defenders),
+    armies: (viewer) => e.armies(viewer),
+    drainRoutes: (all) => e.drainRoutes(all),
+    battles: () => e.battles(),
+    sieges: () => NO_SIEGES,
+    occupation: e.occupation,
+    get occupationRev() {
+      return e.occupationRev;
+    },
+    economy: (polity) => e.economy(polity),
+    drainAlerts: () => e.drainAlerts(),
+    checksum: (h) => e.checksum(h),
+    codec: e.codec,
   };
 }

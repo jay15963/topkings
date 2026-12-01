@@ -128,7 +128,27 @@ export interface CheckpointRequestMsg {
   rid: number;
 }
 
+/**
+ * DEV ONLY (stripped/ignored in production builds; docs/M2-SPEC.md §12 "scripted real-seed scenarios"):
+ * force a rare dynasty moment on the real seed so its sheets can be exercised and screenshotted.
+ * The worker turns it into a logged record at its next day boundary (so --orders replays and resumes
+ * reproduce it) and answers with the usual events / snapshot fields:
+ * - "rulerDeath": the ruler dies today (heir crowned → "rulerDied" + "rulerCrowned").
+ * - "realmSplit": the player's realm secedes (largest province group breaks off) → heir sheet
+ *   "Seguir o herdeiro?" (`DynastyInfo.heirChoices`).
+ * - "realmFall": the player's realm is destroyed; with no other polity of the lineage → "Fim da linhagem".
+ * - "aiPeace": an AI enemy at war with the player offers peace (`terms`, default "white") → letter
+ *   Aceitar/Recusar. `targetId` picks the enemy (default: the first war's first enemy).
+ */
+export interface DevScenarioMsg {
+  type: "devScenario";
+  scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace";
+  targetId?: number;
+  terms?: "white" | "cede";
+}
+
 export type MainToWorker =
+  | DevScenarioMsg
   | InitMsg
   | AdvanceMsg
   | SetFollowMsg
@@ -212,7 +232,15 @@ export interface HaltedMsg {
 export interface CheckpointMsg {
   type: "checkpoint";
   rid: number;
-  checkpoint: SimCheckpoint;
+  /** null = the worker could not save now (`reason` says why: a module without codec, a halt…). */
+  checkpoint: SimCheckpoint | null;
+  reason?: string;
+}
+
+/** `init.restore` did not match this build (seed, protocol, codec versions, checksum): a fresh world started. */
+export interface RestoreFailedMsg {
+  type: "restoreFailed";
+  reason: string;
 }
 
 export type WorkerToMain =
@@ -225,7 +253,8 @@ export type WorkerToMain =
   | ErrorMsg
   | OrderResultMsg
   | HaltedMsg
-  | CheckpointMsg;
+  | CheckpointMsg
+  | RestoreFailedMsg;
 
 /** Transfer list helper for a snapshot (every distinct ArrayBuffer it references). */
 export function snapshotTransferables(s: SimSnapshot): ArrayBuffer[] {

@@ -204,3 +204,17 @@
     transform: none;
   }
 }
+
+/* M2a: a unit selected — the army strip and order bar own this corner (docs/M2-SPEC.md §9.12). */
+.root[data-away] {
+  opacity: 0;
+  transform: translateY(40px);
+  pointer-events: none !important;
+  transition:
+    opacity 0.3s ease,
+    transform 0.35s ease;
+}
+
+.root[data-away] * {
+  pointer-events: none !important;
+}

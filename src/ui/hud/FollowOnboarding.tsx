@@ -1,10 +1,13 @@
 "use client";
 /**
- * ui-audio (docs/M1-SPEC.md §6, GDD §0 "M1 sem dinastia"): "Escolha um bando para acompanhar".
- * An illuminated banner under the date plate, shown after the sim is ready until a band is followed.
- * Tap a camp on the map (bus "mapTap" → sim.query "at" → bandId) or one of the suggested bands, then
- * confirm; "Escolher por mim" picks the most fertile (bus "followBand" with polityId 0). GameRoot
- * plays the "follow" sound on "followChanged". `?follow=auto` (screenshots) picks at once.
+ * ui-audio (docs/M2-SPEC.md §9.1, GDD §0): "Escolha seu povo" — the M1 onboarding re-skinned for the
+ * dynasty. An illuminated banner shown after the sim is ready until a band is chosen. Tap a camp on
+ * the map (bus "mapTap" → sim.query "at" → bandId) or one of the suggested bands, then confirm
+ * ("Fundar a casa"); "Escolher por mim" picks the most fertile (bus "followBand" with polityId 0).
+ * The first choice founds the dynasty (GameRoot sends `foundDynasty`) and the "Nasce um povo"
+ * ceremony follows. "Só assistir" switches to the M1 spectator flow ("Escolha um bando para
+ * acompanhar"): the pick is followed with `spectate: true` and no dynasty is founded.
+ * `?follow=auto` (screenshots) picks at once.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Bus } from "@/game/core/bus";
@@ -12,6 +15,7 @@ import type { SimClient } from "@/game/sim/SimClient";
 import type { PolityId } from "@/game/sim/types";
 import { haptic, prefersReducedMotion } from "./hudStore";
 import { attachSimHud, useSimState } from "./simHud";
+import { attachCrown } from "./crown/crownStore";
 import styles from "./FollowOnboarding.module.css";
 
 export interface FollowOnboardingProps {
@@ -35,6 +39,8 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
   useSimState(store);
   const [pick, setPick] = useState<Pick | null>(null);
   const [gone, setGone] = useState(false);
+  /** "Só assistir": the M1 spectator flow (no dynasty). */
+  const [watch, setWatch] = useState(false);
   const [readyAt, setReadyAt] = useState(() => (sim.ready ? 1 : 0));
   // `?follow=auto` (screenshots, demos) never shows the charter: it would only flash and leave.
   const [auto] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("follow") === "auto");
@@ -102,16 +108,24 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
     (polityId: PolityId) => {
       bus.emit("sfx", { name: "tick" });
       haptic([12, 40, 18]);
+      attachCrown(bus).spectator = watch;
       // Keep the chosen row on the charter while it rolls away (no re-render of its contents).
-      bus.emit("followBand", { polityId });
+      // `spectate` (bus contract addition requested from the lead): follow without founding a dynasty.
+      bus.emit("followBand", { polityId, spectate: watch } as { polityId: PolityId });
     },
-    [bus],
+    [bus, watch],
   );
+
+  const toggleWatch = useCallback(() => {
+    bus.emit("sfx", { name: "rustle" });
+    setPick(null);
+    setWatch((w) => !w);
+  }, [bus]);
 
   if (!ready || gone || store.ended || auto) return null;
 
   return (
-    <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" aria-label="Escolha um bando para acompanhar">
+    <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"} data-watch={watch || undefined}>
       <div className={styles.banner} style={{ pointerEvents: "auto" }}>
         <span className={styles.paper} aria-hidden />
         <span className={styles.flourish} aria-hidden>
@@ -120,18 +134,22 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
             <circle r={2.6} fill="#d4a94a" stroke="#4d360f" strokeWidth={0.6} />
           </svg>
         </span>
-        <h2 className={styles.title}>Escolha um bando para acompanhar</h2>
+        <h2 className={styles.title} key={watch ? "w" : "p"}>
+          {watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"}
+        </h2>
         <p className={styles.hint}>
-          Toque num acampamento no mapa. O mar de nuvens se abre por onde a linhagem dele passar.
+          {watch
+            ? "Só assistir: toque num acampamento. O mar de nuvens se abre por onde a linhagem dele passar."
+            : "Toque num acampamento no mapa. Esse bando será a sua casa, de geração em geração."}
         </p>
 
         {pick ? (
           <div className={styles.confirm} key={pick.polityId}>
             <span className={styles.confirmText}>
-              Acompanhar <strong>{pick.name}</strong>?
+              {watch ? "Acompanhar" : "Governar"} <strong>{pick.name}</strong>?
             </span>
             <button type="button" className={styles.primary} onClick={() => follow(pick.polityId)}>
-              Acompanhar
+              {watch ? "Acompanhar" : "Fundar a casa"}
             </button>
             <button
               type="button"
@@ -167,6 +185,19 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
                 <path d="M0 -10 L2.2 -2.6 L10 0 L2.2 2.6 L0 10 L-2.2 2.6 L-10 0 L-2.2 -2.6 Z" fill="currentColor" />
               </svg>
               Escolher por mim
+            </button>
+            <button type="button" className={styles.secondary} onClick={toggleWatch} style={{ animationDelay: `${0.43 + candidates.length * 0.08}s` }}>
+              <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
+                {watch ? (
+                  <path d="M-7 4 L-7 -2 L0 -8 L7 -2 L7 4 M-9 8 L9 8 M-3 8 L-3 2 L3 2 L3 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+                ) : (
+                  <>
+                    <path d="M-10 0 C-6 -6 6 -6 10 0 C6 6 -6 6 -10 0 Z" fill="none" stroke="currentColor" strokeWidth={1.6} />
+                    <circle r={2.6} fill="currentColor" />
+                  </>
+                )}
+              </svg>
+              {watch ? "Governar um povo" : "Só assistir"}
             </button>
           </div>
         )}

@@ -65,9 +65,12 @@ float csWet(vec2 xz) { return texture(tGesso, lonLatToUv(xzToLonLat(xz))).g; }
 
 // Bank density at a point: the unexplored mask pushed by edge billows (and frayed where wet).
 float csDensity(vec2 xz, float cov, float lvE, float wet) {
-  float e = csGrain(xz, lvE, 601);
+  // billows half an octave broader and a little gentler than the edge cell: the bank ends in rounded
+  // lobes instead of a band of confetti islands where the coverage ramp is wide (Campanha, ~400 km)
+  float e = csGrain(xz, lvE - 0.5, 601);
   float fray = wet > 0.01 ? wet * (csGrain(xz, lvE + 1.0, 677) - 0.5) * 0.55 - wet * 0.08 : 0.0;
-  return cov * 1.3 - 0.14 + (e - 0.5) * 0.55 + fray;
+  // (a steeper coverage ramp keeps the fringe where the billows cross the threshold narrow)
+  return cov * 1.9 - 0.435 + (e - 0.5) * 0.46 + fray;
 }
 
 // Cotton puffs: one rounded dome per Worley cell (radius and lift jittered per cell), merged with a
@@ -141,8 +144,11 @@ void main() {
   // slow undulation of the bank: a drifting warp
   float tm = uAnimTime * 0.018;
   // two warp octaves cross-faded through the zoom (a single floor()ed level left a hard seam across
-  // the screen where the tilted view's km/px crossed a power of two)
-  float lw = lvE - 1.0;
+  // the screen where the tilted view's km/px crossed a power of two).
+  // The warp's wavelength (~8 edge cells) stays well above its amplitude (~±0.8 cell): a domain warp
+  // steeper than 1 folds space onto itself, which tore the bank into curled slivers and pinched the
+  // puffs into violet creases (worst at ~400 km, where the tilted view stretches them).
+  float lw = lvE - 3.0;
   float w0 = floor(lw);
   float wf = smoothstep(0.0, 1.0, lw - w0);
   vec2 sA = xz + vec2(tm * cellE * 4.0, 0.0);
@@ -151,7 +157,7 @@ void main() {
   int k1 = int(w0 + 1.0) * 37;
   vec2 warp = mix(vec2(csNoise(sA, exp2(w0), 701 + k0), csNoise(sB, exp2(w0), 709 + k0)),
                   vec2(csNoise(sA, exp2(w0 + 1.0), 701 + k1), csNoise(sB, exp2(w0 + 1.0), 709 + k1)), wf) - 0.5;
-  vec2 wxz = xz + warp * min(cellE * 2.2, 260.0);
+  vec2 wxz = xz + warp * min(cellE * 1.6, 260.0);
   // the puffs ride a gentler warp: the full bank warp sheared them into crumpled-foil wrinkles
   vec2 cxz = xz + warp * min(cellE * 0.8, 95.0);
 
@@ -228,7 +234,7 @@ void main() {
   vec3 shC = mix(csLin(186., 178., 226.), csLin(178., 156., 212.), gold);
   // the darkest hollow stays a soft lavender (a full-violet floor read as flat paint pools)
   // the floor is lifted toward the mid-tone: steep flanks where puffs meet read as soft folds
-  vec3 c = mix(mix(shC, midC, 0.3), midC, smoothstep(-0.1, 0.55, lit));
+  vec3 c = mix(mix(shC, midC, 0.4), midC, smoothstep(-0.1, 0.55, lit));
   c = mix(c, litC, smoothstep(0.55, 0.85, lit));
   c = mix(c, shC * 0.96, crease * 0.14);
   // margins: violet underside on the shadow side + a thin gold glint on the lit rim (stronger where wet)

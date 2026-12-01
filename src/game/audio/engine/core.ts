@@ -5,6 +5,7 @@
 import type { SfxName } from "../../core/types";
 import { Ambience } from "./ambience";
 import { LacunaDrone } from "./lacuna";
+import { WarBed } from "./warbed";
 import { SILENCE_SWEEP_S } from "./moments";
 import type { InstrumentBank } from "./bank";
 import { Mixer } from "./mixer";
@@ -23,6 +24,7 @@ export class AudioCore {
   readonly ambience: Ambience;
   readonly sfx: Sfx;
   readonly lacuna: LacunaDrone;
+  readonly warBed: WarBed;
   private paused = false;
   /** Year 0 reached: the world's music and ambience are drained and stay silent. */
   private silenced = false;
@@ -41,6 +43,7 @@ export class AudioCore {
     this.ambience = new Ambience(ctx, this.mixer, bank, rng.fork());
     this.sfx = new Sfx(ctx, this.mixer, bank, this.music, rng.fork());
     this.lacuna = new LacunaDrone(ctx, this.mixer, bank, rng.fork(), () => this.music.key.root);
+    this.warBed = new WarBed(ctx, this.mixer, bank, rng.fork(), () => this.music.key);
   }
 
   /** Music and ambience enter at `t` (may be postponed until they actually start). */
@@ -58,6 +61,7 @@ export class AudioCore {
     this.music.setScene(scene, t);
     this.ambience.setScene(scene, t);
     this.lacuna.setScene(scene, t);
+    this.warBed.setScene(scene, t);
   }
 
   setVolumes(v: AudioVolumes, muted: boolean, snap = false): void {
@@ -71,8 +75,8 @@ export class AudioCore {
     this.music.setPaused(paused, t);
   }
 
-  play(name: SfxName, opts: SfxOpts = {}, at?: number): void {
-    if (this.disposed) return;
+  play(name: SfxName, opts: SfxOpts = {}, at?: number): boolean {
+    if (this.disposed) return false;
     const t = (at ?? this.ctx.currentTime) + 0.005;
     if (name === "pause" || name === "seal") this.setPaused(true, t);
     if (name === "resume") this.setPaused(false, t);
@@ -81,13 +85,14 @@ export class AudioCore {
       this.startWorld(Math.max(this.worldAt, t + 2.4));
     }
     const played = this.sfx.play(name, t, opts);
-    if (!played) return;
+    if (!played) return false;
     if (name === "lacuna") this.lacuna.bloom(t);
     if (name === "silence" && !this.silenced) {
       // The Silêncio: the score and the world drain away under the choir over the sweep.
       this.silenced = true;
       this.mixer.setWorldFade(0, t, SILENCE_SWEEP_S / 4.5);
     }
+    return true;
   }
 
   playExtra(name: ExtraSfxName, at?: number): void {
@@ -101,10 +106,16 @@ export class AudioCore {
     if (!this.worldStarted && horizon >= this.worldAt) this.worldStarted = true;
     this.music.pump(horizon);
     this.ambience.pump(horizon);
+    this.warBed.pump(horizon);
   }
 
   debug(): MusicDebug & { paused: boolean } {
     return { ...this.music.debug(), paused: this.paused };
+  }
+
+  /** Dev readout: bus levels (dBFS) and the war bed. */
+  levels(): { buses: ReturnType<Mixer["meter"]>; warBed: ReturnType<WarBed["debug"]> } {
+    return { buses: this.mixer.meter(), warBed: this.warBed.debug() };
   }
 
   dispose(): void {
@@ -113,6 +124,7 @@ export class AudioCore {
     this.music.dispose();
     this.ambience.dispose();
     this.lacuna.dispose();
+    this.warBed.dispose();
     // Let releases ring for a moment before tearing the graph down.
     if (this.ctx instanceof AudioContext) setTimeout(() => this.mixer.dispose(), 300);
     else this.mixer.dispose();

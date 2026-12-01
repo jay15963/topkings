@@ -1,0 +1,112 @@
+/**
+ * SocietyBridge (docs/M2-SPEC.md §2.2): the only door from war/crown into the society. Owned by
+ * sim-war. Thin wrappers over the additive hooks in engine.ts ("M2 bridge hooks"): every mutation
+ * keeps aggregates, Chronicle and lineage milestones consistent. Deterministic; the per-day paths
+ * (settlementAt, isAlive, stageOf, capitalOf) never allocate.
+ *
+ * `WarBridge` extends the contract with sim-war internals (allocation-free scans, loyalty war terms);
+ * the crown only sees `SocietyBridge`.
+ */
+import type { ChronicleEvent, PolityId, PolityStage, SettlementId, SettlementView, SocietyBridge, TransferFx } from "../types";
+import type { SocietyEngine } from "./engine";
+import type { Settlement } from "./model";
+
+/** Basin of a transferred settlement: cells of the old owner within this many travel days. */
+const TRANSFER_BASIN_DAYS = 3;
+
+export interface WarBridge extends SocietyBridge {
+  /** Every live settlement (economy / siege scans; no allocation). */
+  forEachSettlement(fn: (s: Readonly<Settlement>) => void): void;
+  /** Raw settlement record (read-only use; null if gone). */
+  raw(id: SettlementId): Readonly<Settlement> | null;
+  /** Live polity population (urban + rural), 0 if gone. */
+  polityPop(polity: PolityId): number;
+  legitimacy(polity: PolityId): number;
+  overextension(polity: PolityId): number;
+  lume(polity: PolityId): number;
+  lumeIncome(polity: PolityId): number;
+  lineageOf(polity: PolityId): number;
+  /** "Toruma". */
+  shortName(polity: PolityId): string;
+  /** Install the loyalty war terms (GDD §4: − 10 × cansaço de guerra + 0.3 × guarnição). */
+  setWarTerms(fn: ((polity: PolityId, settlement: SettlementId, cell: number) => number) | null): void;
+  /** Install the city-focus capacity multiplier (Crescer ×1.1). */
+  setCapFocus(fn: ((settlement: SettlementId) => number) | null): void;
+  readonly warsEnabled: boolean;
+  isPlayerControlled(polity: PolityId): boolean;
+}
+
+export function createSocietyBridge(e: SocietyEngine): WarBridge {
+  const scratch = new Int32Array(1 << 15);
+  const emptyIds: readonly SettlementId[] = [];
+  return {
+    settlement(id: SettlementId): SettlementView | null {
+      const s = e.liveSettlement(id);
+      if (!s) return null;
+      return {
+        id: s.id,
+        cell: s.cell,
+        lon: s.lon,
+        lat: s.lat,
+        stage: s.stage,
+        pop: s.pop,
+        polityId: s.polity,
+        cultureId: s.culture,
+        flags: s.flags,
+        name: s.name,
+        loyalty: s.loyalty,
+        capacity: s.cap,
+      };
+    },
+    settlementsOf(polity: PolityId): readonly SettlementId[] {
+      const p = e.livePolity(polity);
+      if (!p || !p.settlements.length) return emptyIds;
+      const out: SettlementId[] = [];
+      for (const s of p.settlements) if (s.alive) out.push(s.id);
+      return out;
+    },
+    settlementAt: (cell) => e.settlementOnCell(cell),
+    capitalOf: (polity) => e.livePolity(polity)?.capital?.id ?? 0,
+    isAlive: (polity) => !!e.livePolity(polity),
+    stageOf: (polity): PolityStage | null => e.livePolity(polity)?.stage ?? null,
+    transferSettlement(id, to, day, cause, withBasin) {
+      void cause;
+      e.transferSettlementTo(id, to, day, withBasin, TRANSFER_BASIN_DAYS, scratch);
+    },
+    addPop: (id, delta) => e.addSettlementPop(id, delta),
+    addLoyalty: (id, delta) => e.addSettlementLoyalty(id, delta),
+    addLegitimacy: (polity, delta) => e.addPolityLegitimacy(polity, delta),
+    spendLume: (polity, amount) => e.spendPolityLume(polity, amount),
+    foundSettlement: (polity, cell, pop, day) => e.foundSettlementAt(polity, cell, pop, day),
+    setCampTarget: (id, lon, lat) => e.setCampTarget(id, lon, lat),
+    setPlayerControlled: (polity, on) => e.setPlayerControlled(polity, on),
+    setWarsEnabled(on: boolean) {
+      e.warsEnabled = on;
+    },
+    abstractConquest: (attacker, defender, day) => e.abstractConquestRoll(attacker, defender, day),
+    emitEvent: (ev: Omit<ChronicleEvent, "id">) => e.emitExternal(ev),
+    pushTransfer: (fx: TransferFx) => e.pushTransferFx(fx),
+    placeName: (cell) => e.placeNameAt(cell),
+    word: (polity, seed) => e.polityWord(polity, seed),
+    // ---- WarBridge ----
+    forEachSettlement: (fn) => e.forEachSettlement(fn),
+    raw: (id) => e.liveSettlement(id),
+    polityPop: (polity) => e.livePolity(polity)?.pop ?? 0,
+    legitimacy: (polity) => e.legitimacyOf(polity),
+    overextension: (polity) => e.overextOf(polity),
+    lume: (polity) => e.livePolity(polity)?.lume ?? 0,
+    lumeIncome: (polity) => e.livePolity(polity)?.lumeIncome ?? 0,
+    lineageOf: (polity) => e.lineageOf(polity),
+    shortName: (polity) => e.shortNameOf(polity),
+    setWarTerms(fn) {
+      e.warTerms = fn;
+    },
+    setCapFocus(fn) {
+      e.capFocus = fn;
+    },
+    get warsEnabled() {
+      return e.warsEnabled;
+    },
+    isPlayerControlled: (polity) => e.playerCtl.has(polity),
+  };
+}

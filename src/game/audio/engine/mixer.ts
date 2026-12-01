@@ -134,6 +134,42 @@ export class Mixer {
     this.chains.sfx.duck.connect(this.master);
   }
 
+  private meters: Record<BusName | "master", AnalyserNode> | null = null;
+  private meterBuf: Float32Array<ArrayBuffer> | null = null;
+
+  /**
+   * Dev readout: RMS level (dBFS, −120 = silence) of each bus after its fader and of the master.
+   * The analysers are built on first call (passive taps: they do not change the mix).
+   */
+  meter(): Record<BusName | "master", number> {
+    if (!this.meters) {
+      const tap = (node: AudioNode): AnalyserNode => {
+        const a = this.ctx.createAnalyser();
+        a.fftSize = 2048;
+        node.connect(a);
+        this.nodes.push(a);
+        return a;
+      };
+      this.meters = {
+        music: tap(this.chains.music.duck),
+        ambience: tap(this.chains.ambience.duck),
+        sfx: tap(this.chains.sfx.duck),
+        master: tap(this.master),
+      };
+      this.meterBuf = new Float32Array(2048);
+    }
+    const buf = this.meterBuf!;
+    const out = {} as Record<BusName | "master", number>;
+    for (const k of ["music", "ambience", "sfx", "master"] as const) {
+      this.meters[k].getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      out[k] = rms > 1e-6 ? Math.round(20 * Math.log10(rms) * 10) / 10 : -120;
+    }
+    return out;
+  }
+
   /** A sub-mix input on a bus: its output is split into the dry path and a reverb send. */
   layer(bus: BusName, send: number, gain = 1): GainNode {
     const g = this.ctx.createGain();

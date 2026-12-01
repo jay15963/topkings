@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import type { Bus } from "@/game/core/bus";
 import { MAP_MODE_LABEL, MAP_MODES, type MapMode } from "@/game/sim/types";
 import { haptic, hud, shortcutsBlocked, useLeftHanded } from "./hudStore";
+import { attachCrown, useCrownView } from "./crown/crownStore";
 import { attachSimHud, useSimState } from "./simHud";
 import styles from "./MapModeToggle.module.css";
 
@@ -53,6 +54,10 @@ function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
 export default function MapModeToggle({ bus }: MapModeToggleProps) {
   const store = useMemo(() => attachSimHud(bus), [bus]);
   useSimState(store);
+  // M2a: the army strip and order bar take this corner while a unit is selected.
+  const crown = useMemo(() => attachCrown(bus), [bus]);
+  useCrownView(crown);
+  const away = crown.selected !== 0 || crown.camp !== 0;
   const left = useLeftHanded();
   const mode = store.mapMode;
   const [open, setOpen] = useState(false);
@@ -93,7 +98,7 @@ export default function MapModeToggle({ bus }: MapModeToggleProps) {
   }, [choose, store]);
 
   return (
-    <div ref={rootRef} className={styles.root} data-left={left || undefined} data-open={open || undefined} style={{ pointerEvents: "none" }}>
+    <div ref={rootRef} className={styles.root} data-left={left || undefined} data-open={open || undefined} data-away={away || undefined} style={{ pointerEvents: "none" }}>
       <div className={styles.fan} role="radiogroup" aria-label="Modo do mapa" aria-hidden={!open}>
         {MAP_MODES.map((m, i) => (
           <button

@@ -98,8 +98,8 @@ export const HPA_CLUSTER = 32;
  * never wall time, so the queue order never depends on the machine (≈ PLAN_WORK_PER_MS per desktop ms).
  */
 export const PLAN_WORK_PER_MS = 4000;
-/** ≈ 0.03 ms/day mean of AI planning. */
-export const PLAN_BUDGET_PER_DAY = 120;
+/** ≈ 0.375 ms/day mean of AI planning (M2a-1 decision: 120 starved the queue; one AI plan ≈ 2700 units). */
+export const PLAN_BUDGET_PER_DAY = 1500;
 /** Budget can accumulate up to ≈ 3 ms (one full uncached cross-continent plan). */
 export const PLAN_BUDGET_CARRY = 12000;
 /** An AI army is re-planned at most once per this many days (Seguir re-plans from its cached corridor). */
@@ -445,6 +445,11 @@ export interface RealmEconomy {
   weariness: number;
   /** Day the next prodigy is available (0 = now). */
   prodigyReadyDay: number;
+  /**
+   * City focus chosen per settlement (GDD §6), only the ones set away from the default; lets the realm
+   * card show the focus after a reload. Optional until sim-war fills it.
+   */
+  focus?: { settlementId: SettlementId; focus: SettlementFocus }[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -478,6 +483,12 @@ export interface DynastyInfo {
   /** Rulers so far (including the current one). */
   rulers: number;
   status: DynastyStatus;
+  /**
+   * "Seguir o herdeiro?" (GDD §5): the daughter realms the player may follow after a split (empty /
+   * absent = no decision open). The offer lapses after `heirUntil` (game day; default: stay).
+   */
+  heirChoices?: PolityId[];
+  heirUntil?: number;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -713,7 +724,11 @@ export interface WarApi {
   monthly(day: number): void;
   yearly(day: number): void;
   /** Apply a unit/economy order (validated here). Called by the crown dispatcher. */
-  applyOrder(order: Order, day: number): Omit<OrderResult, "seq" | "beforeDay">;
+  /**
+   * `source` = who gave it: "player" plans are not charged to the AI work budget, "ai" plans are
+   * (docs/M2-SPEC.md §2.4). Default "player".
+   */
+  applyOrder(order: Order, day: number, source?: "player" | "ai"): Omit<OrderResult, "seq" | "beforeDay">;
   /** Route preview (query "route"): pure. */
   plan(q: RouteQuery, day: number): RoutePlan;
   /** Peace signed: free/cede occupation and settle the battlefields of this war. */

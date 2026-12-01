@@ -1,0 +1,548 @@
+/**
+ * HUD-side memory of the crown (ui-audio, docs/M2-SPEC.md §9): the player's dynasty, realm economy,
+ * units, battles, wars and peace offers from the snapshots (or from the `?warfake=1` feed), plus the
+ * view state of the order flow — selected unit, route preview, Mover mode, the expanded army panel,
+ * the open battle card, the last ink note. One store per Bus (WeakMap), attached on first use.
+ *
+ * Hot path: snapshots only swap references; React is notified at ≤ 5 Hz for data and at once for
+ * view-state changes. Orders go through `submit()` (SimClient.order, or the fake), so the caller gets
+ * the result promise and the ink note / sounds follow it.
+ */
+import { useSyncExternalStore } from "react";
+import type { Bus } from "@/game/core/bus";
+import type { SfxName } from "@/game/core/types";
+import type { SimClient } from "@/game/sim/SimClient";
+import {
+  ORDER_REJECT_TEXT,
+  type ArmyId,
+  type ArmyInfo,
+  type BattleId,
+  type BattleInfo,
+  type ChronicleEvent,
+  type DynastyInfo,
+  type Order,
+  type OrderResult,
+  type PeaceOffer,
+  type PolityId,
+  type RealmEconomy,
+  type RoutePlan,
+  type SettlementFocus,
+  type SettlementId,
+  type SiegeInfo,
+  type SimSnapshot,
+  type WarAlert,
+  type WarInfo,
+} from "@/game/sim/types";
+
+/** What the crown HUD reads. Arrays are never mutated in place (new references on change). */
+export interface CrownData {
+  day: number;
+  dynasty: DynastyInfo | null;
+  realm: RealmEconomy | null;
+  armies: ArmyInfo[];
+  battles: BattleInfo[];
+  sieges: SiegeInfo[];
+  wars: WarInfo[];
+  peaceOffers: PeaceOffer[];
+}
+
+/** A drawn route preview waiting for confirmation (second tap within 44 px, or OK). */
+export interface Preview {
+  armyId: ArmyId;
+  toLon: number;
+  toLat: number;
+  plan: RoutePlan;
+  /** The destination was clamped to the explored edge ("Terra desconhecida"). */
+  clamped: boolean;
+}
+
+/** "Seguir o herdeiro?" (GDD §5): the realm split and the lineage lives on in another polity. */
+export interface HeirChoice {
+  eventId: number;
+  options: { polityId: PolityId; name: string }[];
+  /** Game day after which the offer lapses (default: stay). */
+  expiresDay: number;
+}
+
+export interface InkNote {
+  id: number;
+  text: string;
+  tone: "ink" | "vermilion" | "gold";
+}
+
+/** The feed contract the fake implements (crown/fake.ts). */
+export interface CrownFeed {
+  submit(order: Order): Promise<OrderResult>;
+  route(armyId: ArmyId, toLon: number, toLat: number): Promise<RoutePlan>;
+  dispose(): void;
+}
+
+const EMPTY: CrownData = { day: 0, dynasty: null, realm: null, armies: [], battles: [], sieges: [], wars: [], peaceOffers: [] };
+const DATA_NOTIFY_MS = 200;
+/** Ended battles stay readable (card outcome, Chronicle replay) for this many game days. */
+const ENDED_BATTLE_KEEP_DAYS = 120;
+/** Days the "Seguir o herdeiro?" decision stays open (docs/M2-SPEC.md §2.11). */
+const HEIR_DAYS = 30;
+
+export class CrownStore {
+  data: CrownData = EMPTY;
+  /** Dynasty ruling: its realm id, else 0 (spectator / choosing / extinct). */
+  player: PolityId = 0;
+  selected: ArmyId = 0;
+  preview: Preview | null = null;
+  previewPending = false;
+  /** "Mover" explicit mode (taps never open cards). */
+  moveMode = false;
+  expanded = false;
+  battleOpen: BattleId = 0;
+  note: InkNote | null = null;
+  heir: HeirChoice | null = null;
+  /**
+   * A band dynasty has no armies yet (GDD §2 layout "Mover | Acampar | OK" for the camp, Decision 4):
+   * its camp is selected instead (settlement id, 0 = none) and a destination waits for OK.
+   */
+  camp: SettlementId = 0;
+  campTarget: { lon: number; lat: number } | null = null;
+  /** Set by CrownHud: send the pending camp move (OK button, Enter, second tap). */
+  confirmCamp: () => Promise<void> = async () => {};
+
+  setConfirmCamp(fn: () => Promise<void>): void {
+    this.confirmCamp = fn;
+  }
+  /** The realm card (CivCard) is open on this polity (0 = closed): the army panel steps aside. */
+  civOpen: PolityId = 0;
+  /** UI memory of the focus chosen per settlement (the snapshot does not carry it yet). */
+  readonly focus = new Map<SettlementId, SettlementFocus>();
+  /** Ceremony "Nasce um povo" seen for this lineage (so a resumed game does not replay it). */
+  ceremonyDone = false;
+  /** The onboarding's "Só assistir" was chosen: never offer a dynasty again this session. */
+  spectator = false;
+  fake: CrownFeed | null = null;
+
+  dataVersion = 0;
+  viewVersion = 0;
+
+  private readonly names = new Map<ArmyId, string>();
+  private readonly battleCache = new Map<BattleId, BattleInfo>();
+  private sim: SimClient | null = null;
+  private dataFns = new Set<() => void>();
+  private viewFns = new Set<() => void>();
+  private dataTimer: ReturnType<typeof setTimeout> | null = null;
+  private noteSeq = 0;
+  private noteTimer: ReturnType<typeof setTimeout> | null = null;
+  private previewSeq = 0;
+
+  constructor(readonly bus: Bus) {
+    bus.on("simSnapshot", (s) => {
+      if (!this.fake) this.ingestSnapshot(s);
+    });
+    bus.on("chronicleEvent", (e) => this.onEvent(e));
+    bus.on("warAlert", (a) => this.onAlert(a));
+    bus.on("battleOpen", ({ battleId }) => this.openBattle(battleId));
+    bus.on("civSelect", ({ polityId }) => {
+      if (polityId === this.civOpen) return;
+      this.civOpen = polityId;
+      this.bumpView();
+    });
+  }
+
+  attachSim(sim: SimClient): void {
+    this.sim = sim;
+  }
+
+  /** Dev `?warfake=1`: swap the snapshot feed for the fake (null = back to the real feed). */
+  setFake(fake: CrownFeed | null): void {
+    this.fake = fake;
+  }
+
+  // ------------------------------------------------------------------ data in
+
+  /** From a real snapshot (hot path: references only). */
+  ingestSnapshot(s: SimSnapshot): void {
+    const d = this.data;
+    const armies = s.armies ?? d.armies;
+    if (s.armies) this.fillNames(s.armies);
+    const next: CrownData = {
+      day: s.day,
+      dynasty: s.dynasty !== undefined ? s.dynasty : d.dynasty,
+      realm: s.realm !== undefined ? s.realm : d.realm,
+      armies,
+      battles: s.battles ? this.mergeBattles(s.battles, s.day) : d.battles,
+      sieges: s.sieges ?? d.sieges,
+      wars: s.wars ?? d.wars,
+      peaceOffers: s.peaceOffers ?? d.peaceOffers,
+    };
+    this.ingest(next);
+  }
+
+  /** From any feed (the fake calls this directly). */
+  ingest(next: CrownData): void {
+    const prev = this.data;
+    this.data = next;
+    const dy = next.dynasty;
+    const player = dy && dy.status === "ruling" ? dy.polityId : 0;
+    if (player !== this.player) {
+      this.player = player;
+      if (!player) this.deselect();
+      this.bumpView();
+    }
+    // A selected unit that died / changed hands is dropped.
+    if (this.selected && !next.armies.some((a) => a.id === this.selected && a.polityId === player)) this.deselect();
+    if (this.heir && next.day > this.heir.expiresDay) {
+      this.heir = null;
+      this.bumpView();
+    }
+    // M1 spectator mode (no dynasty): nothing of the crown is on screen — wake React only if one appears.
+    if (!dy) {
+      if (prev.dynasty) this.scheduleData();
+      return;
+    }
+    if (
+      prev.dynasty !== next.dynasty ||
+      prev.realm !== next.realm ||
+      prev.armies !== next.armies ||
+      prev.battles !== next.battles ||
+      prev.wars !== next.wars ||
+      prev.peaceOffers !== next.peaceOffers ||
+      prev.sieges !== next.sieges ||
+      Math.floor(prev.day) !== Math.floor(next.day)
+    )
+      this.scheduleData();
+  }
+
+  /** ArmyInfo.name is delta-only ("" = unchanged): keep our own cache and fill it back. */
+  private fillNames(list: ArmyInfo[]): void {
+    for (const a of list) {
+      if (a.name) this.names.set(a.id, a.name);
+      else {
+        const n = this.names.get(a.id);
+        if (n) a.name = n;
+      }
+    }
+  }
+
+  /** Active battles + the ones that just ended (sent once): keep ended ones a while for the card. */
+  private mergeBattles(list: BattleInfo[], day: number): BattleInfo[] {
+    for (const b of list) this.battleCache.set(b.id, b);
+    for (const [id, b] of this.battleCache)
+      if (b.state === "ended" && day - (b.startDay + b.days) > ENDED_BATTLE_KEEP_DAYS && id !== this.battleOpen) this.battleCache.delete(id);
+    return [...this.battleCache.values()].sort((a, b) => a.id - b.id);
+  }
+
+  private onEvent(e: ChronicleEvent): void {
+    const dy = this.data.dynasty;
+    if (!dy || dy.status !== "ruling") return;
+    // GDD §5 "Seguir o herdeiro": the player's realm split (secession / collapse of our polity).
+    if ((e.type === "secession" || e.type === "collapse") && e.lineages.includes(dy.lineageId) && e.actors.includes(dy.polityId)) {
+      const options = e.actors
+        .filter((id) => id && id !== dy.polityId)
+        .map((id) => ({ polityId: id, name: e.actorNames[e.actors.indexOf(id)] ?? "" }));
+      if (options.length) {
+        this.heir = { eventId: e.id, options, expiresDay: e.day + HEIR_DAYS };
+        this.bumpView();
+      }
+    }
+  }
+
+  private onAlert(a: WarAlert): void {
+    const sfx: Partial<Record<WarAlert["kind"], SfxName>> = {
+      armyArrived: "armyArrived",
+      battleStarted: "battleStart",
+      siegeStarted: "siegeBegin",
+      besieged: "siegeBegin",
+      colonistsArrived: "colonists",
+    };
+    const name = sfx[a.kind];
+    if (name) this.bus.emit("sfx", { name });
+    // Starvation is voiced by its notice card (and the strip reads "Sem comida"): no second ink note.
+  }
+
+  // ------------------------------------------------------------------ queries
+
+  /** The player's units (armies + colonists), by id. */
+  own(): ArmyInfo[] {
+    const p = this.player;
+    if (!p) return [];
+    return this.data.armies.filter((a) => a.polityId === p);
+  }
+
+  army(id: ArmyId): ArmyInfo | undefined {
+    return id ? this.data.armies.find((a) => a.id === id) : undefined;
+  }
+
+  battle(id: BattleId): BattleInfo | undefined {
+    return id ? (this.data.battles.find((b) => b.id === id) ?? this.battleCache.get(id)) : undefined;
+  }
+
+  /** The side of a battle the player fights on (null = not ours). */
+  sideOf(b: BattleInfo): "attacker" | "defender" | null {
+    const p = this.player;
+    if (!p) return null;
+    if (b.attacker.polityIds.includes(p)) return "attacker";
+    if (b.defender.polityIds.includes(p)) return "defender";
+    return null;
+  }
+
+  warWith(polity: PolityId): WarInfo | undefined {
+    const p = this.player;
+    return this.data.wars.find(
+      (w) => (w.attackers.includes(p) && w.defenders.includes(polity)) || (w.defenders.includes(p) && w.attackers.includes(polity)),
+    );
+  }
+
+  /** The player's armies that are fighting now (Astrolábio cap, music). */
+  fighting(): boolean {
+    for (const b of this.data.battles) if (b.state === "fighting" && this.sideOf(b)) return true;
+    return false;
+  }
+
+  /** Hostile and seen (or ours): what the HUD may show of a unit. */
+  visible(a: ArmyInfo): boolean {
+    return a.polityId === this.player || a.seen;
+  }
+
+  // ------------------------------------------------------------------ view state
+
+  /** Select the band's camp (a band dynasty moves its camp, GDD §0 "M1 sem dinastia"). */
+  selectCamp(settlementId: SettlementId): void {
+    if (this.selected) this.deselect();
+    if (settlementId === this.camp) return;
+    this.camp = settlementId;
+    this.campTarget = null;
+    if (settlementId) this.bus.emit("sfx", { name: "armySelect" });
+    this.bumpView();
+  }
+
+  /**
+   * Mark (or clear) the camp's destination. With `from` (the camp), a straight two-point preview is
+   * drawn by the route layer like an army's (the band walk is not HPA*-planned: M1 camp walk).
+   */
+  setCampTarget(t: { lon: number; lat: number } | null, from?: { lon: number; lat: number; kmPerDay: number; day: number }): void {
+    const had = this.campTarget !== null;
+    this.campTarget = t;
+    if (t && from) {
+      const km = Math.hypot((t.lon - from.lon) * Math.cos((from.lat * Math.PI) / 180), t.lat - from.lat) * 111.2;
+      const eta = Math.max(1, Math.round(km / from.kmPerDay));
+      this.bus.emit("routePreview", {
+        plan: {
+          ok: true,
+          points: [
+            [from.lon, from.lat],
+            [t.lon, t.lat],
+          ],
+          pointKm: [0, km],
+          segments: [{ fromKm: 0, toKm: km, kind: "march" }],
+          totalKm: km,
+          etaDays: eta,
+          arriveDay: from.day + eta,
+        },
+      });
+      this.bus.emit("sfx", { name: "routeDraw" });
+    } else if (had) this.bus.emit("routePreview", { plan: null });
+    this.bumpView();
+  }
+
+  select(id: ArmyId, opts: { quiet?: boolean } = {}): void {
+    if (id === this.selected) return;
+    if (this.camp) {
+      this.camp = 0;
+      this.campTarget = null;
+    }
+    this.selected = id;
+    this.clearPreview();
+    this.moveMode = false;
+    this.bus.emit("armySelect", { armyId: id });
+    if (id && !opts.quiet) this.bus.emit("sfx", { name: "armySelect" });
+    this.bumpView();
+  }
+
+  deselect(): void {
+    if (this.camp) {
+      this.camp = 0;
+      if (this.campTarget) this.bus.emit("routePreview", { plan: null });
+      this.campTarget = null;
+      this.moveMode = false;
+      this.bumpView();
+    }
+    if (!this.selected && !this.preview && !this.moveMode) return;
+    this.selected = 0;
+    this.moveMode = false;
+    this.expanded = false;
+    this.clearPreview();
+    this.bus.emit("armySelect", { armyId: 0 });
+    this.bumpView();
+  }
+
+  /** Select the next own unit after the current one (key E, "Hostes" button). */
+  selectNext(): ArmyInfo | null {
+    const own = this.own();
+    if (!own.length) return null;
+    const i = own.findIndex((a) => a.id === this.selected);
+    const next = own[(i + 1) % own.length];
+    this.select(next.id);
+    return next;
+  }
+
+  setMoveMode(on: boolean): void {
+    if (this.moveMode === on) return;
+    this.moveMode = on;
+    this.bumpView();
+  }
+
+  /** "Erguer hoste" on the realm card: the city chosen (0 = closed) and the men on the slider. */
+  raiseFor: SettlementId = 0;
+  raiseMen = 2000;
+
+  setRaise(settlementId: SettlementId, men?: number): void {
+    if (this.raiseFor === settlementId && (men === undefined || men === this.raiseMen)) return;
+    this.raiseFor = settlementId;
+    if (men !== undefined) this.raiseMen = men;
+    this.bumpView();
+  }
+
+  setExpanded(on: boolean): void {
+    if (this.expanded === on) return;
+    this.expanded = on;
+    this.bumpView();
+  }
+
+  openBattle(id: BattleId): void {
+    if (this.battleOpen === id) return;
+    this.battleOpen = id;
+    this.bumpView();
+  }
+
+  closeBattle(): void {
+    if (!this.battleOpen) return;
+    this.battleOpen = 0;
+    this.bumpView();
+  }
+
+  setHeir(h: HeirChoice | null): void {
+    this.heir = h;
+    this.bumpView();
+  }
+
+  clearPreview(): void {
+    this.previewSeq++;
+    this.previewPending = false;
+    if (!this.preview) return;
+    this.preview = null;
+    this.bus.emit("routePreview", { plan: null });
+    this.bumpView();
+  }
+
+  /** Ask for a route preview of the selected unit to (lon, lat); draws it when it arrives. */
+  async requestPreview(toLon: number, toLat: number, clamped: boolean): Promise<Preview | null> {
+    const id = this.selected;
+    if (!id) return null;
+    const seq = ++this.previewSeq;
+    this.previewPending = true;
+    this.bumpView();
+    let plan: RoutePlan;
+    try {
+      plan = this.fake ? await this.fake.route(id, toLon, toLat) : await this.queryRoute(id, toLon, toLat);
+    } catch {
+      plan = { ok: false, reason: ORDER_REJECT_TEXT.unreachable, points: [], pointKm: [], segments: [], totalKm: 0, etaDays: 0, arriveDay: 0 };
+    }
+    if (seq !== this.previewSeq || this.selected !== id) return null;
+    this.previewPending = false;
+    if (!plan.ok) {
+      this.preview = null;
+      this.bus.emit("routePreview", { plan: null });
+      this.bumpView();
+      return null;
+    }
+    this.preview = { armyId: id, toLon, toLat, plan, clamped };
+    this.bus.emit("routePreview", { plan });
+    this.bus.emit("sfx", { name: "routeDraw" });
+    this.bumpView();
+    return this.preview;
+  }
+
+  /** Last ink note under the order bar (rejections, hints); fades after a while. */
+  say(text: string, tone: InkNote["tone"] = "ink", ms = 3200): void {
+    this.note = { id: ++this.noteSeq, text, tone };
+    if (this.noteTimer) clearTimeout(this.noteTimer);
+    this.noteTimer = setTimeout(() => {
+      this.note = null;
+      this.bumpView();
+    }, ms);
+    this.bumpView();
+  }
+
+  // ------------------------------------------------------------------ orders
+
+  /**
+   * Send an order (real: SimClient.order — GameRoot's bus "order" path is not used so the result
+   * comes back to the caller; the bus still sees "orderResult"). Rejections write the pt-BR ink note
+   * and play orderRejected; `okSfx` (default orderGiven) plays on success.
+   */
+  async submit(order: Order, okSfx: SfxName | null = "orderGiven"): Promise<OrderResult> {
+    let r: OrderResult;
+    if (this.fake) r = await this.fake.submit(order);
+    else if (this.sim) r = await this.sim.order(order);
+    else r = { seq: 0, ok: false, reason: "invalid", beforeDay: 0 };
+    if (r.ok) {
+      if (okSfx) this.bus.emit("sfx", { name: okSfx });
+    } else {
+      this.bus.emit("sfx", { name: "orderRejected" });
+      this.say(ORDER_REJECT_TEXT[r.reason ?? "invalid"] ?? ORDER_REJECT_TEXT.invalid, "vermilion");
+    }
+    return r;
+  }
+
+  private async queryRoute(armyId: ArmyId, toLon: number, toLat: number): Promise<RoutePlan> {
+    const sim = this.sim;
+    if (!sim) throw new Error("no sim");
+    const r = await sim.query({ kind: "route", armyId, toLon, toLat });
+    if (r.kind !== "route") throw new Error("bad answer");
+    return r.plan;
+  }
+
+  // ------------------------------------------------------------------ subscriptions
+
+  private scheduleData(): void {
+    if (this.dataTimer) return;
+    this.dataTimer = setTimeout(() => {
+      this.dataTimer = null;
+      this.dataVersion++;
+      for (const fn of this.dataFns) fn();
+    }, DATA_NOTIFY_MS);
+  }
+
+  bumpView(): void {
+    this.viewVersion++;
+    for (const fn of this.viewFns) fn();
+  }
+
+  subscribeData = (fn: () => void) => {
+    this.dataFns.add(fn);
+    return () => this.dataFns.delete(fn);
+  };
+  subscribeView = (fn: () => void) => {
+    this.viewFns.add(fn);
+    return () => this.viewFns.delete(fn);
+  };
+}
+
+const stores = new WeakMap<Bus, CrownStore>();
+
+export function attachCrown(bus: Bus): CrownStore {
+  let s = stores.get(bus);
+  if (!s) {
+    s = new CrownStore(bus);
+    stores.set(bus, s);
+  }
+  return s;
+}
+
+const zero = () => 0;
+
+export function useCrownData(store: CrownStore): number {
+  return useSyncExternalStore(store.subscribeData, () => store.dataVersion, zero);
+}
+
+export function useCrownView(store: CrownStore): number {
+  return useSyncExternalStore(store.subscribeView, () => store.viewVersion, zero);
+}

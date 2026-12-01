@@ -188,6 +188,15 @@ export class SocietyEngine {
   private readonly arrFront = new Float64Array(MAX_POLITY_ID + 1);
   private readonly arrPick = new Int32Array(MAX_POLITY_ID + 1);
   private readonly arrPickK = new Float64Array(MAX_POLITY_ID + 1);
+  // ---- M2 (sim-war bridge, docs/M2-SPEC.md §2.2) ----
+  /** Polities governed by the player: society stops initiating conquest/colony/absorption for them. */
+  readonly playerCtl = new Set<number>();
+  /** M2 wars replace the M1 instant conquest() stamp once a dynasty rules. */
+  warsEnabled = false;
+  /** Loyalty-equation war terms (weariness, own garrison), installed by the war module. */
+  warTerms: ((polity: number, settlement: number, cell: number) => number) | null = null;
+  /** City focus capacity multiplier (Crescer ×1.1), installed by the war module. */
+  capFocus: ((settlement: number) => number) | null = null;
   /** Harness counters (not part of the contract). */
   readonly arrivalStats = { spawned: 0, inside: 0, outside: 0, far: 0, insideInterior: 0 };
 
@@ -1048,7 +1057,7 @@ export class SocietyEngine {
     for (let i = 0; i < mobiles.length; i++) {
       const s = mobiles[i];
       if (!s.mobile || !s.alive) continue;
-      if (!s.trek && day >= s.nextRoam) {
+      if (!s.trek && day >= s.nextRoam && !(this.playerCtl.size && this.playerCtl.has(s.polity))) {
         const rng = this.rngFor("roam", s.id, day);
         s.nextRoam = day + rng.int(55, 125);
         let bestF = -1;
@@ -1173,7 +1182,8 @@ export class SocietyEngine {
       if (!winner || winner.died || !owner || owner.died || winner.stage === "band") return; // bands take no towns
       if (owner.capital === s) {
         // A small polity whose capital falls under a stronger crown is absorbed whole.
-        if (owner.settlements.length <= T.ABSORB_MAX_SETTLEMENTS && POLITY_STAGE_INDEX[winner.stage] > POLITY_STAGE_INDEX[owner.stage]) {
+        // M2: the player's realm is never absorbed peacefully (Decision 11).
+        if (!this.playerCtl.has(owner.id) && owner.settlements.length <= T.ABSORB_MAX_SETTLEMENTS && POLITY_STAGE_INDEX[winner.stage] > POLITY_STAGE_INDEX[owner.stage]) {
           absorbed.push([owner, winner]);
         }
         return;
@@ -1260,7 +1270,8 @@ export class SocietyEngine {
           0.8 * T.CULTURE_LOYALTY_WEIGHT * this.cultDist(s.culture, p.culture) -
           0.5 * p.overext -
           span +
-          linked;
+          linked +
+          (this.warTerms ? this.warTerms(p.id, s.id, s.cell) : 0);
         const eq = T.LOYALTY_EQ_BASE + T.LOYALTY_EQ_GAIN * (d - 1.5);
         s.loyalty = clamp(s.loyalty + (eq - s.loyalty) * T.LOYALTY_RATE, 0, 100);
         if (s.loyalty < T.LOYALTY_LOW) {
@@ -1444,7 +1455,7 @@ export class SocietyEngine {
     this.foundSettlements(day, year, rng);
     this.governance(day, year, rng);
     this.absorption(day, year, rng);
-    this.conquest(day, rng);
+    if (!this.warsEnabled) this.conquest(day, rng);
     this.refreshAlive();
     this.birthsExodus(day, year, rng);
     this.birthsUnion(day, year, rng);
@@ -1529,6 +1540,8 @@ export class SocietyEngine {
           capPop = Math.max(260, f3 * T.FOOD_PEOPLE * era * T.STAGE_SQRT[s.stage] * capMult * (lumeHeld ? 1.12 : 1));
           r = T.GROWTH_R;
         }
+        // M2 city focus Crescer: capacity ×1.1 (GDD §6); the hook exists only once a dynasty rules.
+        if (this.capFocus) capPop *= this.capFocus(s.id);
         s.cap = capPop;
         let pop = s.pop + r * s.pop * (1 - s.pop / capPop);
         if (pop > capPop) pop -= (pop - capPop) * T.FAMINE_SHRINK * 4;
@@ -1870,7 +1883,7 @@ export class SocietyEngine {
   private conquest(day: number, rng: Rng): void {
     const list = this.alive.slice();
     for (const q of list) {
-      if (q.died || !q.capital || q.vigor < T.CONQUEST_MIN_VIGOR) continue;
+      if (q.died || !q.capital || q.vigor < T.CONQUEST_MIN_VIGOR || this.playerCtl.has(q.id)) continue;
       const qFrag = this.polFrag[q.id];
       // In the fragmented cluster chiefdoms war over their neighbours too (turnover of the mosaic).
       const warlike = qFrag >= T.FRAG_WAR_MIN && this.density[q.capital.cell] >= T.DENSE_CLASS;
@@ -1937,6 +1950,7 @@ export class SocietyEngine {
   private absorption(day: number, year: number, rng: Rng): void {
     for (const p of this.alive) {
       if (p.died || !p.capital || p.settlements.length > T.ABSORB_SMALL || POLITY_STAGE_INDEX[p.stage] > 3) continue;
+      if (this.playerCtl.size && this.playerCtl.has(p.id)) continue;
       if ((day - p.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS || p.settlements.some((s) => s.mobile)) continue;
       // Roll first (the odds below never exceed ABSORB_CHANCE × 1.3): most years nothing happens,
       // so the O(alive) search for an overlord is skipped (yearly budget with ~390 crowns).
@@ -1947,6 +1961,7 @@ export class SocietyEngine {
       let bestScore = 0;
       for (const q of this.alive) {
         if (q === p || q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < Math.max(2, POLITY_STAGE_INDEX[p.stage])) continue;
+        if (this.playerCtl.size && this.playerCtl.has(q.id)) continue;
         if (q.pop < p.pop * T.ABSORB_RATIO || q.overext > 0.6) continue;
         const absorbKm = T.ABSORB_KM * (1 - T.FRAG_RANGE * this.polFrag[q.id]);
         // Cheap latitude gate before the great-circle distance (most pairs are far apart).
@@ -2335,17 +2350,19 @@ export class SocietyEngine {
       if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
       const ready = low.filter((s) => s.lowMonths >= T.LOYALTY_LOW_MONTHS);
       if (!ready.length) continue;
-      // Flood-fill: restless settlements within reach of each other form one group.
+      // Flood-fill: restless settlements within reach of each other form one group. In polis land
+      // (rugged × dense) a rising takes only its own valley: city-states, not leagues.
       const groups: Settlement[][] = [];
       const seen = new Set<number>();
       for (const s of ready) {
         if (seen.has(s.id)) continue;
         const grp = [s];
         seen.add(s.id);
+        const reachKm = this.rugged[s.cell] * this.density[s.cell] > T.POLIS_MIN ? T.POLIS_GROUP_KM : T.SECESSION_GROUP_KM;
         for (let k = 0; k < grp.length; k++) {
           for (const o of ready) {
             if (seen.has(o.id)) continue;
-            if (kmBetween(grp[k].lon, grp[k].lat, o.lon, o.lat) <= T.SECESSION_GROUP_KM) {
+            if (kmBetween(grp[k].lon, grp[k].lat, o.lon, o.lat) <= reachKm) {
               seen.add(o.id);
               grp.push(o);
             }
@@ -2355,10 +2372,11 @@ export class SocietyEngine {
       }
       groups.sort((a, b) => b.reduce((s, x) => s + x.pop, 0) - a.reduce((s, x) => s + x.pop, 0));
       const grp = groups[0];
-      // Restless neighbours (loyalty < 40, close to the group) join the rising.
+      // Restless neighbours (loyalty < 40, close to the group) join the rising (polis: its valley only).
+      const joinKm = this.rugged[grp[0].cell] * this.density[grp[0].cell] > T.POLIS_MIN ? T.POLIS_GROUP_KM : 160;
       for (const s of m.settlements) {
         if (s === m.capital || grp.includes(s) || s.loyalty >= 40) continue;
-        if (grp.some((x) => kmBetween(x.lon, x.lat, s.lon, s.lat) <= 160)) grp.push(s);
+        if (grp.some((x) => kmBetween(x.lon, x.lat, s.lon, s.lat) <= joinKm)) grp.push(s);
       }
       const gpop = grp.reduce((s, x) => s + x.pop, 0);
       const room = clamp(this.roomLeft(grp[0].cell) / this.classRoom(grp[0].cell)[1], 0, 1);
@@ -2591,7 +2609,7 @@ export class SocietyEngine {
     const g = this.world.grid;
     const list = this.alive.slice();
     for (const m of list) {
-      if (m.died || !m.capital || POLITY_STAGE_INDEX[m.stage] < 2) continue;
+      if (m.died || !m.capital || POLITY_STAGE_INDEX[m.stage] < 2 || (this.playerCtl.size && this.playerCtl.has(m.id))) continue;
       if (this.alive.length >= T.MAX_ALIVE - T.COLONY_ROOM) return;
       if ((day - m.lastColony) / DAYS_PER_YEAR < T.COLONY_COOLDOWN_YEARS) continue;
       let pressured = 0;
@@ -3515,12 +3533,15 @@ export class SocietyEngine {
   }
 
   drainEvents(): ChronicleEvent[] {
+    // M2 drains every day while breakpoints are set: never allocate when nothing is pending.
+    if (!this.pendingEvents.length) return NO_EVENTS;
     const e = this.pendingEvents;
     this.pendingEvents = [];
     return e;
   }
 
   drainTransfers(): TransferFx[] {
+    if (!this.pendingTransfers.length) return NO_TRANSFERS;
     const t = this.pendingTransfers;
     this.pendingTransfers = [];
     return t;
@@ -3638,6 +3659,234 @@ export class SocietyEngine {
     };
   }
 
+  // =============================================================================================
+  // M2 bridge hooks (sim-war, docs/M2-SPEC.md §2.2). Additive: none of these run in M1/spectator
+  // mode unless a war/crown module calls them. society/bridge.ts wraps them as SocietyBridge.
+  // =============================================================================================
+
+  /** Live settlement by id (null if gone). */
+  liveSettlement(id: number): Settlement | null {
+    const s = this.setlById.get(id);
+    return s && s.alive ? s : null;
+  }
+
+  livePolity(id: number): Polity | null {
+    const p = this.pol.get(id);
+    return p && !p.died ? p : null;
+  }
+
+  /** Settlement whose cell this is (0 = none). */
+  settlementOnCell(cell: number): number {
+    const id = this.occ[cell];
+    if (!id) return 0;
+    const s = this.setlById.get(id);
+    return s && s.alive ? id : 0;
+  }
+
+  /** Every live settlement in list order (economy scans; no allocation). */
+  forEachSettlement(fn: (s: Settlement) => void): void {
+    const setl = this.setl;
+    for (let i = 0; i < setl.length; i++) {
+      const s = setl[i];
+      if (s.alive) fn(s);
+    }
+  }
+
+  /** The settlement (and, with `withBasin`, its basin cells) change hands (siege fell / peace cession). */
+  transferSettlementTo(id: number, to: number, day: number, withBasin: boolean, basinDays: number, scratch: Int32Array): boolean {
+    const s = this.liveSettlement(id);
+    const winner = this.livePolity(to);
+    if (!s || !winner || s.polity === to || s.mobile) return false;
+    const from = this.pol.get(s.polity);
+    let n = 0;
+    if (withBasin && from) n = this.world.field.basin(s.cell, from.id, basinDays, scratch);
+    const at = { lon: s.lon, lat: s.lat, name: s.name };
+    this.moveSettlement(s, winner);
+    if (n > 0) this.world.field.assign(scratch, n, to, 35);
+    else this.world.field.assign([s.cell], 1, to, 35);
+    this.emitDirty = true;
+    this.classDirty = true;
+    this.aggregate(winner);
+    if (from && !from.died) {
+      if (!from.settlements.length) {
+        this.polityEnds(from, day, winner, at);
+        this.refreshAlive();
+      } else this.aggregate(from);
+    }
+    return true;
+  }
+
+  addSettlementPop(id: number, delta: number): void {
+    const s = this.liveSettlement(id);
+    if (!s) return;
+    s.pop = Math.max(1, s.pop + delta);
+    const p = this.pol.get(s.polity);
+    if (p && !p.died) this.aggregate(p);
+  }
+
+  addSettlementLoyalty(id: number, delta: number): void {
+    const s = this.liveSettlement(id);
+    if (s) s.loyalty = clamp(s.loyalty + delta, 0, 100);
+  }
+
+  addPolityLegitimacy(id: number, delta: number): void {
+    const p = this.livePolity(id);
+    if (p) p.legitimacy = clamp(p.legitimacy + delta, 0, 100);
+  }
+
+  spendPolityLume(id: number, amount: number): boolean {
+    const p = this.livePolity(id);
+    if (!p || p.lume < amount) return false;
+    p.lume -= amount;
+    return true;
+  }
+
+  /** Colonists: an aldeia of `polity` at `cell` with M1 placement rules (0 if the land refuses it). */
+  foundSettlementAt(polity: number, cell: number, pop: number, day: number): number {
+    const p = this.livePolity(polity);
+    const g = this.world.grid;
+    if (!p || !g.playable[cell] || this.blocked[cell] || g.land[cell] < 140 || !this.freeAround(cell, 1)) return 0;
+    const owner = this.world.field.owner[cell];
+    if (owner !== 0 && owner !== polity) return 0;
+    const s = this.addSettlement(p, simLonOf(cell), simLatOf(cell), Math.max(1, pop), day, false);
+    this.world.field.assign([s.cell], 1, p.id, 30);
+    this.aggregate(p);
+    return s.id;
+  }
+
+  /** moveCamp order: the band camp walks to (lon, lat) and settles its home there. */
+  setCampTarget(id: number, lon: number, lat: number): void {
+    const s = this.liveSettlement(id);
+    if (!s || !s.mobile) return;
+    s.tLon = lon;
+    s.tLat = lat;
+    s.homeLon = lon;
+    s.homeLat = lat;
+    s.trek = 0;
+  }
+
+  setPlayerControlled(polity: number, on: boolean): void {
+    if (on) this.playerCtl.add(polity);
+    else this.playerCtl.delete(polity);
+  }
+
+  /** Legitimacy 0..100 of a live polity (economy: Autoridade term). */
+  legitimacyOf(polity: number): number {
+    return this.pol.get(polity)?.legitimacy ?? 0;
+  }
+
+  /** Overextension of a live polity (economy: Autoridade term). */
+  overextOf(polity: number): number {
+    return this.pol.get(polity)?.overext ?? 0;
+  }
+
+  /**
+   * War LOD (§2.14): ONE M1 conquest() roll of `attacker` against `defender` — the yearly M1 odds
+   * (CONQUEST_CHANCE × (vigor − 1) × 4, ×(1 + FRAG_WAR × frag) in the warlike cluster), the M1 target
+   * rules (pop ratio, size, shared border) and the M1 transfer (stamp, polityEnd). Seeded per
+   * (attacker, defender, day). Returns true if land changed hands.
+   */
+  abstractConquestRoll(attacker: number, defender: number, day: number): boolean {
+    const q = this.livePolity(attacker);
+    const p = this.livePolity(defender);
+    if (!q || !p || !q.capital || !p.capital || q === p) return false;
+    if (p.settlements.length > T.CONQUEST_MAX_SETTLEMENTS || p.settlements.some((x) => x.mobile)) return false;
+    if (POLITY_STAGE_INDEX[p.stage] > POLITY_STAGE_INDEX[q.stage] || q.pop < p.pop * T.CONQUEST_RATIO) return false;
+    const qFrag = this.polFrag[q.id];
+    const warlike = qFrag >= T.FRAG_WAR_MIN && this.density[q.capital.cell] >= T.DENSE_CLASS;
+    const rng = this.rngFor("abstractConquest", attacker, defender, day);
+    if (!rng.chance(T.CONQUEST_CHANCE * Math.max(0, q.vigor - 1) * 4 * (warlike ? 1 + T.FRAG_WAR * qFrag : 1))) return false;
+    const cells: number[] = [];
+    this.collectCells(p, cells);
+    if (!cells.length || !this.touches(cells, q.id)) return false;
+    q.lastConquest = day;
+    const at = this.placeOf(p);
+    for (const s of p.settlements.slice()) this.moveSettlement(s, q);
+    this.world.field.assign(cells, cells.length, q.id, 35);
+    const ev = this.polityEnds(p, day, q, at);
+    this.pendingTransfers.push({
+      kind: "stamp",
+      day,
+      polityId: q.id,
+      fromIds: [p.id],
+      lon: at.lon,
+      lat: at.lat,
+      radiusKm: Math.round(Math.sqrt(cells.length / 3.14159) * 39 + 20),
+      eventId: ev.id,
+    });
+    this.aggregate(q);
+    this.emitDirty = true;
+    this.refreshAlive();
+    return true;
+  }
+
+  /** An M2 Chronicle event (id allocated here so ids stay monotonic; recorded in polity/lineage history). */
+  emitExternal(e: Omit<ChronicleEvent, "id">): number {
+    const ev: ChronicleEvent = { ...e, id: this.nextEvent++, title: fitTitle(e.title) };
+    this.pendingEvents.push(ev);
+    for (const id of e.actors) {
+      const a = this.pol.get(id);
+      if (!a) continue;
+      a.events.unshift(ev.id);
+      if (a.events.length > 20) a.events.length = 20;
+    }
+    for (const l of e.lineages) {
+      const ls = this.lin(l);
+      ls.events++;
+      this.milestone(ls, ev);
+    }
+    return ev.id;
+  }
+
+  pushTransferFx(fx: TransferFx): void {
+    this.pendingTransfers.push(fx);
+  }
+
+  /** A pt-BR-flavoured place name near a cell: the nearest settlement's name, else a land word. */
+  placeNameAt(cell: number): string {
+    const g = this.world.grid;
+    const lon = simLonOf(cell);
+    const lat = simLatOf(cell);
+    let best: Settlement | null = null;
+    let bestKm = 160;
+    for (const s of this.setl) {
+      if (!s.alive) continue;
+      const dLat = s.lat - lat;
+      if (dLat > 2 || dLat < -2) continue;
+      const km = kmBetween(lon, lat, s.lon, s.lat);
+      if (km < bestKm) {
+        bestKm = km;
+        best = s;
+      }
+    }
+    const root = best ? best.name : landNameish(this, lon, lat);
+    const h = Math.imul(cell, 2654435761) >>> 0;
+    const t = g.terrain[cell];
+    const pick = (a: readonly string[]) => a[h % a.length];
+    if (g.river[cell] >= 5) return pick([`Vau de ${root}`, `Margens de ${root}`, `Vau ${VAU_ADJ[(h >>> 8) % VAU_ADJ.length]}`]);
+    if (t === TERRAIN.mountain) return pick([`Passo de ${root}`, `Garganta de ${root}`]);
+    if (t === TERRAIN.hills) return pick([`Colinas de ${root}`, `Outeiro de ${root}`]);
+    if (t === TERRAIN.forest) return pick([`Mata de ${root}`, `Bosque de ${root}`]);
+    if (t === TERRAIN.marsh) return `Brejos de ${root}`;
+    if (t === TERRAIN.desert) return pick([`Areias de ${root}`, `Dunas de ${root}`]);
+    if (g.coastKm[cell] < 25) return pick([`Praia de ${root}`, `Enseada de ${root}`]);
+    return best && bestKm < 25 ? pick([`Muros de ${root}`, `Campos de ${root}`]) : pick([`Campos de ${root}`, `Planície de ${root}`]);
+  }
+
+  /** A procedural word in the polity's language (house names, rulers, hosts). */
+  polityWord(polity: number, seed: number): string {
+    const p = this.pol.get(polity);
+    const c = p ? this.cultureById.get(p.culture) : undefined;
+    if (!c) return "Sem-Nome";
+    return word(c.lang, `m2:${seed}`);
+  }
+
+  /** Short name of a polity ("Toruma"); "" if unknown. */
+  shortNameOf(polity: number): string {
+    const p = this.pol.get(polity);
+    return p ? short(p) : "";
+  }
+
   checksum(h0: number): number {
     let h = fnv(h0, this.alive.length);
     for (const p of this.alive) {
@@ -3687,6 +3936,9 @@ const MILESTONE_TYPE_CAP: Partial<Record<ChronicleEventType, number>> = {
   cultureSplit: 1,
 };
 const MILESTONE_KEEP = 24;
+/** Shared empty drains (never mutated by readers: Simulation only iterates them). */
+const NO_EVENTS: ChronicleEvent[] = [];
+const NO_TRANSFERS: TransferFx[] = [];
 /** Milestones shown on the folio. */
 const MILESTONE_SHOW = 14;
 
@@ -3704,6 +3956,8 @@ const EMIT_POWER = [25, 45, 80, 130, 150, 150, 150, 150];
 function short(p: Polity): string {
   return p.style === "colony" && !p.root.startsWith("Nova ") ? `Nova ${p.root}` : p.root;
 }
+
+const VAU_ADJ = ["Cinzento", "Fundo", "Largo", "Antigo", "das Pedras", "dos Juncos"];
 
 function landNameish(e: SocietyEngine, lon: number, lat: number): string {
   return regionLanguage(lon, lat, e.loreSeed).name(`land:${Math.round(lon / 8)}:${Math.round(lat / 8)}`);

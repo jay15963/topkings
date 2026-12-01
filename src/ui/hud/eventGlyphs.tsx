@@ -36,6 +36,19 @@ const KNOWN: ReadonlySet<string> = new Set<ChronicleEventType>([
   "lacuna",
   "minguante",
   "silence",
+  "dynastyFounded",
+  "rulerDied",
+  "rulerCrowned",
+  "heirFollowed",
+  "lineageExtinct",
+  "warDeclared",
+  "peace",
+  "battle",
+  "siegeBegan",
+  "siegeFell",
+  "siegeLifted",
+  "colonyFounded",
+  "prodigy",
 ]);
 
 export function isEventKind(kind: string | undefined): kind is ChronicleEventType {
@@ -52,6 +65,8 @@ const STAR = "M0 -10.5 L2.2 -2.6 L10 0 L2.2 2.6 L0 10.5 L-2.2 2.6 L-10 0 L-2.2 -
 export function EventGlyph({ kind, category = "distant", paint }: { kind?: string; category?: NoticeCategory; paint: string }): ReactElement {
   const arrival = kind ? ArrivalGlyph(kind, paint) : null;
   if (arrival) return arrival;
+  const crown = kind ? CrownGlyph(kind, paint) : null;
+  if (crown) return crown;
   if (!isEventKind(kind)) return <CategoryGlyph category={kind === "omen" ? "omen" : category} paint={paint} />;
   switch (kind) {
     case "exodus":
@@ -247,6 +262,146 @@ export function EventGlyph({ kind, category = "distant", paint }: { kind?: strin
     default:
       // M2a event types (war, dynasty, sieges…): ui-audio draws their own glyphs (docs/M2-SPEC.md §9).
       return <CategoryGlyph category={category} paint={paint} />;
+  }
+}
+
+const SWORD_A = "M-8.6 -9.2 L-6.4 -9.6 L7.4 4.2 L6.2 5.4 Z";
+const SWORD_B = "M8.6 -9.2 L6.4 -9.6 L-7.4 4.2 L-6.2 5.4 Z";
+const TOWER = "M-5 9 L-5 -4 L-6.4 -4 L-6.4 -8 L-4 -8 L-4 -6 L-1.2 -6 L-1.2 -8 L1.2 -8 L1.2 -6 L4 -6 L4 -8 L6.4 -8 L6.4 -4 L5 -4 L5 9 Z";
+
+/**
+ * M2a "A Coroa" (docs/M2-SPEC.md §9.10): gold-leaf glyphs for the crown's Chronicle events and the
+ * player's war alerts (WarAlert.kind arrives as the notice kind).
+ */
+function CrownGlyph(kind: string, paint: string): ReactElement | null {
+  switch (kind) {
+    case "dynastyFounded":
+      return (
+        <g>
+          <path d={CROWN} fill={paint} />
+          <rect x={-8.4} y={4.4} width={16.8} height={2.6} rx={0.6} fill={paint} />
+          <circle cy={-9.6} r={1.5} fill={paint} />
+          <circle cx={-3} cy={0.4} r={1} fill={DARK} />
+          <circle cx={3} cy={0.4} r={1} fill={DARK} />
+        </g>
+      );
+    case "rulerCrowned":
+      return (
+        <g>
+          <path d={CROWN} fill={paint} transform="translate(0 3)" />
+          <path d="M0 -11 L1 -8.4 L3.6 -8 L1 -7.4 L0 -4.8 L-1 -7.4 L-3.6 -8 L-1 -8.4 Z" fill={paint} />
+        </g>
+      );
+    case "rulerDied":
+      return (
+        <g>
+          <path d="M-6.6 6 C-6.6 -2 -5 -8 0 -8 C5 -8 6.6 -2 6.6 6 L8.4 8 L-8.4 8 Z" fill={paint} />
+          <path d="M0 -8 L0 -10.6" stroke={paint} strokeWidth={1.6} strokeLinecap="round" />
+          <circle cy={9.6} r={1.6} fill={paint} />
+        </g>
+      );
+    case "heirFollowed":
+      return (
+        <g fill="none" stroke={paint} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M-8 9 L-8 0 C-8 -5 -2 -6 4 -6 M1 -9 L5 -6 L1 -3" />
+          <path d={CROWN} fill={paint} stroke="none" transform="translate(3 6) scale(0.45)" />
+        </g>
+      );
+    case "lineageExtinct":
+      return (
+        <g>
+          <path d="M-8 3 L-8.6 -5.4 L-4.2 -1.4 L-1 -6.6 L-2 -1 L-0.4 1 L-1.8 3 Z" fill={paint} />
+          <path d="M1.4 3 L0.6 0.8 L2.6 -1.4 L1.6 -6.6 L4.2 -1.4 L8.6 -5.4 L8 3 Z" fill={paint} opacity={0.7} transform="rotate(14 5 0)" />
+          <path d="M-10 8.4 L10 8.4" stroke={paint} strokeWidth={1} strokeDasharray="1.4 1.6" />
+        </g>
+      );
+    case "warDeclared":
+      return (
+        <g>
+          <path d={SWORD_A} fill={paint} />
+          <path d={SWORD_B} fill={paint} />
+          <path d="M-9.6 3.4 L-4.6 8.4 M9.6 3.4 L4.6 8.4" stroke={paint} strokeWidth={2} strokeLinecap="round" />
+        </g>
+      );
+    case "battle":
+    case "battleStarted":
+      return (
+        <g>
+          <path d="M0 -10.6 L2 -5 L7.6 -7.2 L4.6 -2 L10 1 L4 2.4 L5.4 8.4 L0 4.6 L-5.4 8.4 L-4 2.4 L-10 1 L-4.6 -2 L-7.6 -7.2 L-2 -5 Z" fill={paint} opacity={0.35} />
+          <path d={SWORD_A} fill={paint} />
+          <path d={SWORD_B} fill={paint} />
+        </g>
+      );
+    case "peace":
+      return (
+        <g fill="none" stroke={paint} strokeWidth={1.5} strokeLinecap="round">
+          <path d="M-9 8 C-3 4 3 -2 8 -9" />
+          {[-6, -2, 2, 6].map((x, i) => (
+            <ellipse key={x} cx={x - 1.6} cy={5 - i * 4.2 - 2.6} rx={2.6} ry={1.2} transform={`rotate(${-50} ${x - 1.6} ${5 - i * 4.2 - 2.6})`} fill={paint} stroke="none" />
+          ))}
+          {[-4, 0, 4].map((x, i) => (
+            <ellipse key={x} cx={x + 2.6} cy={6 - i * 4.2} rx={2.6} ry={1.2} transform={`rotate(${-20} ${x + 2.6} ${6 - i * 4.2})`} fill={paint} stroke="none" />
+          ))}
+        </g>
+      );
+    case "siegeBegan":
+    case "siegeStarted":
+    case "besieged":
+      return (
+        <g>
+          <path d={TOWER} fill={paint} />
+          <path d="M-11 9.6 L-8 4 L-5.6 9.6 Z M11 9.6 L8 4 L5.6 9.6 Z" fill={paint} opacity={0.8} />
+          <path d="M-1.4 9 L-1.4 4.6 Q0 3 1.4 4.6 L1.4 9 Z" fill={DARK} opacity={0.7} />
+        </g>
+      );
+    case "siegeFell":
+      return (
+        <g>
+          <path d="M-5 9 L-5 -4 L-6.4 -4 L-6.4 -8 L-4 -8 L-4 -6 L-1.2 -6 L-1.2 -3 L1.4 -1 L0 2 L3 4 L5 1 L5 9 Z" fill={paint} />
+          <rect x={4.4} y={-6.6} width={3} height={2.4} rx={0.4} fill={paint} transform="rotate(24 6 -5)" />
+          <rect x={6.6} y={-1.4} width={2.4} height={2} rx={0.4} fill={paint} transform="rotate(-18 7.6 -0.4)" />
+        </g>
+      );
+    case "siegeLifted":
+      return (
+        <g>
+          <path d={TOWER} fill={paint} opacity={0.85} />
+          <path d="M-10 -1 L-6 -1 M-10 3 L-6 3" stroke={paint} strokeWidth={1.4} strokeLinecap="round" />
+          <path d="M-11 1 L-8.6 -1.6 L-8.6 3.6 Z" fill={paint} />
+        </g>
+      );
+    case "colonyFounded":
+    case "colonistsArrived":
+      return (
+        <g>
+          <path d="M-9 3 L-9 -2 L-4 -6 L1 -2 L1 3 Z" fill={paint} />
+          <path d="M1 0 L9 0 L9 4 L1 4" fill="none" stroke={paint} strokeWidth={1.3} />
+          <circle cx={-5} cy={7} r={2.6} fill="none" stroke={paint} strokeWidth={1.4} />
+          <circle cx={6} cy={7} r={2.6} fill="none" stroke={paint} strokeWidth={1.4} />
+          <path d="M-8 3 L9 3" stroke={paint} strokeWidth={1.2} />
+        </g>
+      );
+    case "armyArrived":
+      return (
+        <g>
+          <path d="M-5 10 L-5 -9.6" stroke={paint} strokeWidth={1.6} strokeLinecap="round" />
+          <path d="M-4.2 -9.4 L8.6 -6.8 L3.4 -4.2 L8.6 -1.6 L-4.2 -1.6 Z" fill={paint} />
+          <path d="M-10 10 L10 10" stroke={paint} strokeWidth={1.2} />
+          <circle cx={-5} cy={10} r={2} fill={paint} />
+        </g>
+      );
+    case "starving":
+      return (
+        <g>
+          <path d="M-7 4 C-7 -3.4 -3.6 -6 0 -6 C3.6 -6 7 -3.4 7 4 L7 6.4 L-7 6.4 Z" fill={paint} opacity={0.4} />
+          <path d="M-7 4 C-7 -3.4 -3.6 -6 0 -6 C3.6 -6 7 -3.4 7 4 L7 6.4 L-7 6.4 Z" fill="none" stroke={paint} strokeWidth={1.4} />
+          <path d="M-2.4 -6.4 L0.6 -0.6 L-1.6 2 L1.4 6.6" fill="none" stroke={DARK} strokeWidth={1.4} strokeLinejoin="round" />
+        </g>
+      );
+    case "prodigy":
+      return <path d="M2 -11 L-6 1 L-0.6 1 L-3 11 L6 -2 L0.6 -2 Z" fill={paint} />;
+    default:
+      return null;
   }
 }
 

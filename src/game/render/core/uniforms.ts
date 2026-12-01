@@ -48,6 +48,9 @@ export function createSharedUniforms(tex: WorldTextures, reducedMotion: boolean)
     uPxAngle: { value: 0.001 },
     uKmPerPixel: { value: 10 },
     uWaterLayer: { value: 0 },
+    // M2a: 24 = UNIT_CLEAR_MAX (render/armies/clearing.ts); the armies layer swaps in its own array.
+    uUnitClear: { value: Array.from({ length: 24 }, () => new THREE.Vector4()) },
+    uUnitClearCount: { value: 0 },
     // M1 hooks: no-op defaults (see contract.ts)
     tSimField: { value: tex1(0, 0, 0, 0) },
     tSimPalette: { value: tex1(0, 0, 0, 0) },

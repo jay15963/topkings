@@ -1,0 +1,131 @@
+/* "Continuar" on the title screen: a gold plate with a red wax seal (≥ 56 px tall). */
+
+.root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 6px 26px 6px 10px;
+  border: 0;
+  border-radius: 32px;
+  cursor: pointer;
+  color: #fff3d0;
+  background:
+    radial-gradient(120% 160% at 25% -10%, rgba(96, 136, 232, 0.38), transparent 58%),
+    linear-gradient(180deg, #213e92 0%, #182f73 55%, #0f1d50 100%);
+  box-shadow:
+    0 0 0 1.5px #d4a94a,
+    0 0 0 3.5px #4d360f,
+    inset 0 0 0 4px rgba(246, 217, 138, 0.25),
+    0 10px 24px rgba(10, 6, 2, 0.55),
+    0 0 30px rgba(246, 217, 138, 0.25);
+  animation: rise 1s cubic-bezier(0.2, 0.9, 0.3, 1.2) 0.6s both;
+  transition:
+    transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1),
+    box-shadow 0.4s ease,
+    filter 0.4s ease;
+}
+
+.root::after {
+  /* a gold glint crossing the plate every few seconds */
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(110deg, transparent 38%, rgba(255, 240, 190, 0.35) 50%, transparent 62%) -200% 0 / 200% 100% no-repeat;
+  animation: glint 5s ease-in-out 2s infinite;
+  pointer-events: none;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.94);
+    filter: blur(3px);
+  }
+}
+
+@keyframes glint {
+  0% {
+    background-position: -200% 0;
+  }
+  40%,
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.root:hover:not(:disabled) {
+  transform: translateY(-2px) scale(1.03);
+  box-shadow:
+    0 0 0 2px #f6d98a,
+    0 0 0 3.5px #4d360f,
+    inset 0 0 0 4px rgba(246, 217, 138, 0.3),
+    0 12px 26px rgba(10, 6, 2, 0.6),
+    0 0 40px rgba(246, 217, 138, 0.45);
+}
+
+.root:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.root:focus-visible {
+  outline: 2px solid #fff1c0;
+  outline-offset: 5px;
+}
+
+.root[data-waiting] {
+  cursor: progress;
+  filter: saturate(0.6) brightness(0.85);
+}
+
+.seal {
+  flex: none;
+  display: grid;
+  place-items: center;
+  filter: drop-shadow(0 3px 3px rgba(40, 6, 0, 0.5));
+  animation: press 0.7s cubic-bezier(0.25, 1.5, 0.5, 1) 1.2s both;
+}
+
+@keyframes press {
+  from {
+    transform: scale(1.6) rotate(-14deg);
+    opacity: 0;
+  }
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.1;
+}
+
+.label {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 21px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: linear-gradient(180deg, #fff8dc 0%, #f6d98a 45%, #d4a94a 78%, #b98a35 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.65));
+}
+
+.line {
+  font-family: var(--font-ink);
+  font-style: italic;
+  font-size: 14px;
+  color: #e9d8b0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .root::after,
+  .seal {
+    animation: none;
+  }
+}

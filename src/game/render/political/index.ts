@@ -6,15 +6,18 @@
  *    distance to the border + wet-edge glow + transfer progress → tPoliticalA;
  *  - the terrain shader paints with them (./glsl.ts: watercolour wash, ink line, hatch, wet edge, crack);
  *  - stamp / crack effects above the ground (./fx.ts) and curved civ labels (./labels.ts).
+ * M2a: the player's realm (SimFeed.playerPolity) gets a gold-leaf inner border and shared borders of
+ * realms at war (SimSnapshot.wars) a vermilion front, both through the palette (./palette.ts setWar).
  * Reads ctx.sim (SimFeed). Dev: `?polfake=1` drives everything from a fake world (./fake.ts) so the look
- * can be built before the simulation exists; `window.__topkingsPolitical` exposes debug triggers.
+ * can be built before the simulation exists; `?warfake=1` adds a fake player realm + wars on the current
+ * borders (real or fake world); `window.__topkingsPolitical` exposes debug triggers (also `war()`).
  * All motion runs on uAnimTime (freezes on pause); fades/eases of view state use real time.
  */
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, RenderLayer, SharedUniforms } from "../core/contract";
-import { FIELD_FLAG, SIM_H, SIM_W, simCellOf, simLatOf, simLonOf, type MapMode, type PolityId } from "../../sim/types";
+import { FIELD_FLAG, SIM_H, SIM_W, simCellOf, simLatOf, simLonOf, type MapMode, type PolityId, type WarInfo } from "../../sim/types";
 import { unproject } from "../core/projection";
-import { FakePolitics } from "./fake";
+import { FakePolitics, pickFakeWars, type FakeWarState } from "./fake";
 import { TransferFxLayer } from "./fx";
 import { inputFromSnapshot, type PoliticalInput } from "./input";
 import { Labels } from "./labels";
@@ -61,6 +64,13 @@ interface DebugApi {
   /** Pause the fake world's own events (debug captures). */
   hold(on: boolean): void;
   state(): Record<string, unknown>;
+  /**
+   * Override the war state (player realm + pairs at war); null = back to the snapshot / ?warfake.
+   * E.g. `__topkingsPolitical.war(12, [[12, 40]])`.
+   */
+  war(player: number, pairs: [number, number][]): void;
+  /** Dev: midpoint (lon, lat) of the shared border of a pair at war (default: the first pair). */
+  front(k?: number): { a: number; b: number; lon: number; lat: number; cells: number } | null;
   /** Owner of the cell at (lon, lat) and its name label's state. */
   probe(lon: number, lat: number): Record<string, unknown>;
 }
@@ -107,6 +117,12 @@ class PoliticalLayer implements RenderLayer {
   private sinceCult = 1e9;
   private minorityIdx = new Map<number, number>();
   private minorityCells = 0;
+  /** M2a war state: latest snapshot wars, the ?warfake pick, a debug override, the latest adjacency scan. */
+  private wars: WarInfo[] | null = null;
+  private warFake = false;
+  private fakeWar: FakeWarState | null = null;
+  private warOverride: FakeWarState | null = null;
+  private warStamp = "";
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -143,10 +159,19 @@ class PoliticalLayer implements RenderLayer {
       fakeArg = null;
     }
     if (fakeArg === "1" || fakeArg === "dense") this.fake = new FakePolitics(ctx.assets, fakeArg === "dense");
+    try {
+      this.warFake = new URLSearchParams(window.location.search).get("warfake") === "1";
+    } catch {
+      this.warFake = false;
+    }
     const api: DebugApi = {
       stamp: (lon, lat) => this.fake?.forceEvent("stamp", lon, lat),
       crack: (lon, lat) => this.fake?.forceEvent("crack", lon, lat),
       hold: (on) => this.fake?.hold(on),
+      war: (player, pairs) => {
+        this.warOverride = player || pairs?.length ? { player: player | 0, pairs: (pairs ?? []).map(([a, b]) => [a | 0, b | 0] as [number, number]) } : null;
+        this.warStamp = "";
+      },
       probe: (lon, lat) => {
         const c = simCellOf(lon, lat);
         const d = this.fields[this.cur].image.data as Uint8Array;
@@ -154,7 +179,35 @@ class PoliticalLayer implements RenderLayer {
         const p = this.ctx.sim.snapshot?.polities.find((q) => q.id === id);
         return { id, name: p?.name ?? null, stage: p?.stage ?? null, label: p?.label ?? null, state: this.labels.debugLabel(id) };
       },
-      state: () => ({ ...this.lastInfo, cult: { built: this.cultBuilt, cells: this.minorityCells, cultures: this.minorityIdx.size, haveBuf: !!this.cultCells }, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo(), palette: this.palette.debugInfo() }),
+      front: (k = 0) => {
+        const src = this.warOverride ?? this.fakeWar;
+        const pr = src?.pairs[k];
+        if (!pr) return null;
+        const d = this.fields[this.cur].image.data as Uint8Array;
+        const own = (c: number) => d[c * 4] + 256 * d[c * 4 + 1];
+        let n = 0;
+        let sx = 0;
+        let sy = 0;
+        for (let y = 0; y < SIM_H; y++) {
+          for (let x = 0; x < SIM_W; x++) {
+            const o = own(y * SIM_W + x);
+            if (o !== pr[0]) continue;
+            const e = own(y * SIM_W + ((x + 1) % SIM_W));
+            const s2 = y + 1 < SIM_H ? own((y + 1) * SIM_W + x) : 0;
+            const w = own(y * SIM_W + ((x + SIM_W - 1) % SIM_W));
+            const nn = y > 0 ? own((y - 1) * SIM_W + x) : 0;
+            if (e === pr[1] || s2 === pr[1] || w === pr[1] || nn === pr[1]) {
+              n++;
+              sx += x;
+              sy += y;
+            }
+          }
+        }
+        if (!n) return { a: pr[0], b: pr[1], lon: 0, lat: 0, cells: 0 };
+        const c = Math.round(sy / n) * SIM_W + Math.round(sx / n);
+        return { a: pr[0], b: pr[1], lon: simLonOf(c), lat: simLatOf(c), cells: n };
+      },
+      state: () => ({ ...this.lastInfo, war: { ...this.palette.warInfo(), fake: this.fakeWar, wars: this.wars?.length ?? 0 }, cult: { built: this.cultBuilt, cells: this.minorityCells, cultures: this.minorityIdx.size, haveBuf: !!this.cultCells }, fake: !!this.fake, vis: this.vis, mode: this.mode, labels: this.labels.debugInfo(), palette: this.palette.debugInfo() }),
     };
     (window as unknown as { __topkingsPolitical?: DebugApi }).__topkingsPolitical = api;
   }
@@ -170,6 +223,7 @@ class PoliticalLayer implements RenderLayer {
     else if (sim.snapshot && sim.version !== this.lastVersion) {
       this.lastVersion = sim.version;
       input = inputFromSnapshot(sim.snapshot);
+      if (sim.snapshot.wars) this.wars = sim.snapshot.wars;
       const fog = sim.snapshot.fog;
       if (fog && fog.length === SIM_W * SIM_H) {
         if (!this.fog) this.fog = new Uint8Array(SIM_W * SIM_H);
@@ -190,10 +244,16 @@ class PoliticalLayer implements RenderLayer {
     if (this.adjPending && this.hasData && this.sinceAdj >= ADJ_MIN_INTERVAL) {
       this.adjPending = false;
       this.sinceAdj = 0;
-      const { pairs, arid } = this.scanAdjacency();
+      const { pairs, arid, area } = this.scanAdjacency();
       this.palette.setAdjacency(pairs, arid);
+      if (this.warFake) {
+        this.fakeWar = pickFakeWars(pairs, area, sim.playerPolity || sim.followPolity, this.fakeWar);
+        this.warStamp = "";
+      }
       this.labels.retint((id) => this.palette.displayColor(id));
     }
+
+    this.syncWar();
 
     // expire transfer slots
     let slotsActive = false;
@@ -333,9 +393,25 @@ class PoliticalLayer implements RenderLayer {
     this.lastInfo = { key: input.key, polities: input.polities.length, transfers: input.transfers.length, flips, ownersChanged };
   }
 
+  /** Player realm + pairs at war → palette (only when they changed). */
+  private syncWar(): void {
+    const sim = this.ctx.sim;
+    const src = this.warOverride ?? (this.warFake ? this.fakeWar : null);
+    const player = src ? src.player : sim.playerPolity;
+    const stamp = src ? `o${player}|${src.pairs.length}|${src === this.fakeWar ? "f" : "d"}` : `s${player}|${sim.version}`;
+    if (stamp === this.warStamp) return;
+    this.warStamp = stamp;
+    const pairs: [number, number][] = [];
+    if (src) pairs.push(...src.pairs);
+    else if (this.wars) {
+      for (const w of this.wars) for (const a of w.attackers) for (const d of w.defenders) pairs.push([a, d]);
+    }
+    this.palette.setWar(player, pairs, this.u.uAnimTime.value);
+  }
+
   /**
-   * Culture-tagged copy of the current field for the Culturas mode: R/G owner and A flags as-is plus bit
-   * 128, B = index (1..255) of the minority culture on that cell (its culture is not the owner's), 0 none.
+   * Culture-tagged copy of the current field for the Culturas mode: R/G owner and A flags as-is plus bits
+   * core|frontier (6, never set together by the sim), B = index (1..255) of the minority culture on that cell (its culture is not the owner's), 0 none.
    * Index → colour goes to palette row 255. Indices stay stable while their culture is present.
    */
   private buildCulture(): void {
@@ -356,7 +432,7 @@ class PoliticalLayer implements RenderLayer {
       const o = src[i] + 256 * src[i + 1];
       dst[i] = src[i];
       dst[i + 1] = src[i + 1];
-      dst[i + 3] = src[i + 3] | 128;
+      dst[i + 3] = src[i + 3] | 6;
       let k = 0;
       if (o) {
         if (o !== lastOwner) {
@@ -414,7 +490,7 @@ class PoliticalLayer implements RenderLayer {
    * Bordering polity pairs in the current field (also across a 1-cell strait), and each realm's share of
    * arid land (desert counts full, steppe half) for the palette's sand rule.
    */
-  private scanAdjacency(): { pairs: Set<number>; arid: Map<number, number> } {
+  private scanAdjacency(): { pairs: Set<number>; arid: Map<number, number>; area: Map<number, number> } {
     const d = this.fields[this.cur].image.data as Uint8Array;
     const pairs = new Set<number>();
     const own = (c: number) => d[c * 4] + 256 * d[c * 4 + 1];
@@ -439,8 +515,12 @@ class PoliticalLayer implements RenderLayer {
       }
     }
     const arid = new Map<number, number>();
-    for (const [o, n] of cnt) arid.set(o, (dry.get(o) ?? 0) / n);
-    return { pairs, arid };
+    const area = new Map<number, number>();
+    for (const [o, n] of cnt) {
+      arid.set(o, (dry.get(o) ?? 0) / n);
+      area.set(o, n / 2);
+    }
+    return { pairs, arid, area };
   }
 
   dispose(): void {

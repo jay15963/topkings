@@ -871,3 +871,23 @@
     stroke-dashoffset: 0;
   }
 }
+
+/* ------------------------------------------------------------------ M2a layout (docs/M2-SPEC.md §9.12) */
+
+/* Under the realm line (TopBar plate, two lines). */
+.root[data-realm] .stack {
+  top: calc(var(--safe-top) + 72px);
+}
+
+@media (max-height: 430px) and (orientation: landscape) {
+  .root[data-realm] .stack {
+    top: calc(var(--safe-top) + 62px);
+  }
+}
+
+/* A unit selected: the army strip and order bar own the bottom-left corner. */
+.root[data-unit] .next {
+  opacity: 0;
+  transform: translateY(30px) scale(0.9);
+  pointer-events: none;
+}

@@ -1,24 +1,48 @@
 /**
- * Headless tuning harness (docs/M1-SPEC.md §1.15, §8). Runs the same Simulation the Worker runs.
+ * Headless tuning harness (docs/M1-SPEC.md §1.15, §8; docs/M2-SPEC.md §12). Runs the same Simulation
+ * the Worker runs.
  *
  *   npm run sim -- --seed A7F3 --years 4000
  *   node --import ./scripts/sim/register.mjs scripts/sim/run.ts --seed A7F3 --years 4000 [options]
  *
- * Options:
+ * Options (M1):
  *   --seed TEXT          world seed (default A7F3)
  *   --years N            years to simulate (default 4000 = the whole run to the Silêncio)
  *   --slice DAYS         days per advance() call (default 37) — determinism must not depend on it
- *   --snapshot DAYS      build a snapshot every DAYS sim days (default 18 ≈ 10 Hz at speed 5; 0 = off)
+ *   --snapshot DAYS      build a snapshot every DAYS sim days (default 18 ≈ 10 Hz at speed 5; 0 = yearly)
  *   --verify             run twice (slices 1 and 97 days, snapshots at different cadences) and compare
- *                        every yearly checksum
+ *                        every yearly checksum (with --crown bot: + a replay of run A's order log with
+ *                        the player's AI switched off)
  *   --society probe      use the stand-in probe society (scripts/sim/probeSociety.ts) instead of sim-society
  *   --follow auto        follow the first follow candidate (exercises the fog writer)
  *   --checksums          print every yearly checksum
  *   --out FILE           write yearly checksums as JSON lines
+ * Options (M2a, sim-crown):
+ *   --crown bot          found a dynasty on the first follow candidate (or --dynasty ID) and let the war
+ *                        AI play it (every order logged, like a human's)
+ *   --dynasty ID         polity id for the dynasty (default: first follow candidate)
+ *   --orders FILE        replay an order log (OrderRecord[] JSON, e.g. exported from the game)
+ *   --record FILE        write the run's order log (JSON) at the end
+ *   --save-at YEAR       take a checkpoint at the end of the yearly day of YEAR a.S. (e.g. 3500)
+ *   --resume             with --save-at: resume that checkpoint in a NEW Simulation and compare every
+ *                        later yearly checksum with the uninterrupted run (must be identical)
+ *   --ckpt-out FILE      with --save-at: also write the checkpoint to FILE (.json + base64 state)
+ *   --restore FILE       start from a checkpoint file (e.g. exported from the browser) and run on
  */
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { Simulation, type SnapshotPool } from "../../src/game/sim/Simulation";
-import { CIV_BIRTH_KINDS, POLITY_STAGES, SILENCE_DAY, type SettlementBlock, type SimSnapshot, type SimStats } from "../../src/game/sim/types";
+import { CheckpointError, checkpointTimings } from "../../src/game/sim/save/checkpoint";
+import {
+  CIV_BIRTH_KINDS,
+  POLITY_STAGES,
+  SILENCE_DAY,
+  type ChronicleEventType,
+  type OrderRecord,
+  type SettlementBlock,
+  type SimCheckpoint,
+  type SimSnapshot,
+  type SimStats,
+} from "../../src/game/sim/types";
 import { fsDataSource } from "./fsSource";
 import { createProbeSociety } from "./probeSociety";
 
@@ -37,12 +61,30 @@ const society = arg("society", "real");
 const follow = arg("follow", "");
 const printAll = flag("checksums");
 const outFile = arg("out", "");
+const crownMode = arg("crown", "");
+const dynastyArg = Number(arg("dynasty", "0"));
+const ordersFile = arg("orders", "");
+const recordFile = arg("record", "");
+const saveAtYear = Number(arg("save-at", "NaN"));
+const resume = flag("resume");
+const ckptOut = arg("ckpt-out", "");
+const restoreFile = arg("restore", "");
 
 const now = () => performance.now();
 const p95 = (a: number[]) => {
   if (!a.length) return 0;
-  const s = [...a].sort((x, y) => x - y);
+  const s = Float64Array.from(a).sort();
   return s[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
+};
+const maxOf = (a: number[]) => {
+  let m = 0;
+  for (const v of a) if (v > m) m = v;
+  return m;
+};
+const countOver = (a: number[], t: number) => {
+  let n = 0;
+  for (const v of a) if (v > t) n++;
+  return n;
 };
 const mean = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 const fmt = (v: number, d = 2) => v.toFixed(d);
@@ -67,9 +109,23 @@ function harnessPool(): SnapshotPool & { release(s: SimSnapshot): void } {
       give(s.field.buffer as ArrayBuffer);
       if (s.fog) give(s.fog.buffer as ArrayBuffer);
       if (s.culture) give(s.culture.buffer as ArrayBuffer);
+      if (s.occupation) give(s.occupation.buffer as ArrayBuffer);
       blocks.push(s.settlements);
     },
   };
+}
+
+interface RunOpts {
+  label: string;
+  sliceDays: number;
+  snapshotDays: number;
+  verbose: boolean;
+  /** The war AI plays the player's realm (headless bot). */
+  bot: boolean;
+  replay?: OrderRecord[];
+  restore?: SimCheckpoint;
+  /** Take a checkpoint when sim.day reaches this day (end of that day). */
+  saveAtDay?: number;
 }
 
 interface RunResult {
@@ -77,15 +133,27 @@ interface RunResult {
   stats: SimStats;
   msPerDay: number;
   wallMs: number;
+  log: OrderRecord[];
+  checkpoint: SimCheckpoint | null;
+  checkpointError: string;
 }
 
-async function run(label: string, sliceDays: number, snapshotDays: number, verbose: boolean): Promise<RunResult> {
+/** Copy a checkpoint (its state buffer is consumed by a restore). */
+function cloneCheckpoint(cp: SimCheckpoint): SimCheckpoint {
+  return { ...cp, state: cp.state.slice(0), log: cp.log.slice(), versions: cp.versions.slice() };
+}
+
+async function run(o: RunOpts): Promise<RunResult> {
+  const { label, sliceDays, snapshotDays, verbose } = o;
   const t0 = now();
   const sim = await Simulation.create({
     seed,
     source: fsDataSource(),
     profile: true,
     societyFactory: society === "probe" ? createProbeSociety : undefined,
+    replay: o.replay,
+    restore: o.restore,
+    bot: o.bot,
   });
   const loadMs = now() - t0;
   const checksums = new Map<number, number>();
@@ -97,7 +165,9 @@ async function run(label: string, sliceDays: number, snapshotDays: number, verbo
   };
   const st = sim.staticInfo();
   if (verbose) {
-    console.log(`\n== ${label}: mundo#${sim.seedText} (seed ${sim.seed >>> 0}) — society "${society}" — slice ${sliceDays} d, snapshot every ${snapshotDays || "∞"} d`);
+    console.log(
+      `\n== ${label}: mundo#${sim.seedText} (seed ${sim.seed >>> 0}) — society "${society}" — slice ${sliceDays} d, snapshot every ${snapshotDays || "365"} d${o.bot ? " — crown bot" : ""}${o.replay ? ` — replay ${o.replay.length} orders` : ""}${o.restore ? ` — resumed at day ${o.restore.day}` : ""}`,
+    );
     console.log(`   world ready in ${fmt(loadMs, 0)} ms: ${st.bands} bands, ${st.cultures} cultures, ${st.ermos.length} Ermos, ${st.rascunhos.length} Rascunhos, ${st.followCandidates.length} follow candidates`);
   }
   if (follow === "auto" && st.followCandidates.length) sim.setFollow(st.followCandidates[0].polityId);
@@ -105,35 +175,69 @@ async function run(label: string, sliceDays: number, snapshotDays: number, verbo
     const first = sim.society.polities()[0];
     if (first) sim.setFollow(first.id);
   }
+  // The bot founds its dynasty before day 0 through the logged player path (a replay has it in its log).
+  let dynastyPolity = 0;
+  if (o.bot && !o.restore) {
+    dynastyPolity = dynastyArg || st.followCandidates[0]?.polityId || 0;
+    const r = sim.submitOrder({ seq: 1, order: { kind: "foundDynasty", polityId: dynastyPolity } });
+    if (verbose) console.log(`   dynasty: foundDynasty ${dynastyPolity} → ${r.ok ? "ok" : `rejected (${r.reason})`}`);
+    sim.setFollow(dynastyPolity);
+  }
 
   const endDay = Math.min(SILENCE_DAY, years * 365);
   const simStart = now();
   let centuryStart = simStart;
-  let centuryDay = 0;
-  let nextSnap = snapshotDays;
+  let centuryDay = Math.max(0, sim.day);
+  let nextSnap = Math.max(0, sim.day) + (snapshotDays || 365);
   let eventsSeen = 0;
   let transfersSeen = 0;
   let lastCentury = -1;
+  let halts = 0;
+  let checkpoint: SimCheckpoint | null = null;
+  let checkpointError = "";
+  let saveMs = 0;
+  const evCount: Partial<Record<ChronicleEventType, number>> = {};
+  const battleMen: number[] = [];
   const pool = harnessPool();
   const labelMs: number[] = [];
   const header = `   ${"ano".padStart(6)} │ ${POLITY_STAGES.map((s) => s.slice(0, 5).padStart(6)).join("")} │ civ-births │ ${"assent. 0-4".padEnd(28)} │ ${"pop".padStart(9)} │ ${"ativo".padStart(6)} │ ms/dia │ checksum`;
   if (verbose) console.log(header);
+  const takeSnapshot = () => {
+    // As the worker: curved labels are recomputed between snapshots (own budget), the snapshot
+    // itself reuses pooled buffers. Fog folds on every snapshot here (the worker: ≤ 2 Hz).
+    if (sim.labelsStale) {
+      const t = now();
+      sim.refreshLabels();
+      labelMs.push(now() - t);
+    }
+    const snap = sim.buildSnapshot(pool, { fog: true, labels: false });
+    eventsSeen += snap.events.length;
+    transfersSeen += snap.transfers.length;
+    for (const e of snap.events) evCount[e.type] = (evCount[e.type] ?? 0) + 1;
+    for (const b of snap.battles ?? []) if (b.state === "ended") battleMen.push(b.attacker.menStart + b.defender.menStart);
+    pool.release(snap);
+  };
   while (sim.day < endDay && !sim.ended) {
-    const to = Math.min(endDay, sim.day + sliceDays);
+    let to = Math.min(endDay, sim.day + sliceDays);
+    if (o.saveAtDay !== undefined && !checkpoint && !checkpointError && sim.day < o.saveAtDay) to = Math.min(to, o.saveAtDay);
     sim.advance(to, 1e9, now);
-    if (snapshotDays && sim.day >= nextSnap) {
-      // As the worker: curved labels are recomputed between snapshots (own budget), the snapshot
-      // itself reuses pooled buffers. Fog folds on every snapshot here (the worker: ≤ 2 Hz).
-      if (sim.labelsStale) {
+    // Exact halts (breakpoints, player battles, decisions): the harness acknowledges at once.
+    if (sim.halted) {
+      halts++;
+      sim.clearHalt();
+    }
+    if (o.saveAtDay !== undefined && !checkpoint && !checkpointError && sim.day === o.saveAtDay) {
+      try {
         const t = now();
-        sim.refreshLabels();
-        labelMs.push(now() - t);
+        checkpoint = sim.checkpoint();
+        saveMs = now() - t;
+      } catch (err) {
+        checkpointError = err instanceof CheckpointError ? `${err.code}: ${err.message}` : String(err);
       }
-      const snap = sim.buildSnapshot(pool, { fog: true, labels: false });
-      eventsSeen += snap.events.length;
-      transfersSeen += snap.transfers.length;
-      pool.release(snap);
-      nextSnap = sim.day + snapshotDays;
+    }
+    if (sim.day >= nextSnap) {
+      takeSnapshot();
+      nextSnap = sim.day + (snapshotDays || 365);
     }
     const century = Math.floor(sim.day / 36500);
     if (century !== lastCentury && sim.day % 36500 < sliceDays && sim.day > 0) {
@@ -153,30 +257,70 @@ async function run(label: string, sliceDays: number, snapshotDays: number, verbo
       }
     }
   }
+  takeSnapshot();
   const wallMs = now() - simStart;
   const r = sim.query({ kind: "stats" });
   const stats = r.kind === "stats" ? r.stats : (null as never);
   const prof = sim.profile;
-  const msPerDay = wallMs / Math.max(1, sim.day + 1);
+  const msPerDay = wallMs / Math.max(1, sim.day + 1 - Math.max(0, o.restore?.day ?? 0));
   if (verbose && prof) {
     const civ = CIV_BIRTH_KINDS.reduce((a, k) => a + (stats.births[k] ?? 0), 0);
     console.log(`\n   ── ${label}: ${sim.day + 1} days in ${fmt(wallMs / 1000, 1)} s ──`);
-    console.log(`   perf: ${fmt(msPerDay, 4)} ms/day avg (budget ≤ 0.35) · ${fmt(msPerDay * 365, 1)} ms per simulated year`);
+    console.log(`   perf: ${fmt(msPerDay, 4)} ms/day avg (budget ≤ 0.42) · ${fmt(msPerDay * 365, 1)} ms per simulated year`);
     console.log(
-      `   influence tick: mean ${fmt(mean(prof.influence), 3)} · p95 ${fmt(p95(prof.influence), 3)} ms (budget p95 ≤ 1.2) · yearly: mean ${fmt(mean(prof.yearly), 2)} · p95 ${fmt(p95(prof.yearly), 2)} ms (≤ 15) · monthly p95 ${fmt(p95(prof.monthly), 3)} ms · snapshot p95 ${fmt(p95(prof.snapshot), 2)} ms (≤ 3) · labels p95 ${fmt(p95(labelMs), 2)} ms (between snapshots, ≤ 4)`,
+      `   influence tick: mean ${fmt(mean(prof.influence), 3)} · p95 ${fmt(p95(prof.influence), 3)} · max ${fmt(maxOf(prof.influence), 2)} ms · ${countOver(prof.influence, 3)} ticks > 3 ms (budget p95 ≤ 1.2, none > 3)`,
+    );
+    console.log(
+      `     split p95/max: emitters ${fmt(p95(prof.tickEmit), 3)}/${fmt(maxOf(prof.tickEmit), 2)} · field.step ${fmt(p95(prof.tickField), 3)}/${fmt(maxOf(prof.tickField), 2)} · afterInfluence ${fmt(p95(prof.tickAfter), 3)}/${fmt(maxOf(prof.tickAfter), 2)} ms`,
+    );
+    console.log(
+      `   yearly: mean ${fmt(mean(prof.yearly), 2)} · p95 ${fmt(p95(prof.yearly), 2)} ms (≤ 15) · monthly p95 ${fmt(p95(prof.monthly), 3)} ms · snapshot p95 ${fmt(p95(prof.snapshot), 2)} ms (≤ 3.5) · labels p95 ${fmt(p95(labelMs), 2)} ms (between snapshots, ≤ 4)`,
+    );
+    console.log(
+      `   M2a: war.daily mean ${fmt(mean(prof.war), 4)} p95 ${fmt(p95(prof.war), 3)} ms (≤ 0.015 / 0.3) · crown.daily mean ${fmt(mean(prof.crownDaily), 4)} p95 ${fmt(p95(prof.crownDaily), 3)} ms (≤ 0.005 / 0.1) · war.monthly p95 ${fmt(p95(prof.warMonthly), 3)} ms (≤ 0.3) · crown.monthly mean ${fmt(mean(prof.crownMonthly), 3)} p95 ${fmt(p95(prof.crownMonthly), 3)} max ${fmt(maxOf(prof.crownMonthly), 2)} ms (≤ 1)`,
     );
     console.log(`   births: ${JSON.stringify(stats.births)} → civ births ${civ} (≥ 30)`);
     console.log(`   alive: ${JSON.stringify(stats.polities)} · settlements by stage ${JSON.stringify(stats.settlements)} · events ${eventsSeen} · transfers ${transfersSeen}`);
     console.log(`   ${arrivalLine(sim)}`);
-    const st = (sim.society as { engine?: { arrivalStats?: { insideInterior?: number } } }).engine?.arrivalStats;
-    if (st?.insideInterior) {
-      console.log(`   ASSERT FAILED: ${st.insideInterior} inside-arrival cells were not host edge cells`);
+    const est = (sim.society as { engine?: { arrivalStats?: { insideInterior?: number } } }).engine?.arrivalStats;
+    if (est?.insideInterior) {
+      console.log(`   ASSERT FAILED: ${est.insideInterior} inside-arrival cells were not host edge cells`);
       process.exitCode = 1;
     }
+    // ---- M2a war / crown metrics (§12 Life) ----
+    const cs = sim.crown.stats();
+    const dyn = sim.crown.dynasty();
+    const ev = (t: ChronicleEventType) => evCount[t] ?? 0;
+    if (dyn || cs.warsReal || cs.warsAbstract) {
+      const big = battleMen.filter((m) => m >= 20000).length;
+      console.log(
+        `   wars: real ${cs.warsReal} (≥ 40) · abstract ${cs.warsAbstract} · declared ${ev("warDeclared")} · peaces ${JSON.stringify(cs.peaces)} (cede ≥ 10) · battles ${ev("battle")} (≥ 100; ${big} ≥ 20k men) · sieges fallen ${ev("siegeFell")} · colonies ${ev("colonyFounded")} · halts ${halts}`,
+      );
+      const intents = sim.crown.ai.intents();
+      console.log(`   AI: ${intents.size} war intents now · orders logged ${sim.crown.orderLog().length}`);
+    }
+    if (dyn) {
+      const b2t = cs.bandToTribeDay >= 0 ? (cs.bandToTribeDay - dyn.foundedDay) / 365 : -1;
+      console.log(
+        `   dynasty: ${dyn.houseName || "(sem nome)"} · status ${dyn.status} · realm ${dyn.polityId} · rulers ${dyn.rulers} (${dyn.ruler?.name ?? "—"}) · band → tribe ${b2t >= 0 ? `${fmt(b2t, 1)} years` : "not yet"} (≤ 100) · events: founded ${ev("dynastyFounded")} · rulers died ${ev("rulerDied")} · heir followed ${ev("heirFollowed")} · extinct ${ev("lineageExtinct")}`,
+      );
+      if (b2t > 100 || (b2t < 0 && sim.day - dyn.foundedDay > 100 * 365)) console.log("   WARN: band → tribe took more than 100 years (Decision 4 metric)");
+    }
+    if (checkpoint) {
+      const per = Object.entries(checkpointTimings.save)
+        .map(([m, ms]) => `${m} ${fmt(ms, 1)} ms / ${fmt((checkpointTimings.bytes[m] ?? 0) / 1024, 0)} KB`)
+        .join(" · ");
+      console.log(`   checkpoint at day ${checkpoint.day}: ${fmt(checkpoint.state.byteLength / 1048576, 2)} MB (≤ 6) in ${fmt(saveMs, 1)} ms (≤ 10; incl. the state checksum) — ${per}`);
+    }
+    if (o.restore) {
+      const per = Object.entries(checkpointTimings.load).map(([m, ms]) => `${m} ${fmt(ms, 1)} ms`).join(" · ");
+      console.log(`   restore: ${fmt(loadMs, 0)} ms total incl. world load (load alone ≤ 30) — ${per}`);
+    }
+    if (checkpointError) console.log(`   checkpoint FAILED: ${checkpointError}`);
     console.log(`   final checksum ${sim.lastChecksum.toString(16).padStart(8, "0")}`);
   }
   if (outFile) writeFileSync(outFile, lines.join("\n") + "\n");
-  return { checksums, stats, msPerDay, wallMs };
+  return { checksums, stats, msPerDay, wallMs, log: sim.crown.orderLog().slice(), checkpoint, checkpointError };
 }
 
 /** Povos que chegam: arrivals so far and alive crowns in isolated continents (Australia, Americas). */
@@ -196,22 +340,81 @@ function arrivalLine(sim: { society: unknown }): string {
   return `arrivals ${st ? `spawned ${st.spawned} · inside ${st.inside} · outside ${st.outside} · far ${st.far} · inside off-edge ${st.insideInterior ?? 0}${st.insideInterior ? " FAIL" : " OK"}` : "n/a"} · alive in Australia ${aus} · Americas ${am} · Greece ${gr}`;
 }
 
-const a = await run(flag("verify") ? "run A" : "run", flag("verify") ? 1 : slice, snapEvery, true);
-if (flag("verify")) {
-  const b = await run("run B", 97, snapEvery ? snapEvery * 3 + 1 : 0, true);
+function compare(a: Map<number, number>, b: Map<number, number>, what: string, onlyAfterYearAS = Infinity): boolean {
   let mismatch = 0;
+  let total = 0;
   let first = "";
-  for (const [y, h] of a.checksums) {
-    const hb = b.checksums.get(y);
+  for (const [y, h] of a) {
+    if (y >= onlyAfterYearAS) continue;
+    total++;
+    const hb = b.get(y);
     if (hb !== h) {
       mismatch++;
       if (!first) first = `${y} a.S.: ${h.toString(16)} ≠ ${hb?.toString(16)}`;
     }
   }
-  const total = a.checksums.size;
-  if (!mismatch && b.checksums.size === total) console.log(`\n   DETERMINISM OK: ${total} yearly checksums identical across slice sizes 1 / 97 days`);
-  else {
-    console.log(`\n   DETERMINISM FAILED: ${mismatch} of ${total} years differ (first ${first})`);
+  if (!mismatch && total > 0) {
+    console.log(`\n   ${what} OK: ${total} yearly checksums identical`);
+    return true;
+  }
+  console.log(`\n   ${what} FAILED: ${mismatch} of ${total} years differ (first ${first})`);
+  process.exitCode = 1;
+  return false;
+}
+
+function readCheckpointFile(file: string): SimCheckpoint {
+  const j = JSON.parse(readFileSync(file, "utf8")) as Omit<SimCheckpoint, "state"> & { stateB64: string };
+  const b = Buffer.from(j.stateB64, "base64");
+  const { stateB64, ...rest } = j;
+  void stateB64;
+  return { ...rest, state: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer };
+}
+function writeCheckpointFile(file: string, cp: SimCheckpoint): void {
+  const { state, ...rest } = cp;
+  writeFileSync(file, JSON.stringify({ ...rest, stateB64: Buffer.from(state).toString("base64") }));
+}
+
+// ---------------------------------------------------------------------------------------------
+const bot = crownMode === "bot";
+const replay = ordersFile ? (JSON.parse(readFileSync(ordersFile, "utf8")) as OrderRecord[]) : undefined;
+const restore = restoreFile ? readCheckpointFile(restoreFile) : undefined;
+const saveAtDay = Number.isFinite(saveAtYear) ? (4000 - saveAtYear) * 365 : undefined;
+
+const a = await run({
+  label: flag("verify") ? "run A" : "run",
+  sliceDays: flag("verify") ? 1 : slice,
+  snapshotDays: snapEvery,
+  verbose: true,
+  bot,
+  replay,
+  restore,
+  saveAtDay,
+});
+if (recordFile) {
+  writeFileSync(recordFile, JSON.stringify(a.log));
+  console.log(`   order log (${a.log.length} records) → ${recordFile}`);
+}
+if (a.checkpoint && ckptOut) {
+  writeCheckpointFile(ckptOut, a.checkpoint);
+  console.log(`   checkpoint → ${ckptOut}`);
+}
+if (flag("verify")) {
+  const b = await run({ label: "run B", sliceDays: 97, snapshotDays: snapEvery ? snapEvery * 3 + 1 : 0, verbose: true, bot, replay });
+  compare(a.checksums, b.checksums, "DETERMINISM (slice 1 vs 97)");
+  if (bot) {
+    const c = await run({ label: "run C (replay of A's log, player AI off)", sliceDays: 37, snapshotDays: snapEvery, verbose: true, bot: false, replay: a.log });
+    compare(a.checksums, c.checksums, "REPLAY (bot game vs its order log)");
+  }
+}
+if (resume) {
+  if (!a.checkpoint) {
+    console.log(`\n   RESUME not possible: ${a.checkpointError || "no checkpoint (use --save-at YEAR)"}`);
     process.exitCode = 1;
+  } else {
+    const yearAS = 4000 - Math.floor(a.checkpoint.day / 365);
+    // The order log after the checkpoint continues as a replay (the bot keeps playing live).
+    const later = (replay ?? []).filter((r) => r.beforeDay > (a.checkpoint as SimCheckpoint).day);
+    const b = await run({ label: `resumed at ${yearAS} a.S.`, sliceDays: 53, snapshotDays: snapEvery, verbose: true, bot, replay: later, restore: cloneCheckpoint(a.checkpoint) });
+    compare(a.checksums, b.checksums, `RESUME (checkpoint at ${yearAS} a.S. vs uninterrupted)`, yearAS);
   }
 }

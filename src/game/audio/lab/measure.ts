@@ -291,12 +291,33 @@ export const SFX_CASES: { name: SfxName; speed?: number; amount?: number; second
   { name: "numeBorn", seconds: 10 },
   { name: "lacuna", seconds: 12 },
   { name: "silence", seconds: 38 },
+  // M2a "A Coroa"
+  { name: "dynasty", seconds: 9 },
+  { name: "warDeclared", seconds: 9 },
+  { name: "peace", seconds: 10 },
+  { name: "armySelect", seconds: 2 },
+  { name: "orderGiven", seconds: 3 },
+  { name: "orderRejected", seconds: 2.5 },
+  { name: "routeDraw", seconds: 2.5 },
+  { name: "armyRaised", seconds: 6 },
+  { name: "armyArrived", seconds: 5 },
+  { name: "battleStart", seconds: 7 },
+  { name: "battleCommit", seconds: 5 },
+  { name: "battleRetreat", seconds: 6 },
+  { name: "battleWon", seconds: 7 },
+  { name: "battleLost", seconds: 8 },
+  { name: "siegeBegin", seconds: 7 },
+  { name: "siegeFell", seconds: 7 },
+  { name: "colonists", seconds: 7 },
+  { name: "tormenta", seconds: 8 },
+  { name: "tremor", seconds: 8 },
+  { name: "rulerDied", seconds: 10 },
 ];
 
 export async function measureSfx(volumes: AudioVolumes = DEFAULT_VOLUMES): Promise<Metrics[]> {
   const out: Metrics[] = [];
   for (const c of SFX_CASES) {
-    const { buffer, renderMs } = await renderOffline(c.seconds, (core) => core.play(c.name, { speed: c.speed, amount: c.amount }, 0.05), { volumes });
+    const { buffer, renderMs } = await renderOffline(c.seconds, (core) => void core.play(c.name, { speed: c.speed, amount: c.amount }, 0.05), { volumes });
     out.push(analyse(c.speed ? `${c.name} ${c.speed}` : c.amount !== undefined ? `${c.name} ${c.amount}` : c.name, buffer, renderMs));
   }
   return out;

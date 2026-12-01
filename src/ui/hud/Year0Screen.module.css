@@ -558,3 +558,13 @@
     animation: none;
   }
 }
+
+/* The folio never runs past the screen (a % max-height does not resolve in the auto grid row). */
+.folio {
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 28px);
+}
+
+/* M2a "Fim da linhagem" hides the sealed-star line. */
+.star[hidden] {
+  display: none;
+}

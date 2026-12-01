@@ -51,9 +51,25 @@ export interface AudioEngineOptions {
   persist?: boolean;
 }
 
+/** One sfx request as the engine saw it (dev trigger log). */
+export interface SfxTrigger {
+  /** performance.now() of the request. */
+  at: number;
+  name: string;
+  /** "played" · "gap" (rate-limited by its MIN_GAP) · "locked" (no AudioContext yet) · "muted" · "suspended" · "error". */
+  result: "played" | "gap" | "locked" | "muted" | "suspended" | "error";
+}
+
+const TRIGGER_LOG = 200;
+
 export class AudioEngine {
   volumes: AudioVolumes = { ...DEFAULT_VOLUMES };
   muted = false;
+  /**
+   * Dev: every sfx request with what became of it (ring of the last TRIGGER_LOG). Read it from
+   * `window.__topkingsAudio.triggers` (dev builds only) to check that the game's moments are voiced.
+   */
+  readonly triggers: SfxTrigger[] = [];
 
   private ctx: AudioContext | null = null;
   private core: AudioCore | null = null;
@@ -71,6 +87,7 @@ export class AudioEngine {
     this.seed = (opts.seed ?? Math.floor(Math.random() * 4294967296)) >>> 0;
     this.persist = opts.persist ?? true;
     this.load();
+    this.claimDevHandle();
     // Start synthesising instruments (in a worker) while the title screen loads.
     if (typeof window !== "undefined") {
       const kick = () => void getBank();
@@ -133,25 +150,69 @@ export class AudioEngine {
 
   /** Arrival one-shots (GDD §4 "Povos que chegam"); not in the shared SfxName union yet. */
   playExtra(name: ExtraSfxName): void {
-    if (!this.core || !this.ctx || this.muted || this.reasons.size > 0) return;
+    const gate = this.gate();
+    if (gate) return this.log(name, gate);
     try {
-      this.core.playExtra(name);
+      this.core!.playExtra(name);
+      this.log(name, "played");
     } catch (e) {
+      this.log(name, "error");
       if (process.env.NODE_ENV !== "production") console.warn("[audio] playExtra failed", name, e);
     }
   }
 
   play(name: SfxName, opts?: { speed?: number; amount?: number }): void {
-    if (!this.core || !this.ctx || this.muted || this.reasons.size > 0) return;
+    this.claimDevHandle();
+    const gate = this.gate();
+    if (gate) return this.log(name, gate);
     try {
-      this.core.play(name, opts ?? {});
+      this.log(name, this.core!.play(name, opts ?? {}) ? "played" : "gap");
     } catch (e) {
+      this.log(name, "error");
       if (process.env.NODE_ENV !== "production") console.warn("[audio] play failed", name, e);
     }
   }
 
+  /** Why a one-shot cannot sound right now (null = it can). */
+  private gate(): SfxTrigger["result"] | null {
+    if (!this.core || !this.ctx) return "locked";
+    if (this.muted) return "muted";
+    if (this.reasons.size > 0) return "suspended";
+    return null;
+  }
+
+  private log(name: string, result: SfxTrigger["result"]): void {
+    const t = this.triggers;
+    t.push({ at: typeof performance !== "undefined" ? performance.now() : 0, name, result });
+    if (t.length > TRIGGER_LOG) t.splice(0, t.length - TRIGGER_LOG);
+  }
+
+  /**
+   * Dev readout for live checks: context state, bus levels (RMS dBFS after each fader, and the master),
+   * the war bed, and how the last sfx requests fared. Null before the first gesture unlocks audio.
+   */
+  levels(): {
+    state: string;
+    buses: Record<"music" | "ambience" | "sfx" | "master", number>;
+    warBed: { war: number; battle: number; drone: number; rumble: number };
+  } | null {
+    if (!this.core || !this.ctx) return null;
+    return { state: this.ctx.state, ...this.core.levels() };
+  }
+
+  /**
+   * Dev handle for live checks (trigger log, bus meters): window.__topkingsAudio, never in production.
+   * Claimed again by the engine the game actually drives (StrictMode may construct a spare one).
+   */
+  private claimDevHandle(): void {
+    if (typeof window === "undefined" || process.env.NODE_ENV === "production" || this.disposed) return;
+    const w = window as unknown as { __topkingsAudio?: AudioEngine };
+    if (w.__topkingsAudio !== this) w.__topkingsAudio = this;
+  }
+
   /** Called ~10× per second with the current scene. */
   setScene(scene: AudioScene): void {
+    this.claimDevHandle();
     this.scene = scene;
     if (!this.core) return;
     try {

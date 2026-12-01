@@ -569,3 +569,20 @@
     stroke-dashoffset: -9;
   }
 }
+
+/* M2a: speed cap during a battle of yours (GDD §2 "vel. máx. 1 durante a batalha"). */
+.moon[data-locked] {
+  filter: saturate(0.35) brightness(0.7);
+}
+
+.chain {
+  pointer-events: none;
+  animation: chainIn 0.5s cubic-bezier(0.3, 1.6, 0.5, 1) both;
+}
+
+@keyframes chainIn {
+  from {
+    opacity: 0;
+    transform: scale(0.3) rotate(-30deg);
+  }
+}

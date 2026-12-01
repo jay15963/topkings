@@ -324,3 +324,9 @@ export const POLIS_FULL = 0.3;
 export const POLIS_KM = 60;
 /** Extra pull when the town and its capital are on different shores (a sea or a high range between). */
 export const POLIS_SPLIT_LOYALTY = 2;
+/**
+ * M2 carry-over "Grécia em cidades-estado": a rising in polis land takes only its own valley — the
+ * restless towns within this many km of each other — instead of every restless town of the league
+ * (SECESSION_GROUP_KM), so leagues break into city-states of one to three towns.
+ */
+export const POLIS_GROUP_KM = 55;

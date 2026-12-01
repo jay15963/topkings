@@ -1,0 +1,517 @@
+/**
+ * Diplomacy (docs/M2-SPEC.md §2.8, §2.14): wars (real / abstract), war LOD, abstract-war resolution,
+ * peace offers (white / cede), forced capitulation, truces, weariness. Owned by sim-crown.
+ *
+ * Small structures (a few dozen wars at most), kept sorted by id so every loop has a fixed order.
+ * Lookups the war module makes on hot paths (atWar / warBetween / warsOf) are O(1).
+ */
+import {
+  AI_WAR_INTENT_MIN_DAYS,
+  MAX_POLITY_ID,
+  WAR_LOD_DAYS,
+  marchKmPerDay,
+  type PeaceOffer,
+  type PeaceTerms,
+  type PolityId,
+  type StateReader,
+  type StateWriter,
+  type WarInfo,
+  type WarMode,
+} from "../types";
+import { kmBetween } from "../society/dmath";
+import { fnvWord } from "../world/math";
+import { readJson, writeJson } from "../save/codec";
+import { CrownShared, pairKey, yearASOf, yearPhrase } from "./shared";
+
+/** Truce after any peace (PROPOSED, approved Decision 6). */
+export const TRUCE_YEARS = 10;
+/** Player answers AI offers within this many days (§2.8). */
+export const OFFER_PLAYER_DAYS = 60;
+/** AI answers within the next month. */
+export const OFFER_AI_DAYS = 31;
+/** Forced capitulation: |score| ≥ this for CAPITULATION_DAYS → cede. */
+export const CAPITULATION_SCORE = 90;
+export const CAPITULATION_DAYS = 2 * 365;
+/**
+ * Abstract wars (§2.14): every month the M1 conquest roll is tried once (bridge.abstractConquest
+ * carries the M1 yearly odds, so over ABSTRACT_MAX_DAYS a vigorous crown usually wins, a weak one
+ * gets a tired peace). The longest an abstract war lasts.
+ */
+export const ABSTRACT_MAX_DAYS = 6 * 365;
+/** Weariness per month at war / recovery per month at peace (§2.8). */
+export const WEAR_PER_MONTH = 0.01;
+export const WEAR_RECOVERY = 0.02;
+
+export interface WarRec {
+  id: number;
+  name: string;
+  attackers: PolityId[];
+  defenders: PolityId[];
+  startDay: number;
+  mode: WarMode;
+  score: number;
+  battles: number;
+  occPop: [number, number];
+  /** Day |score| first reached CAPITULATION_SCORE (−1 = not now). */
+  capSince: number;
+  /** Abstract: decisive rolls tried so far. */
+  tries: number;
+}
+
+export interface TruceRec {
+  a: PolityId;
+  b: PolityId;
+  until: number;
+}
+
+/** Why a war ended (Chronicle text). */
+export type PeaceCause = "white" | "cede" | "conquest" | "capitulation" | "extinct" | "exhausted";
+
+export class Diplomacy {
+  readonly sh: CrownShared;
+  wars: WarRec[] = [];
+  truces: TruceRec[] = [];
+  offers: PeaceOffer[] = [];
+  nextWarId = 1;
+  nextOfferId = 1;
+  /** pairKey → war id. */
+  private pair = new Map<number, number>();
+  /** Concurrent wars per polity. */
+  readonly warCount = new Uint8Array(MAX_POLITY_ID + 1);
+  /** 0..1 weariness per polity and the (ascending) list of polities with any. */
+  readonly wear = new Float32Array(MAX_POLITY_ID + 1);
+  wearList: number[] = [];
+  /** Day each polity last ended a war (AI cooldown; 0 = never). */
+  readonly lastWarEnd = new Map<number, number>();
+  /** Set when a new offer to the player arrived (decision → exact halt). */
+  decisionPending = false;
+  /** Called when a war starts / ends (AI wake-up). */
+  onWarStarted: ((w: WarRec) => void) | null = null;
+  onWarEnded: ((w: WarRec, cause: PeaceCause) => void) | null = null;
+
+  constructor(sh: CrownShared) {
+    this.sh = sh;
+  }
+
+  // ---- read side (DiplomacyView) ----
+
+  warBetween(a: PolityId, b: PolityId): number {
+    if (!a || !b || a === b) return 0;
+    return this.pair.get(pairKey(a, b)) ?? 0;
+  }
+  atWar(a: PolityId, b: PolityId): boolean {
+    return this.warBetween(a, b) !== 0;
+  }
+  war(id: number): WarRec | null {
+    for (const w of this.wars) if (w.id === id) return w;
+    return null;
+  }
+  warMode(id: number): WarMode {
+    return this.war(id)?.mode ?? "abstract";
+  }
+  warsOf(p: PolityId): number {
+    return p > 0 && p <= MAX_POLITY_ID ? this.warCount[p] : 0;
+  }
+  weariness(p: PolityId): number {
+    return p > 0 && p <= MAX_POLITY_ID ? this.wear[p] : 0;
+  }
+  hasTruce(a: PolityId, b: PolityId, day: number): boolean {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    for (const t of this.truces) if (t.a === lo && t.b === hi && t.until > day) return true;
+    return false;
+  }
+  /** True if any real war exists (tactics / war module gate). */
+  get anyReal(): boolean {
+    for (const w of this.wars) if (w.mode === "real") return true;
+    return false;
+  }
+  enemiesOf(p: PolityId, realOnly: boolean, out: number[] = []): number[] {
+    out.length = 0;
+    for (const w of this.wars) {
+      if (realOnly && w.mode !== "real") continue;
+      if (w.attackers.includes(p)) for (const d of w.defenders) out.push(d);
+      else if (w.defenders.includes(p)) for (const a of w.attackers) out.push(a);
+    }
+    return out;
+  }
+
+  info(): WarInfo[] {
+    return this.wars.map((w) => ({
+      id: w.id,
+      name: w.name,
+      attackers: w.attackers.slice(),
+      defenders: w.defenders.slice(),
+      startDay: w.startDay,
+      score: w.score,
+      weariness: [this.sideWear(w.attackers), this.sideWear(w.defenders)] as [number, number],
+      battles: w.battles,
+      occupiedPop: [w.occPop[0], w.occPop[1]] as [number, number],
+      mode: w.mode,
+    }));
+  }
+  private sideWear(side: readonly PolityId[]): number {
+    let m = 0;
+    for (const p of side) if (this.wear[p] > m) m = this.wear[p];
+    return m;
+  }
+
+  // ---- war LOD (§2.14) ----
+
+  /**
+   * Real if the player's realm is a belligerent, or a belligerent's capital is within WAR_LOD_DAYS of
+   * march (great-circle km / marchKmPerDay) of any settlement of the player's realm. Sim state only.
+   */
+  lodMode(att: PolityId, def: PolityId, player: PolityId, day: number): WarMode {
+    if (!player) return "abstract";
+    if (att === player || def === player) return "real";
+    const b = this.sh.bridge;
+    if (!b) return "abstract";
+    const reachKm = WAR_LOD_DAYS * marchKmPerDay(yearASOf(day));
+    const mine = b.settlementsOf(player);
+    for (const p of [att, def]) {
+      const cap = b.capitalOf(p);
+      const cs = cap ? b.settlement(cap) : null;
+      if (!cs) continue;
+      for (const id of mine) {
+        const s = b.settlement(id);
+        if (s && kmBetween(cs.lon, cs.lat, s.lon, s.lat) <= reachKm) return "real";
+      }
+    }
+    return "abstract";
+  }
+
+  // ---- lifecycle ----
+
+  declare(att: PolityId, def: PolityId, day: number, mode: WarMode, player: PolityId): WarRec {
+    const sh = this.sh;
+    const an = sh.shortName(att, day);
+    const dn = sh.shortName(def, day);
+    const w: WarRec = {
+      id: this.nextWarId++,
+      name: `Guerra de ${an} contra ${dn}`,
+      attackers: [att],
+      defenders: [def],
+      startDay: day,
+      mode,
+      score: 0,
+      battles: 0,
+      occPop: [0, 0],
+      capSince: -1,
+      tries: 0,
+    };
+    this.wars.push(w);
+    this.pair.set(pairKey(att, def), w.id);
+    this.warCount[att]++;
+    this.warCount[def]++;
+    this.touchWear(att);
+    this.touchWear(def);
+    const mine = att === player || def === player;
+    const atkInfo = sh.polity(att, day);
+    const defInfo = sh.polity(def, day);
+    const big = (atkInfo?.stage === "kingdom" || atkInfo?.stage === "empire") && (defInfo?.stage === "kingdom" || defInfo?.stage === "empire");
+    sh.emit(
+      day,
+      "warDeclared",
+      mine ? 3 : big ? 2 : 1,
+      // War declared ON the player pauses (Leis do Tempo "war"); the player's own declaration does not.
+      def === player ? "war" : "distant",
+      [att, def],
+      sh.placeOf(def, day),
+      [{ kind: "war", text: `pela terra de ${dn}`, weight: 1 }],
+      def === player ? `${an} declara guerra a você` : `Guerra contra ${dn}`,
+      `${yearPhrase(day)}, ${sh.fullName(att, day)} declarou guerra a ${sh.fullName(def, day)}.`,
+    );
+    this.onWarStarted?.(w);
+    return w;
+  }
+
+  /**
+   * End a war. Real wars settle their battlefields/occupation in the war module (`war.endWar`);
+   * abstract conquests already moved the land. Starts a truce and records the cooldown.
+   */
+  end(w: WarRec, cause: PeaceCause, winners: readonly PolityId[], day: number, player: PolityId, playerChose: boolean): void {
+    const sh = this.sh;
+    const terms: PeaceTerms = cause === "white" || cause === "exhausted" || cause === "extinct" ? "white" : "cede";
+    if (w.mode === "real" && cause !== "conquest") sh.ctx.war.endWar(w.id, terms, winners, day);
+    const i = this.wars.indexOf(w);
+    if (i >= 0) this.wars.splice(i, 1);
+    for (const a of w.attackers)
+      for (const d of w.defenders) {
+        this.pair.delete(pairKey(a, d));
+        this.addTruce(a, d, day + TRUCE_YEARS * 365);
+      }
+    for (const p of [...w.attackers, ...w.defenders]) {
+      if (this.warCount[p] > 0) this.warCount[p]--;
+      this.lastWarEnd.set(p, day);
+    }
+    this.offers = this.offers.filter((o) => o.warId !== w.id);
+    this.onWarEnded?.(w, cause);
+    const att = w.attackers[0];
+    const def = w.defenders[0];
+    const mine = w.attackers.includes(player) || w.defenders.includes(player);
+    const an = sh.shortName(att, day);
+    const dn = sh.shortName(def, day);
+    const win = winners[0] ?? 0;
+    const lose = win === att ? def : win === def ? att : 0;
+    let title = `Paz entre ${an} e ${dn}`;
+    let text = `${yearPhrase(day)}, ${sh.fullName(att, day)} e ${sh.fullName(def, day)} selaram a paz`;
+    switch (cause) {
+      case "white":
+        text += ", sem que nenhum dos dois cedesse terra.";
+        break;
+      case "exhausted":
+        text += ", ambos exaustos de uma guerra sem vencedor.";
+        break;
+      case "cede":
+        title = win ? `${sh.shortName(lose, day)} cede terras a ${sh.shortName(win, day)}` : title;
+        text += win ? `; ${sh.fullName(lose, day)} cedeu o que ${sh.fullName(win, day)} ocupava.` : ", cada lado com o que ocupava.";
+        break;
+      case "capitulation":
+        title = `${sh.shortName(lose, day)} capitula`;
+        text = `${yearPhrase(day)}, vencida após anos de ocupação, ${sh.fullName(lose, day)} capitulou diante de ${sh.fullName(win, day)} e cedeu a terra ocupada.`;
+        break;
+      case "conquest":
+        title = `${sh.shortName(win, day)} submete ${sh.shortName(lose, day)}`;
+        text = `${yearPhrase(day)}, a guerra terminou com a submissão de ${sh.fullName(lose, day)} a ${sh.fullName(win, day)}.`;
+        break;
+      case "extinct":
+        text = `${yearPhrase(day)}, a guerra entre ${an} e ${dn} terminou: um dos lados já não existia.`;
+        break;
+    }
+    sh.emit(
+      day,
+      "peace",
+      mine ? 3 : 1,
+      // A peace the player did not choose in that very order is worth a pause (Leis "war").
+      mine && !playerChose ? "war" : "distant",
+      [att, def],
+      sh.placeOf(def, day),
+      [{ kind: "treaty", text: cause === "white" ? "paz branca" : "cessão do ocupado", weight: 1 }],
+      title,
+      text,
+    );
+  }
+
+  private addTruce(a: PolityId, b: PolityId, until: number): void {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    for (const t of this.truces)
+      if (t.a === lo && t.b === hi) {
+        t.until = Math.max(t.until, until);
+        return;
+      }
+    this.truces.push({ a: lo, b: hi, until });
+  }
+
+  private touchWear(p: PolityId): void {
+    if (this.wearList.includes(p)) return;
+    this.wearList.push(p);
+    this.wearList.sort((x, y) => x - y);
+  }
+
+  // ---- offers ----
+
+  offer(warId: number, from: PolityId, to: PolityId, terms: PeaceTerms, day: number, toPlayer: boolean): PeaceOffer {
+    const o: PeaceOffer = {
+      id: this.nextOfferId++,
+      warId,
+      from,
+      to,
+      terms,
+      day,
+      expiresDay: day + (toPlayer ? OFFER_PLAYER_DAYS : OFFER_AI_DAYS),
+    };
+    this.offers.push(o);
+    if (toPlayer) this.decisionPending = true;
+    return o;
+  }
+
+  /** Score from the point of view of `p` (positive = p's side winning). */
+  scoreFor(w: WarRec, p: PolityId): number {
+    return w.attackers.includes(p) ? w.score : -w.score;
+  }
+
+  /** The AI rule for answering an offer (§2.8). */
+  aiAccepts(o: PeaceOffer, day: number): boolean {
+    const w = this.war(o.warId);
+    if (!w) return false;
+    const me = o.to;
+    const forMe = this.scoreFor(w, me);
+    if (o.terms === "white") return Math.abs(w.score) < 25 || this.wear[me] > 0.6;
+    // "cede" moves the occupied land both ways: good for the side that occupies more.
+    return forMe >= 0 || -forMe >= 40 || this.capitalOccupied(me, w) || day - w.startDay > ABSTRACT_MAX_DAYS;
+  }
+
+  capitalOccupied(p: PolityId, w: WarRec): boolean {
+    const b = this.sh.bridge;
+    if (!b || w.mode !== "real") return false;
+    const cap = b.capitalOf(p);
+    const s = cap ? b.settlement(cap) : null;
+    if (!s) return false;
+    const occ = this.sh.ctx.war.occupation[s.cell];
+    return occ !== 0 && occ !== p;
+  }
+
+  // ---- monthly bookkeeping (§2.8) ----
+
+  /** Score, weariness, capitulation, offer expiry, AI answers, truce expiry. Returns wars to end. */
+  monthly(day: number, player: PolityId, abstractConquest: ((att: PolityId, def: PolityId, day: number) => boolean) | null): void {
+    const sh = this.sh;
+    // Weariness.
+    for (const p of this.wearList) {
+      if (this.warCount[p] > 0) this.wear[p] = Math.min(1, this.wear[p] + WEAR_PER_MONTH);
+      else this.wear[p] = Math.max(0, this.wear[p] - WEAR_RECOVERY);
+    }
+    this.wearList = this.wearList.filter((p) => this.wear[p] > 0 || this.warCount[p] > 0);
+    // Wars (copy: ending a war splices the list).
+    for (const w of this.wars.slice()) {
+      const att = w.attackers[0];
+      const def = w.defenders[0];
+      if (!sh.isAlive(att) || !sh.isAlive(def)) {
+        this.end(w, "extinct", sh.isAlive(att) ? [att] : sh.isAlive(def) ? [def] : [], day, player, false);
+        continue;
+      }
+      if (w.mode === "real") {
+        w.score = clampScore(sh.ctx.war.warScore(w.id, w.attackers, w.defenders));
+        if (Math.abs(w.score) >= CAPITULATION_SCORE) {
+          if (w.capSince < 0) w.capSince = day;
+          else if (day - w.capSince >= CAPITULATION_DAYS) {
+            this.end(w, "capitulation", w.score > 0 ? w.attackers : w.defenders, day, player, false);
+            continue;
+          }
+        } else w.capSince = -1;
+      } else {
+        // Abstract (§2.14): the decisive M1 conquest roll, once a month; else a tired peace.
+        if (abstractConquest) {
+          w.tries++;
+          sh.dirtyPolities();
+          if (abstractConquest(att, def, day)) {
+            w.score = 100;
+            sh.dirtyPolities();
+            this.end(w, "conquest", [att], day, player, false);
+            continue;
+          }
+        }
+        if (day - w.startDay >= ABSTRACT_MAX_DAYS) {
+          this.end(w, "exhausted", [], day, player, false);
+          continue;
+        }
+        w.score = clampScore(Math.floor(((day - w.startDay) / ABSTRACT_MAX_DAYS) * 20));
+      }
+    }
+    // Offers: AI answers (offers to an AI realm), expiry.
+    for (const o of this.offers.slice()) {
+      const w = this.war(o.warId);
+      if (!w) continue;
+      if (o.to !== player) {
+        if (day <= o.day) continue; // answered next month at the earliest
+        const accept = this.aiAccepts(o, day);
+        this.offers.splice(this.offers.indexOf(o), 1);
+        if (accept) this.end(w, o.terms === "white" ? "white" : "cede", o.terms === "cede" ? winnersOf(this, w) : [], day, player, false);
+        continue;
+      }
+      if (day > o.expiresDay) this.offers.splice(this.offers.indexOf(o), 1);
+    }
+    // Truces.
+    if (this.truces.some((t) => t.until <= day)) this.truces = this.truces.filter((t) => t.until > day);
+  }
+
+  /** War intents need this long before a declaration (exported for the AI). */
+  static readonly INTENT_DAYS = AI_WAR_INTENT_MIN_DAYS;
+
+  // ---- checksum / codec ----
+
+  checksum(h: number): number {
+    for (const w of this.wars) {
+      h = fnvWord(h, w.id);
+      for (const a of w.attackers) h = fnvWord(h, a);
+      for (const d of w.defenders) h = fnvWord(h, d | 0x10000);
+      h = fnvWord(h, w.startDay);
+      h = fnvWord(h, (w.mode === "real" ? 1 : 0) | (w.tries << 1));
+      h = fnvWord(h, Math.round(w.score * 100) | 0);
+      h = fnvWord(h, w.capSince | 0);
+    }
+    for (const t of this.truces) {
+      h = fnvWord(h, t.a);
+      h = fnvWord(h, t.b);
+      h = fnvWord(h, t.until);
+    }
+    for (const o of this.offers) {
+      h = fnvWord(h, o.id);
+      h = fnvWord(h, o.warId);
+      h = fnvWord(h, o.from);
+      h = fnvWord(h, o.to);
+      h = fnvWord(h, o.terms === "white" ? 1 : 2);
+      h = fnvWord(h, o.expiresDay);
+    }
+    for (const p of this.wearList) {
+      h = fnvWord(h, p);
+      h = fnvWord(h, Math.round(this.wear[p] * 10000));
+    }
+    return h;
+  }
+
+  get empty(): boolean {
+    return !this.wars.length && !this.truces.length && !this.offers.length && !this.wearList.length && this.nextWarId === 1;
+  }
+
+  save(w: StateWriter): void {
+    writeJson(w, {
+      wars: this.wars,
+      truces: this.truces,
+      offers: this.offers,
+      nextWarId: this.nextWarId,
+      nextOfferId: this.nextOfferId,
+      wear: this.wearList.map((p) => [p, this.wear[p]]),
+      lastWarEnd: [...this.lastWarEnd].sort((a, b) => a[0] - b[0]),
+      decisionPending: this.decisionPending,
+    });
+  }
+
+  load(r: StateReader): void {
+    const s = readJson<{
+      wars: WarRec[];
+      truces: TruceRec[];
+      offers: PeaceOffer[];
+      nextWarId: number;
+      nextOfferId: number;
+      wear: [number, number][];
+      lastWarEnd: [number, number][];
+      decisionPending: boolean;
+    }>(r);
+    this.wars = s.wars;
+    this.truces = s.truces;
+    this.offers = s.offers;
+    this.nextWarId = s.nextWarId;
+    this.nextOfferId = s.nextOfferId;
+    this.wear.fill(0);
+    this.wearList = [];
+    for (const [p, v] of s.wear) {
+      this.wear[p] = Math.fround(v);
+      this.wearList.push(p);
+    }
+    this.lastWarEnd.clear();
+    for (const [p, d] of s.lastWarEnd) this.lastWarEnd.set(p, d);
+    this.decisionPending = s.decisionPending;
+    this.pair.clear();
+    this.warCount.fill(0);
+    for (const w of this.wars)
+      for (const a of w.attackers)
+        for (const d of w.defenders) {
+          this.pair.set(pairKey(a, d), w.id);
+          this.warCount[a]++;
+          this.warCount[d]++;
+        }
+  }
+}
+
+function clampScore(v: number): number {
+  return v > 100 ? 100 : v < -100 ? -100 : v;
+}
+
+/** Winners of a "cede" peace: the side ahead on score (both sides keep what they occupy). */
+export function winnersOf(d: Diplomacy, w: WarRec): PolityId[] {
+  void d;
+  return w.score >= 0 ? w.attackers.slice() : w.defenders.slice();
+}

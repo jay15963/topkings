@@ -9,13 +9,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Bus } from "@/game/core/bus";
 import { AudioEngine } from "@/game/audio/AudioEngine";
 import { startClockFromQuery, TimeController } from "@/game/time/TimeController";
-import type { Speed } from "@/game/core/types";
+import { SPEED_DAYS_PER_SECOND, type Speed } from "@/game/core/types";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
 import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
 import { arrivalSfx, noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
-import { SimClient } from "@/game/sim/SimClient";
-import { BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, type SimSnapshot } from "@/game/sim/types";
+import { SimClient, type SimClientOptions } from "@/game/sim/SimClient";
+import { ARMY_FLAG, BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, type ChronicleEvent, type SimSnapshot } from "@/game/sim/types";
+import { MAX_LEAD_DAYS, MAX_LEAD_DAYS_CONTACT, MAX_LEAD_DAYS_FOCUS } from "@/game/sim/protocol";
+import { formatYear } from "@/game/time/calendar";
+import { Autosaver, keepAsPrevious, readSave, SAVE_CHRONICLE_MAX, type SaveRecord, type SaveSlot, type SaveSummary, type SaveView } from "@/game/save/autosave";
 import { NOTICE_CATEGORIES } from "@/game/time/TimeController";
 import { BASE_PATH } from "@/game/core/paths";
 import { registerServiceWorker } from "@/game/pwa/registerSW";
@@ -41,6 +44,11 @@ interface Core {
   time: TimeController;
   audio: AudioEngine;
   sim: SimClient;
+  /**
+   * The options object SimClient was built with. SimClient reads it in start(), so a "Continuar" can
+   * still set `restore` (and the saved seed) here before the worker starts (docs/M2-SPEC.md §2.15).
+   */
+  simOpts: SimClientOptions;
   /** ?sim=0 disables the worker (render-only screenshots). */
   simEnabled: boolean;
 }
@@ -116,10 +124,17 @@ class RevealMeter {
  * one of its armies is fighting (GDD §2 "vel. máx. 1 durante a batalha") and how hard the war is
  * (music: "guerra adensa percussão").
  */
-function crownView(s: SimSnapshot): { player: number; fighting: boolean; war: number } {
+function crownView(s: SimSnapshot): { player: number; fighting: boolean; war: number; contact: boolean } {
   const d = s.dynasty;
   const player = d && d.status === "ruling" ? d.polityId : 0;
-  if (!player) return { player: 0, fighting: false, war: 0 };
+  if (!player) return { player: 0, fighting: false, war: 0, contact: false };
+  // §3.5: a player army near a hostile one keeps the clock ≤ MAX_LEAD_DAYS_CONTACT ahead of the worker.
+  let contact = false;
+  for (const a of s.armies ?? [])
+    if (a.polityId === player && a.flags & (ARMY_FLAG.nearHostile | ARMY_FLAG.inBattle | ARMY_FLAG.inEnemyZoc)) {
+      contact = true;
+      break;
+    }
   let fighting = false;
   for (const b of s.battles ?? [])
     if (b.state === "fighting" && (b.attacker.polityIds.includes(player) || b.defender.polityIds.includes(player))) fighting = true;
@@ -128,7 +143,59 @@ function crownView(s: SimSnapshot): { player: number; fighting: boolean; war: nu
     const weary = w.attackers.includes(player) ? w.weariness[0] : w.defenders.includes(player) ? w.weariness[1] : -1;
     if (weary >= 0) war = Math.max(war, 0.5 + 0.5 * weary);
   }
-  return { player, fighting, war };
+  return { player, fighting, war, contact };
+}
+
+/**
+ * `?perf=1` (docs/M2-SPEC.md §2.12 "main thread ≤ 1.5 ms/frame for snapshot receipt + uploads"): a
+ * small corner readout of the main-thread cost of each snapshot (handler: merges, name cache, HUD
+ * routing), the renderer's frame time, fps, lead cap / lag and the last autosave. DOM only, 2 Hz.
+ */
+class PerfMeter {
+  private readonly el: HTMLDivElement;
+  private snaps: number[] = [];
+  private frames: number[] = [];
+  private frameN = 0;
+  private acc = 0;
+  private lastSave = "—";
+  constructor() {
+    this.el = document.createElement("div");
+    this.el.style.cssText =
+      "position:fixed;right:8px;top:8px;z-index:9999;pointer-events:none;font:11px/1.35 ui-monospace,monospace;" +
+      "color:#f6e7c1;background:rgba(27,20,16,.78);padding:4px 7px;border-radius:4px;white-space:pre";
+    document.body.appendChild(this.el);
+  }
+  snap(ms: number): void {
+    this.snaps.push(ms);
+  }
+  frame(ms: number): void {
+    this.frames.push(ms);
+    this.frameN++;
+  }
+  saved(ms: number, trigger: string, kb: number): void {
+    this.lastSave = `${ms.toFixed(0)} ms ${trigger} ${kb.toFixed(0)} KB`;
+  }
+  tick(dt: number, extra: string): void {
+    this.acc += dt;
+    if (this.acc < 0.5) return;
+    const stat = (a: number[]) => {
+      if (!a.length) return "—";
+      const s = a.slice().sort((x, y) => x - y);
+      const mean = s.reduce((x, y) => x + y, 0) / s.length;
+      return `${mean.toFixed(2)} p95 ${s[Math.min(s.length - 1, Math.floor(s.length * 0.95))].toFixed(2)} max ${s[s.length - 1].toFixed(2)}`;
+    };
+    this.el.textContent =
+      `snapshot ${stat(this.snaps)} ms (${this.snaps.length})\n` +
+      `frame    ${stat(this.frames)} ms · ${(this.frameN / this.acc).toFixed(0)} fps\n` +
+      `${extra}\nsave     ${this.lastSave}`;
+    this.snaps = [];
+    this.frames = [];
+    this.frameN = 0;
+    this.acc = 0;
+  }
+  dispose(): void {
+    this.el.remove();
+  }
 }
 
 /** World seed: ?seed=A7F3, else a fresh 4-hex seed (main-thread randomness is fine: the sim only sees the text). */
@@ -173,13 +240,14 @@ function useCore(): Core {
     if (day !== null) time.setDay(day);
     if (speed !== null) time.setSpeed(speed, false);
     const q = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-    const sim = new SimClient({ seed: readSeed(q), basePath: BASE_PATH, startDay: day ?? 0 });
+    const simOpts: SimClientOptions = { seed: readSeed(q), basePath: BASE_PATH, startDay: day ?? 0 };
+    const sim = new SimClient(simOpts);
     const simEnabled = q?.get("sim") !== "0";
     // Subscribe the HUD store now, so Chronicle events that arrive behind the title screen are kept.
     attachSimHud(bus);
     // History ends at the Silêncio (Year 0): the clock stops there and the ending takes over.
     if (simEnabled) time.setEndDay(SILENCE_DAY);
-    return { bus, time, audio: new AudioEngine(), sim, simEnabled };
+    return { bus, time, audio: new AudioEngine(), sim, simOpts, simEnabled };
   });
   return core;
 }
@@ -200,14 +268,31 @@ async function enterFullscreenLandscape(): Promise<void> {
 }
 
 export default function GameRoot() {
-  const { bus, time, audio, sim, simEnabled } = useCore();
+  const { bus, time, audio, sim, simOpts, simEnabled } = useCore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<WorldRenderer | null>(null);
   /** The ending's auto pause is announced by the Silêncio choir, not the wax seal. */
   const quietPauseRef = useRef(false);
   /** A follow choice made before the worker was ready (0 = "Escolher por mim"); applied on ready. */
   const pendingFollow = useRef<number | null>(null);
+  const pendingSpectate = useRef(false);
   const [phase, setPhase] = useState<Phase>("loading");
+  const phaseRef = useRef<Phase>("loading");
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+  /** M2a §1.1: the first "Escolha seu povo" choice was made (only it may found the dynasty). */
+  const choiceMade = useRef(false);
+  /** M2a save/resume: the autosave found at start-up, shown as "Continuar" on the title screen. */
+  const [savedGame, setSavedGame] = useState<SaveRecord | null>(null);
+  /** A save exists and the title was tapped: "Começar um mundo novo?" asks before anything starts. */
+  const [confirmNew, setConfirmNew] = useState(false);
+  /** Bumped when the confirmation is dismissed: remounts the title so it accepts taps again. */
+  const [titleKey, setTitleKey] = useState(0);
+  /** Starts the worker once: fresh, or from `restore` (set by "Continuar" before calling it). */
+  const startSimRef = useRef<() => void>(() => {});
+  const autosaverRef = useRef<Autosaver | null>(null);
+  const resumeRef = useRef<(rec: SaveRecord) => void>(() => {});
   const [progress, setProgress] = useState(0);
   const [portrait, setPortrait] = useState(false);
 
@@ -231,7 +316,21 @@ export default function GameRoot() {
     const revealMeter = new RevealMeter();
     let silenceT = -1;
     // M2a: player realm (0 = M1 spectator mode), war intensity for the music, battle in progress.
-    let crown = { player: 0, fighting: false, war: 0 };
+    let crown = { player: 0, fighting: false, war: 0, contact: false };
+    // M2a lead caps (§3.5): a unit selected / a route preview open, read every frame.
+    let selectedArmy = 0;
+    let previewOpen = false;
+    let camera: SaveView | null = null;
+    let simStarted = false;
+    let refollowSent = 0;
+    /** A resumed spectator game: the band it followed (the follow is not in the checkpoint). */
+    let resumeFollow = 0;
+    /** The recent Chronicle (oldest first), saved with every autosave. */
+    const recentEvents: ChronicleEvent[] = [];
+    /** A resumed game's saved Chronicle, re-fed to the HUD once it is mounted and the sim answered. */
+    let restoreEvents: ChronicleEvent[] | null = null;
+    const query = new URLSearchParams(window.location.search);
+    const perf = query.get("perf") === "1" ? new PerfMeter() : null;
     // Dev/screenshots: ?silencehold=0.45 freezes the Silêncio sweep at that point (never reaches the end).
     const holdRaw = Number(new URLSearchParams(window.location.search).get("silencehold") ?? "");
     const silenceHold = process.env.NODE_ENV !== "production" && holdRaw > 0 && holdRaw < 1 ? holdRaw : 1;
@@ -244,6 +343,13 @@ export default function GameRoot() {
         onBandChange: (band, previous) => bus.emit("bandChange", { band, previous }),
         onCamera: (camera) => bus.emit("camera", camera),
         onTap: (lon, lat, clientX, clientY, unitId) => bus.emit("mapTap", { lon, lat, clientX, clientY, unitId }),
+        // §9.3 drag-from-unit: the same as "tap the unit, then tap the destination" (the HUD's tap
+        // flow selects it and draws the route preview; OK / a second tap confirms).
+        onUnitDrag: (unitId, lon, lat, clientX, clientY, phase) => {
+          if (phase !== "end" || !Number.isFinite(lon)) return;
+          bus.emit("mapTap", { lon, lat, clientX, clientY, unitId });
+          bus.emit("mapTap", { lon, lat, clientX, clientY, unitId: 0 });
+        },
         onSnapshotRelease: (s) => sim.release(s),
         reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       });
@@ -257,12 +363,14 @@ export default function GameRoot() {
           renderer?.setSimStatic(m.static);
           bus.emit("simReady", m.static);
           if (pendingFollow.current !== null) {
-            const id = pendingFollow.current || m.static.followCandidates[0]?.polityId || 0;
+            const polityId = pendingFollow.current;
             pendingFollow.current = null;
-            if (id) sim.setFollow(id);
+            // Same path as a live choice (founds the dynasty on the first one).
+            bus.emit("followBand", { polityId, spectate: pendingSpectate.current });
           }
         }),
         sim.onSnapshot((s) => {
+          const t0 = perf ? performance.now() : 0;
           // Read the one-shot lists first: pushSimSnapshot may merge an unseen predecessor's events
           // into s, and those were already routed when that snapshot arrived.
           const events = s.events;
@@ -290,6 +398,7 @@ export default function GameRoot() {
           for (const e of events) {
             capitalizePeopleNames(e);
             bus.emit("chronicleEvent", e);
+            if (recentEvents.push(e) > 2 * SAVE_CHRONICLE_MAX) recentEvents.splice(0, SAVE_CHRONICLE_MAX);
             if (BIRTH_EVENT_TYPES.includes(e.type)) bus.emit("civBorn", e);
             const sfx = sfxForEvent(e, followCtx);
             if (sfx && sfxGate.allow(nowS, e, followCtx)) audio.play(sfx);
@@ -298,6 +407,9 @@ export default function GameRoot() {
               if (extra) audio.playExtra(extra);
             }
             const n = noticeForEvent(e, followCtx);
+            // The "Nasce um povo" ceremony already holds the clock (silent pause): its Chronicle
+            // notice must not pause a second time when the player presses "Começar".
+            if (n && e.type === "dynastyFounded") n.category = "distant";
             if (n) time.report(n);
           }
           for (const t of transfers) bus.emit("transfer", t);
@@ -310,6 +422,15 @@ export default function GameRoot() {
           }
           if (cv.fighting !== crown.fighting) time.setSpeedCap(cv.fighting ? 1 : null);
           crown = cv;
+          if (s.dynasty) choiceMade.current = true;
+          // A resumed game (the follow is view state, not saved): follow the dynasty's realm again so
+          // the onboarding stays closed and the fog / civ card / notices route to the player's lineage.
+          const dy = s.dynasty;
+          const refollow = dy && dy.status === "ruling" ? dy.polityId : !dy ? resumeFollow : 0;
+          if (refollow && s.follow.polityId === 0 && refollowSent !== refollow) {
+            refollowSent = refollow;
+            sim.setFollow(refollow);
+          }
           for (const a of s.alerts ?? []) {
             bus.emit("warAlert", a);
             time.report({
@@ -327,11 +448,13 @@ export default function GameRoot() {
           // The cloud sea opening: wind and paper, at most every REVEAL_GAP_S, sized by the opening.
           const reveal = revealMeter.take(nowS);
           if (reveal !== null && silenceT === -1) audio.play("reveal", { amount: reveal });
+          perf?.snap(performance.now() - t0);
         }),
         // M2a breakpoints: the worker stopped exactly on the day of a pausing event. If that pause
         // happened, bring the clock (which may have run ≤ MAX_LEAD_DAYS ahead) back to that day.
         sim.onHalted(({ day }) => {
-          if (time.state.paused) time.rewindTo(day + 1);
+          // The worker simulates days up to floor(clock): clock = day keeps it on the halt day (day + 1 overshot).
+          if (time.state.paused) time.rewindTo(day);
           sim.haltAck(day);
         }),
         sim.onOrderResult((r) => bus.emit("orderResult", r)),
@@ -341,6 +464,22 @@ export default function GameRoot() {
         sim.onLag(({ lagDays }) =>
           bus.emit("simLag", { lagDays, effectiveDaysPerSecond: time.state.effectiveDaysPerSecond }),
         ),
+        // "Continuar" could not be resumed (another build / seed): the worker began a fresh world.
+        sim.onRestoreFailed((why) => {
+          console.warn("[save] resume failed, new world:", why);
+          choiceMade.current = false;
+          restoreEvents = null;
+          time.setDay(0);
+        }),
+        bus.on("armySelect", ({ armyId }) => {
+          selectedArmy = armyId;
+        }),
+        bus.on("routePreview", ({ plan }) => {
+          previewOpen = !!plan;
+        }),
+        bus.on("camera", (c) => {
+          camera = { lon: c.lon, lat: c.lat, widthKm: c.widthKm };
+        }),
         sim.onEnded(() => {
           quietPauseRef.current = true;
           time.pause("auto");
@@ -350,28 +489,111 @@ export default function GameRoot() {
           audio.play("silence");
         }),
       );
-      if (simEnabled) {
+      // ---- M2a save/resume (§2.15): the autosave slot ----
+      const autosaver = new Autosaver({
+        checkpoint: () => sim.checkpoint(),
+        canSave: () =>
+          simEnabled &&
+          simStarted &&
+          phaseRef.current === "playing" &&
+          sim.ready &&
+          !sim.ended &&
+          !sim.fatal &&
+          silenceT === -1 &&
+          (choiceMade.current || !!sim.latest?.dynasty || followPolity !== 0),
+        houseName: () => sim.latest?.dynasty?.houseName ?? "",
+        view: () => (camera ? { ...camera, followPolity } : null),
+        chronicle: () => {
+          if (recentEvents.length > SAVE_CHRONICLE_MAX) recentEvents.splice(0, recentEvents.length - SAVE_CHRONICLE_MAX);
+          return recentEvents.slice();
+        },
+        onSaved: (rec, trigger, ms) => {
+          perf?.saved(ms, trigger, rec.checkpoint.state.byteLength / 1024);
+          if (process.env.NODE_ENV !== "production") console.info(`[save] ${trigger}: day ${rec.summary.day} (${ms.toFixed(0)} ms)`);
+        },
+      });
+      autosaverRef.current = autosaver;
+
+      let holdUntil = 0;
+      const startSim = () => {
+        if (simStarted || !simEnabled) return;
+        simStarted = true;
         // Until the worker's first snapshot the clock waits (with ?day= the worker fast-forwards
-        // history first); afterwards SimClient keeps it at most MAX_LEAD_DAYS ahead.
-        const holdUntil = performance.now() + SIM_READY_HOLD_MS;
-        time.setThrottle((days) => (!sim.ready && !sim.fatal && performance.now() < holdUntil ? 0 : sim.throttle(days)));
+        // history first; a resume decodes the checkpoint); afterwards SimClient keeps it ≤ lead cap ahead.
+        holdUntil = performance.now() + SIM_READY_HOLD_MS;
         sim.start();
+      };
+      startSimRef.current = startSim;
+      /** "Continuar": the worker will start from this checkpoint (set before startSim). */
+      const applyResume = (rec: SaveRecord) => {
+        simOpts.restore = rec.checkpoint;
+        simOpts.seed = rec.checkpoint.seed;
+        choiceMade.current = true;
+        resumeFollow = rec.view?.followPolity ?? 0;
+        restoreEvents = rec.chronicle?.length ? rec.chronicle : null;
+        time.setDay(rec.checkpoint.day + 1);
+        if (rec.view) renderer?.setView(rec.view.lon, rec.view.lat, rec.view.widthKm);
+      };
+      resumeRef.current = applyResume;
+      if (simEnabled) time.setThrottle((days) => (!sim.ready && !sim.fatal && performance.now() < holdUntil ? 0 : sim.throttle(days)));
+
+      if (!simEnabled) {
+        setPhase(skipTitle ? "playing" : "title");
+      } else {
+        // A saved game? `?skip=1&resume=1` resumes it at once (tests); the title screen offers
+        // "Continuar" and waits for the choice before starting the worker; otherwise start now.
+        // `?resume=previous` resumes the dynasty a confirmed "Novo mundo" set aside (dev / support).
+        const resumeParam = query.get("resume");
+        const wantResume = resumeParam === "1" || resumeParam === "previous";
+        const slot: SaveSlot = resumeParam === "previous" ? "previous" : "autosave";
+        void readSave(slot)
+          .catch(() => null)
+          .then((rec) => {
+            if (cancelled) return;
+            if (rec && skipTitle && wantResume) {
+              applyResume(rec);
+              startSim();
+            } else if (rec && !skipTitle) {
+              setSavedGame(rec);
+            } else startSim();
+            setPhase(skipTitle ? "playing" : "title");
+            if (start.run) time.resume("user");
+          });
       }
-      setPhase(skipTitle ? "playing" : "title");
-      if (start.run) time.resume("user");
 
       const frame = (now: number) => {
         const dt = Math.min(0.1, (now - last) / 1000);
         last = now;
+        // §3.5 lead caps: an order lands ≤ 2 days from where the player sees the unit; near contact
+        // the exact-pause rewind stays ≤ 4 days.
+        // Never tighter than ~1.5 frames of clock travel: the worker answers once per frame, so a 2-day
+        // cap would hold speed 5 (6 days/frame) to ~120 d/s while a unit is selected. At that speed
+        // the player cannot see a finer position than one frame anyway (spec §3.5).
+        const frameDays = Math.ceil(SPEED_DAYS_PER_SECOND[time.state.speed] * Math.max(dt, 1 / 60) * 1.5);
+        const cap = selectedArmy || previewOpen ? MAX_LEAD_DAYS_FOCUS : crown.contact ? MAX_LEAD_DAYS_CONTACT : MAX_LEAD_DAYS;
+        sim.setLeadCap(Math.max(cap, frameDays));
         time.update(dt);
         sim.advanceTo(time.state.day);
+        autosaver.tick(dt, time.state.paused);
+        // Resumed game: the HUD is up and the worker sent its first snapshot — give the Crônica its
+        // past back (bus only: no notices, no sounds; the sim already holds their consequences).
+        if (restoreEvents && phaseRef.current === "playing" && sim.latest) {
+          for (const e of restoreEvents) bus.emit("chronicleEvent", e);
+          recentEvents.unshift(...restoreEvents);
+          restoreEvents = null;
+        }
         if (silenceT >= 0) {
           silenceT = Math.min(silenceHold, silenceT + dt / SILENCE_SWEEP_SECONDS);
           renderer!.setSimView({ silence: silenceT });
           bus.emit("silence", { phase: silenceT < 1 ? "sweep" : "end", t: silenceT });
           if (silenceT >= 1) silenceT = -2;
         }
+        const tr = perf ? performance.now() : 0;
         renderer!.update(dt, time.state);
+        if (perf) {
+          perf.frame(performance.now() - tr);
+          perf.tick(dt, `lead     ${sim.leadCapDays} d · lag ${sim.lagDays} d · ${time.state.effectiveDaysPerSecond.toFixed(0)} d/s`);
+        }
         sceneTimer += dt;
         if (sceneTimer > 0.1) {
           sceneTimer = 0;
@@ -399,6 +621,9 @@ export default function GameRoot() {
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
+      autosaverRef.current?.dispose();
+      autosaverRef.current = null;
+      perf?.dispose();
       offSim.forEach((off) => off());
       time.setThrottle(null);
       sim.dispose();
@@ -438,18 +663,24 @@ export default function GameRoot() {
   // M1 view requests → worker + renderer feed.
   useEffect(() => {
     const offs = [
-      bus.on("followBand", ({ polityId }) => {
+      bus.on("followBand", ({ polityId, spectate }) => {
         if (!sim.ready) {
           pendingFollow.current = polityId;
+          pendingSpectate.current = !!spectate;
           return;
         }
         const id = polityId || sim.static?.followCandidates[0]?.polityId || 0;
-        if (id) {
-          sim.setFollow(id);
-          // M2a: the followed band becomes the player's dynasty (GDD §0 "M1 sem dinastia": "Na M2 o
-          // bando acompanhado vira a dinastia"). Rejected harmlessly by the stub crown.
-          void sim.order({ kind: "foundDynasty", polityId: id });
-        }
+        if (!id) return;
+        // A ruling dynasty is never replaced by a re-follow (§1.1).
+        const d = sim.latest?.dynasty;
+        if (d && d.status !== "extinct") return;
+        sim.setFollow(id);
+        // M2a §1.1: the FIRST choice founds the player's dynasty (GDD §0 "Na M2 o bando acompanhado
+        // vira a dinastia"), unless "Só assistir" (`spectate`, or `?watch=1` for M1-style screenshots).
+        const first = !choiceMade.current && !d;
+        choiceMade.current = true;
+        const watch = spectate || new URLSearchParams(window.location.search).get("watch") === "1";
+        if (first && !watch) void sim.order({ kind: "foundDynasty", polityId: id });
       }),
       // ---- M2a ----
       bus.on("order", ({ order }) => void sim.order(order)),
@@ -468,11 +699,21 @@ export default function GameRoot() {
     return () => offs.forEach((off) => off());
   }, [bus, sim]);
 
+  // Autosave shortly after any pause (Decision 22 "ao pausar"); the saver skips when nothing changed.
+  useEffect(
+    () =>
+      bus.on("pauseChange", ({ paused }) => {
+        if (paused) autosaverRef.current?.trigger("pause");
+      }),
+    [bus],
+  );
+
   // Pause when hidden; resize; portrait guard.
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
         time.pause("visibility");
+        autosaverRef.current?.trigger("hidden");
         audio.suspend();
       } else {
         audio.resume();
@@ -482,7 +723,10 @@ export default function GameRoot() {
       rendererRef.current?.resize();
       const isPortrait = window.innerHeight > window.innerWidth && window.innerWidth < 900;
       setPortrait(isPortrait);
-      if (isPortrait) time.pause("orientation");
+      if (isPortrait) {
+        time.pause("orientation");
+        autosaverRef.current?.trigger("portrait");
+      }
     };
     onResize();
     document.addEventListener("visibilitychange", onVisibility);
@@ -514,6 +758,7 @@ export default function GameRoot() {
   }, []);
 
   const onStart = useCallback(async () => {
+    startSimRef.current();
     setPhase("leaving");
     await audio.unlock();
     audio.play("awaken");
@@ -523,6 +768,39 @@ export default function GameRoot() {
       time.setSpeed(3);
     }, 1600);
   }, [audio, time]);
+
+  /**
+   * Title tap ("despertar um mundo novo"). With a save present a stray tap must never start a new
+   * world (its first autosave would replace the dynasty): ask first.
+   */
+  const onStartRequest = useCallback(() => {
+    if (!savedGame) {
+      void onStart();
+      return;
+    }
+    void audio.unlock().then(() => audio.play("open"));
+    setConfirmNew(true);
+  }, [savedGame, onStart, audio]);
+  const onConfirmNew = useCallback(() => {
+    // The replaced dynasty is kept in the `previous` slot (`?resume=previous`) — never destroyed.
+    if (savedGame) void keepAsPrevious(savedGame);
+    setConfirmNew(false);
+    void onStart();
+  }, [savedGame, onStart]);
+  const onCancelNew = useCallback(() => {
+    audio.play("close");
+    setConfirmNew(false);
+    setTitleKey((k) => k + 1);
+  }, [audio]);
+
+  /** Title "Continuar": resume the autosave (the worker starts from it), then enter like a new game. */
+  const onContinue = useCallback(() => {
+    if (!savedGame) return;
+    setConfirmNew(false);
+    resumeRef.current(savedGame);
+    void onStart();
+  }, [savedGame, onStart]);
+  const continueSummary: SaveSummary | null = savedGame?.summary ?? null;
 
   // Skipped title: unlock audio on the first interaction anyway.
   useEffect(() => {
@@ -545,11 +823,24 @@ export default function GameRoot() {
           <CivCard bus={bus} sim={sim} />
           <FollowOnboarding bus={bus} sim={sim} />
           <Year0Screen bus={bus} sim={sim} />
-          <CrownHud bus={bus} sim={sim} time={time} />
+          <div className={styles.crown}>
+            <CrownHud bus={bus} sim={sim} time={time} />
+          </div>
         </div>
       )}
       {phase !== "playing" && (
-        <TitleScreen progress={progress} ready={phase === "title"} leaving={phase === "leaving"} onStart={onStart} />
+        <TitleScreen
+          key={titleKey}
+          progress={progress}
+          ready={phase === "title"}
+          leaving={phase === "leaving"}
+          onStart={onStartRequest}
+          saved={continueSummary}
+          onContinue={onContinue}
+        />
+      )}
+      {confirmNew && savedGame && phase === "title" && (
+        <NewWorldConfirm save={savedGame.summary} onContinue={onContinue} onNew={onConfirmNew} onCancel={onCancelNew} />
       )}
       {portrait && (
         <div className={styles.rotate}>
@@ -557,6 +848,60 @@ export default function GameRoot() {
           <p>Gire o aparelho</p>
         </div>
       )}
+    </div>
+  );
+}
+
+/** "Começar um mundo novo?" — shown when the title is tapped while a saved game exists. */
+function NewWorldConfirm({
+  save,
+  onContinue,
+  onNew,
+  onCancel,
+}: {
+  save: SaveSummary;
+  onContinue: () => void;
+  onNew: () => void;
+  onCancel: () => void;
+}) {
+  const year = formatYear(save.yearAS);
+  const who = save.houseName ? `A ${save.houseName}` : "A crônica salva";
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  return (
+    <div className={styles.confirmVeil} onClick={onCancel} role="presentation">
+      <div
+        className={styles.confirmCard}
+        role="alertdialog"
+        aria-modal
+        aria-labelledby="tk-newworld-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <svg className={styles.confirmSeal} viewBox="-20 -20 40 40" aria-hidden>
+          <circle r="17" />
+          <circle r="12.5" className={styles.confirmSealRing} />
+          <path d="M-6 3 L-6 -4 L-3 -1 L0 -6 L3 -1 L6 -4 L6 3 Z" />
+        </svg>
+        <h2 id="tk-newworld-title" className={styles.confirmTitle}>
+          Começar um mundo novo?
+        </h2>
+        <p className={styles.confirmText}>
+          {who} ({year}) está salva. O mundo novo passa a ser o seu jogo; a partida antiga fica guardada à parte.
+        </p>
+        <div className={styles.confirmActions}>
+          <button type="button" className={`${styles.confirmBtn} ${styles.confirmPrimary}`} onClick={onContinue}>
+            Continuar {save.houseName || "a partida"}
+          </button>
+          <button type="button" className={styles.confirmBtn} onClick={onNew}>
+            Mundo novo
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

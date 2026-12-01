@@ -26,6 +26,8 @@ import { EventGlyph } from "./eventGlyphs";
 import { haptic, prefersReducedMotion } from "./hudStore";
 import { CITY_FLY_WIDTH_KM } from "./fly";
 import { attachSimHud, fmtAge, fmtPeople, fmtYear, useSimState, useSimWorld } from "./simHud";
+import { attachCrown, useCrownView } from "./crown/crownStore";
+import RealmSection, { RealmDock } from "./crown/RealmSection";
 import styles from "./CivCard.module.css";
 
 export interface CivCardProps {
@@ -129,6 +131,9 @@ export default function CivCard({ bus, sim }: CivCardProps) {
   const store = useMemo(() => attachSimHud(bus), [bus]);
   useSimState(store);
   useSimWorld(store);
+  // M2a: with a ruling dynasty the card is the realm card, a centre-right sheet (docs/M2-SPEC.md §9.4).
+  const crown = useMemo(() => attachCrown(bus), [bus]);
+  useCrownView(crown);
   const [id, setId] = useState<PolityId>(0);
   const [shownId, setShownId] = useState<PolityId>(0);
   const [closing, setClosing] = useState(false);
@@ -140,12 +145,16 @@ export default function CivCard({ bus, sim }: CivCardProps) {
   /** Set by a map tap that hit a settlement: the next civSelect keeps that city on the card. */
   const tapCity = useRef<CityView | null>(null);
   const widthKm = useRef(40000);
+  /** The scrolling sheet (crown mode): `data-more` while content hides below the fold (scroll hint). */
+  const rootRef = useRef<HTMLElement | null>(null);
 
   // Map taps → what is there → open (or close) the card.
   useEffect(
     () =>
-      bus.on("mapTap", ({ lon, lat }) => {
+      bus.on("mapTap", ({ lon, lat, unitId }) => {
         if (store.onboarding || store.ended || !sim.ready) return;
+        // M2a: taps on units, and every tap while one of ours is selected, belong to the order flow.
+        if (unitId || crown.selected || crown.camp) return;
         const near = widthKm.current <= CITY_TAP_MAX_KM;
         void sim.query({ kind: "at", lon, lat }).then((r) => {
           if (r.kind !== "at") return;
@@ -168,7 +177,7 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           } else if (idRef.current) bus.emit("civSelect", { polityId: 0 });
         });
       }),
-    [bus, sim, store],
+    [bus, sim, store, crown],
   );
 
   // Camera width (city taps only count at close zoom) and live numbers of the shown city.
@@ -206,6 +215,7 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           cityRef.current = nextCity;
           setCity(nextCity);
           if (polityId !== idRef.current) {
+            crown.setRaise(0);
             bus.emit("sfx", { name: idRef.current ? "rustle" : "open" });
             haptic(8);
           }
@@ -215,6 +225,7 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           setClosing(false);
         } else if (idRef.current) {
           idRef.current = 0;
+          crown.setRaise(0);
           bus.emit("sfx", { name: "close" });
           setId(0);
           setClosing(true);
@@ -230,7 +241,7 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           );
         }
       }),
-    [bus],
+    [bus, crown],
   );
 
   // Details: on open and every few seconds while open.
@@ -262,12 +273,36 @@ export default function CivCard({ bus, sim }: CivCardProps) {
 
   const close = useCallback(() => bus.emit("civSelect", { polityId: 0 }), [bus]);
 
+  // Scroll hint: mark the sheet while more of it hides below the fold (fade + chevron on the dock).
+  const crownOn = crown.player !== 0;
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || !shownId || !crownOn) return;
+    const check = () => {
+      const more = el.scrollHeight - el.clientHeight - el.scrollTop > 6;
+      if (more) el.setAttribute("data-more", "");
+      else el.removeAttribute("data-more");
+    };
+    check();
+    el.addEventListener("scroll", check, { passive: true });
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    for (const c of Array.from(el.children)) ro.observe(c);
+    const main = el.querySelector(`.${styles.main}`);
+    if (main) ro.observe(main);
+    return () => {
+      el.removeEventListener("scroll", check);
+      ro.disconnect();
+    };
+  }, [shownId, crownOn]);
+
   if (!shownId) return null;
   const live: PolityInfo | undefined = store.polity(shownId);
   const p: PolityInfo | undefined = live ?? (detail?.polity.id === shownId ? detail.polity : undefined);
   if (!p) return null;
   const d = detail?.polity.id === shownId ? detail : null;
   const mine = store.follow.lineageId !== 0 && p.lineageId === store.follow.lineageId;
+  const crownMode = crown.player !== 0;
   const capital = d?.cities.find((c) => c.id === p.capitalId)?.name ?? d?.cities[0]?.name ?? "";
   const stageIdx = POLITY_STAGE_INDEX[p.stage] ?? 0;
   const people = [d?.culture?.name, d?.language ? `fala ${d.language.name}` : ""].filter(Boolean).join(" · ");
@@ -289,12 +324,14 @@ export default function CivCard({ bus, sim }: CivCardProps) {
       data-beside={store.chronicleOpen || undefined}
       aria-label={shownCity ? `Ficha: ${shownCity.name}, ${p.name}` : `Ficha: ${p.name}`}
       data-city={shownCity ? true : undefined}
+      data-crown={crownMode || undefined}
       style={{ pointerEvents: "auto", ["--civ" as string]: `rgb(${r},${g},${b})` }}
       key={shownId}
+      ref={rootRef}
     >
       <span className={styles.paper} aria-hidden />
       <span className={styles.wash} aria-hidden />
-      {mine && <span className={styles.ribbon}>Sua linhagem</span>}
+      {mine && <span className={styles.ribbon}>{crownMode && p.id === crown.player ? "Seu reino" : "Sua linhagem"}</span>}
       <button type="button" className={styles.close} onClick={close} aria-label="Fechar a ficha">
         <svg viewBox="-12 -12 24 24" width="20" height="20" aria-hidden>
           <path d="M-5 -5 L5 5 M5 -5 L-5 5" stroke="#f6d98a" strokeWidth={2} strokeLinecap="round" />
@@ -372,7 +409,8 @@ export default function CivCard({ bus, sim }: CivCardProps) {
             </dd>
           </div>
         </dl>
-        {minorities.length > 0 && (
+        {crownMode && <RealmSection bus={bus} polity={p} detail={d} />}
+        {minorities.length > 0 && !crownMode && (
           <div className={styles.minorities}>
             <p className={styles.minTitle}>Minorias</p>
             <ul className={styles.minList}>
@@ -440,6 +478,7 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           </button>
         </div>
       </div>
+      {crownMode && <RealmDock bus={bus} polity={p} detail={d} />}
     </aside>
   );
 }

@@ -24,6 +24,7 @@ import {
   type InfluenceField,
   type PolityId,
   type SimGrid,
+  type StateCodec,
 } from "../types";
 import { FNV_OFFSET, fnvWord } from "./math";
 
@@ -82,6 +83,8 @@ export interface InfluenceFieldImpl extends InfluenceField {
   readonly activeCount: number;
   /** Number of influence ticks run. */
   readonly ticks: number;
+  /** Diagnostics of the last step (harness spike hunt; view only, never feeds the sim). */
+  readonly lastStats: { authDijkstraVisited: number; authCachedCells: number; authRuns: number };
   /** Fold owner + quantized ctrl of every cell into a 32-bit FNV hash. */
   checksum(h: number): number;
   /**
@@ -96,6 +99,10 @@ export interface InfluenceFieldImpl extends InfluenceField {
    * owner changed since the previous call, in no particular order. Used by the fog writer.
    */
   drainOwnerChanges(fn: (cell: number) => void): void;
+  /** M2a: a cell's FIELD_FLAG bits were written outside the field (sim-war occupied/ravaged): resend it. */
+  touch(cell: number): void;
+  /** Save/resume (docs/M2-SPEC.md §2.15): the CA state at a day boundary (sparse over live cells). */
+  readonly codec: StateCodec;
 }
 
 export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
@@ -132,6 +139,23 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     stepDaysX[y] = stepKmX[y] / T.marchKmPerDay;
     stepDaysD[y] = stepKmD[y] / T.marchKmPerDay;
   }
+
+  // Tuning constants as locals (hot per-cell code never reads FIELD_TUNING by name).
+  const T_crossRiverLevel = T.crossRiverLevel;
+  const T_claimMin = T.claimMin;
+  const T_kUp = T.kUp;
+  const T_kDown = T.kDown;
+  const T_growMinStep = T.growMinStep;
+  const T_decayMin = T.decayMin;
+  const T_bonusDecay = T.bonusDecay;
+  const T_flipRatio = T.flipRatio;
+  const T_flipTicks = T.flipTicks;
+  const T_flipTicksCore = T.flipTicksCore;
+  const T_flipTicksFrontier = T.flipTicksFrontier;
+  const T_flipKeep = T.flipKeep;
+  const T_contestedRatio = T.contestedRatio;
+  const T_core = T.core;
+  const T_frontier = T.frontier;
 
   // ---- emitters ----
   const emitPol = new Uint16Array(N);
@@ -442,7 +466,11 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     e.cells[e.n++] = c;
     return coreVisit(c, d);
   };
+  const lastStats = { authDijkstraVisited: 0, authCachedCells: 0, authRuns: 0 };
   const authorityPass = (tick: number) => {
+    lastStats.authDijkstraVisited = 0;
+    lastStats.authCachedCells = 0;
+    lastStats.authRuns = 0;
     const cycle = T.authorityCycleTicks;
     if (tick % cycle === 0) {
       // Drop the caches of polities that no longer emit (dead or landless); view of sim state only.
@@ -459,6 +487,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       if (e && e.seat === seat && e.limit === coreLimit && e.age < T.authorityRefreshCycles) {
         e.age++;
         for (let k = 0; k < e.n; k++) coreVisit(e.cells[k], 0);
+        lastStats.authCachedCells += e.n;
         continue;
       }
       const ne = e ?? { cells: new Int32Array(256), n: 0, seat, limit: coreLimit, age: 0 };
@@ -467,7 +496,8 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       ne.limit = coreLimit;
       ne.age = 1;
       authCollect = ne;
-      dijkstra(p, seat, coreLimit, false, coreCollect);
+      lastStats.authDijkstraVisited += dijkstra(p, seat, coreLimit, false, coreCollect);
+      lastStats.authRuns++;
       authCollect = null;
       if (!e) authCache.set(p, ne);
     }
@@ -503,6 +533,253 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     pushCount = 0;
   };
 
+  // The per-cell bodies of the tick live in their own functions (not inlined in `step`): when a
+  // rarely taken branch is first hit centuries in (a flip, a claim, a core loss), V8 deoptimizes
+  // only this small function, which is re-optimized within a few hundred calls, instead of the
+  // whole tick loop dropping to the interpreter for the rest of the tick (the M1 "influence-tick
+  // p95 spike": isolated 10–50 ms ticks with no extra work). Same arithmetic, same order.
+  const computeCell = (i: number) => {
+    const c = curList[i];
+    const o = owner[c];
+    const x = c % SIM_W;
+    const y = (c - x) / SIM_W;
+    const kc = cost[c];
+    const crossing = river[c] >= T_crossRiverLevel;
+    const sx = scaleX[y];
+    const sd = scaleD[y];
+    let bestOwn = -1e9;
+    let bestOther = -1e9;
+    let bestOtherId = 0;
+    // The 8 neighbours, unrolled (hot loop): columns wrap E–W, rows clamp at the poles. The
+    // result does not depend on the visiting order (max own; max other, ties to the lower id).
+    const r0 = c - x;
+    const xl = r0 + (x === 0 ? SIM_W - 1 : x - 1);
+    const xr = r0 + (x === SIM_W - 1 ? 0 : x + 1);
+    if (y > 0) {
+      {
+        const n = xl - SIM_W;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * sd;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+        {
+        const n = c - SIM_W;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * 1;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+        {
+        const n = xr - SIM_W;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * sd;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+      }
+    {
+      const n = xl;
+      const p = owner[n];
+      if (p) {
+        let s = infl[n] - kc * sx;
+        if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+        if (p === o) {
+          if (s > bestOwn) bestOwn = s;
+        } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+          bestOther = s;
+          bestOtherId = p;
+        }
+      }
+    }
+    {
+      const n = xr;
+      const p = owner[n];
+      if (p) {
+        let s = infl[n] - kc * sx;
+        if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+        if (p === o) {
+          if (s > bestOwn) bestOwn = s;
+        } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+          bestOther = s;
+          bestOtherId = p;
+        }
+      }
+    }
+    if (y < SIM_H - 1) {
+      {
+        const n = xl + SIM_W;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * sd;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+        {
+        const n = c + SIM_W;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * 1;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+        {
+        const n = xr + SIM_W;
+        const p = owner[n];
+        if (p) {
+          let s = infl[n] - kc * sd;
+          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
+          if (p === o) {
+            if (s > bestOwn) bestOwn = s;
+          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
+            bestOther = s;
+            bestOtherId = p;
+          }
+        }
+      }
+      }
+    const ep = emitPol[c];
+    if (ep) {
+      const s = emitPow[c];
+      if (ep === o) {
+        if (s > bestOwn) bestOwn = s;
+      } else if (s > bestOther || (s === bestOther && ep < bestOtherId)) {
+        bestOther = s;
+        bestOtherId = ep;
+      }
+    }
+
+    let nOwner = o;
+    let nInfl = infl[c];
+    let nBonus = bonus[c];
+    let nChal = 0;
+    let nCnt = 0;
+    let cont = 0;
+    if (!o) {
+      // Unowned: infl holds the claim progress of challenger `chal` (it sets the front speed:
+      // ~(cost + claimMin) / grow ticks per cell — plains 1–2 years, mountains 15–20).
+      nBonus = 0;
+      if (ep && ep === bestOtherId) {
+        nOwner = ep;
+        nInfl = emitPow[c];
+      } else if (bestOtherId && bestOther >= T_claimMin) {
+        const prog = (chal[c] === bestOtherId ? nInfl : 0) + grow[c];
+        if (prog >= kc + T_claimMin) {
+          nOwner = bestOtherId;
+          nInfl = 0;
+        } else {
+          nInfl = prog;
+          nChal = bestOtherId;
+          nCnt = 1;
+        }
+      } else nInfl = 0;
+    } else {
+      const cur = nInfl;
+      const raw = ep === o && emitPow[c] > bestOwn ? emitPow[c] : bestOwn;
+      // No support at all reads as a small negative target (steady decay, never a cliff).
+      const target = raw < -1 ? -1 : raw;
+      if (ep === o && cur < emitPow[c]) nInfl = emitPow[c];
+      else if (target > cur) {
+        // Owned land fills in quickly; the slow part is the claim of new land.
+        const gap = target - cur;
+        let inc = gap * T_kUp;
+        if (inc < T_growMinStep) inc = T_growMinStep;
+        nInfl = gap - inc < SNAP_EPS ? target : cur + inc;
+      } else if (target < cur) {
+        const gap = cur - target;
+        let dec = gap * T_kDown;
+        if (dec < T_decayMin) dec = T_decayMin;
+        if (target >= 0) nInfl = gap - dec < SNAP_EPS || dec >= gap ? target : cur - dec;
+        else nInfl = cur - dec;
+        if (nInfl < 0) nInfl = 0;
+      }
+      if (target <= 0 && nInfl <= 0) {
+        nBonus = nBonus - T_bonusDecay;
+        if (nBonus <= 0) {
+          nBonus = 0;
+          nOwner = 0;
+        }
+      }
+      if (nOwner) {
+        const cv = nInfl + nBonus;
+        if (bestOtherId && bestOther > cv * T_flipRatio) {
+          nChal = bestOtherId;
+          nCnt = chal[c] === bestOtherId ? (chalCnt[c] < 255 ? chalCnt[c] + 1 : 255) : 1;
+          const need = cv >= T_core ? T_flipTicksCore : cv < T_frontier ? T_flipTicksFrontier : T_flipTicks;
+          if (nCnt >= need) {
+            nOwner = bestOtherId;
+            nInfl = bestOther * T_flipKeep;
+            nBonus = 0;
+            nChal = 0;
+            nCnt = 0;
+          } else cont = 1;
+        } else if (bestOtherId && cv > 0 && bestOther >= cv * T_contestedRatio) cont = 1;
+      }
+    }
+    sOwner[i] = nOwner;
+    sInfl[i] = nInfl;
+    sBonus[i] = nBonus;
+    sChal[i] = nChal;
+    sCnt[i] = nCnt;
+    sCont[i] = cont;
+  };
+
+  const commitCell = (i: number) => {
+    const c = curList[i];
+    const ownerChanged = sOwner[i] !== owner[c];
+    const fi = Math.fround(sInfl[i]);
+    const inflChanged = fi !== infl[c];
+    const bonusChanged = sBonus[i] !== bonus[c];
+    const chalChanged = sChal[i] !== chal[c] || sCnt[i] !== chalCnt[c];
+    const wasCont = (flags[c] & FIELD_FLAG.contested) !== 0;
+    const contChanged = (sCont[i] === 1) !== wasCont;
+    if (!ownerChanged && !inflChanged && !bonusChanged && !chalChanged && !contChanged) return;
+    if (ownerChanged) setOwner(c, sOwner[i], FIELD_FLAG.flipped);
+    infl[c] = fi;
+    bonus[c] = sBonus[i];
+    ctrl[c] = owner[c] ? fi + sBonus[i] : 0;
+    chal[c] = sChal[i];
+    chalCnt[c] = sCnt[i];
+    refreshFlags(c, sCont[i] === 1);
+    // Neighbours read only owner and the infl of OWNED cells, so the claim progress of a cell
+    // that stays unowned wakes the cell itself, not its ring (exact: same results, fewer visits).
+    if (ownerChanged || (inflChanged && owner[c])) activateAround(c);
+    else activate(c);
+  };
+
   const step = (day: number) => {
     void day;
     ticks++;
@@ -519,248 +796,10 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     lastActive = curCount;
 
     // Phase 1: compute (reads only committed state).
-    for (let i = 0; i < curCount; i++) {
-      const c = curList[i];
-      const o = owner[c];
-      const x = c % SIM_W;
-      const y = (c - x) / SIM_W;
-      const kc = cost[c];
-      const crossing = river[c] >= T.crossRiverLevel;
-      const sx = scaleX[y];
-      const sd = scaleD[y];
-      let bestOwn = -1e9;
-      let bestOther = -1e9;
-      let bestOtherId = 0;
-      // The 8 neighbours, unrolled (hot loop): columns wrap E–W, rows clamp at the poles. The
-      // result does not depend on the visiting order (max own; max other, ties to the lower id).
-      const r0 = c - x;
-      const xl = r0 + (x === 0 ? SIM_W - 1 : x - 1);
-      const xr = r0 + (x === SIM_W - 1 ? 0 : x + 1);
-      if (y > 0) {
-        {
-          const n = xl - SIM_W;
-          const p = owner[n];
-          if (p) {
-            let s = infl[n] - kc * sd;
-            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-            if (p === o) {
-              if (s > bestOwn) bestOwn = s;
-            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-              bestOther = s;
-              bestOtherId = p;
-            }
-          }
-        }
-          {
-          const n = c - SIM_W;
-          const p = owner[n];
-          if (p) {
-            let s = infl[n] - kc * 1;
-            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-            if (p === o) {
-              if (s > bestOwn) bestOwn = s;
-            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-              bestOther = s;
-              bestOtherId = p;
-            }
-          }
-        }
-          {
-          const n = xr - SIM_W;
-          const p = owner[n];
-          if (p) {
-            let s = infl[n] - kc * sd;
-            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-            if (p === o) {
-              if (s > bestOwn) bestOwn = s;
-            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-              bestOther = s;
-              bestOtherId = p;
-            }
-          }
-        }
-        }
-      {
-        const n = xl;
-        const p = owner[n];
-        if (p) {
-          let s = infl[n] - kc * sx;
-          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-          if (p === o) {
-            if (s > bestOwn) bestOwn = s;
-          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-            bestOther = s;
-            bestOtherId = p;
-          }
-        }
-      }
-      {
-        const n = xr;
-        const p = owner[n];
-        if (p) {
-          let s = infl[n] - kc * sx;
-          if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-          if (p === o) {
-            if (s > bestOwn) bestOwn = s;
-          } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-            bestOther = s;
-            bestOtherId = p;
-          }
-        }
-      }
-      if (y < SIM_H - 1) {
-        {
-          const n = xl + SIM_W;
-          const p = owner[n];
-          if (p) {
-            let s = infl[n] - kc * sd;
-            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-            if (p === o) {
-              if (s > bestOwn) bestOwn = s;
-            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-              bestOther = s;
-              bestOtherId = p;
-            }
-          }
-        }
-          {
-          const n = c + SIM_W;
-          const p = owner[n];
-          if (p) {
-            let s = infl[n] - kc * 1;
-            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-            if (p === o) {
-              if (s > bestOwn) bestOwn = s;
-            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-              bestOther = s;
-              bestOtherId = p;
-            }
-          }
-        }
-          {
-          const n = xr + SIM_W;
-          const p = owner[n];
-          if (p) {
-            let s = infl[n] - kc * sd;
-            if (crossing && river[n] === 0) s -= COST_CROSS_RIVER;
-            if (p === o) {
-              if (s > bestOwn) bestOwn = s;
-            } else if (s > bestOther || (s === bestOther && p < bestOtherId)) {
-              bestOther = s;
-              bestOtherId = p;
-            }
-          }
-        }
-        }
-      const ep = emitPol[c];
-      if (ep) {
-        const s = emitPow[c];
-        if (ep === o) {
-          if (s > bestOwn) bestOwn = s;
-        } else if (s > bestOther || (s === bestOther && ep < bestOtherId)) {
-          bestOther = s;
-          bestOtherId = ep;
-        }
-      }
-
-      let nOwner = o;
-      let nInfl = infl[c];
-      let nBonus = bonus[c];
-      let nChal = 0;
-      let nCnt = 0;
-      let cont = 0;
-      if (!o) {
-        // Unowned: infl holds the claim progress of challenger `chal` (it sets the front speed:
-        // ~(cost + claimMin) / grow ticks per cell — plains 1–2 years, mountains 15–20).
-        nBonus = 0;
-        if (ep && ep === bestOtherId) {
-          nOwner = ep;
-          nInfl = emitPow[c];
-        } else if (bestOtherId && bestOther >= T.claimMin) {
-          const prog = (chal[c] === bestOtherId ? nInfl : 0) + grow[c];
-          if (prog >= kc + T.claimMin) {
-            nOwner = bestOtherId;
-            nInfl = 0;
-          } else {
-            nInfl = prog;
-            nChal = bestOtherId;
-            nCnt = 1;
-          }
-        } else nInfl = 0;
-      } else {
-        const cur = nInfl;
-        const raw = ep === o && emitPow[c] > bestOwn ? emitPow[c] : bestOwn;
-        // No support at all reads as a small negative target (steady decay, never a cliff).
-        const target = raw < -1 ? -1 : raw;
-        if (ep === o && cur < emitPow[c]) nInfl = emitPow[c];
-        else if (target > cur) {
-          // Owned land fills in quickly; the slow part is the claim of new land.
-          const gap = target - cur;
-          let inc = gap * T.kUp;
-          if (inc < T.growMinStep) inc = T.growMinStep;
-          nInfl = gap - inc < SNAP_EPS ? target : cur + inc;
-        } else if (target < cur) {
-          const gap = cur - target;
-          let dec = gap * T.kDown;
-          if (dec < T.decayMin) dec = T.decayMin;
-          if (target >= 0) nInfl = gap - dec < SNAP_EPS || dec >= gap ? target : cur - dec;
-          else nInfl = cur - dec;
-          if (nInfl < 0) nInfl = 0;
-        }
-        if (target <= 0 && nInfl <= 0) {
-          nBonus = nBonus - T.bonusDecay;
-          if (nBonus <= 0) {
-            nBonus = 0;
-            nOwner = 0;
-          }
-        }
-        if (nOwner) {
-          const cv = nInfl + nBonus;
-          if (bestOtherId && bestOther > cv * T.flipRatio) {
-            nChal = bestOtherId;
-            nCnt = chal[c] === bestOtherId ? (chalCnt[c] < 255 ? chalCnt[c] + 1 : 255) : 1;
-            const need = cv >= T.core ? T.flipTicksCore : cv < T.frontier ? T.flipTicksFrontier : T.flipTicks;
-            if (nCnt >= need) {
-              nOwner = bestOtherId;
-              nInfl = bestOther * T.flipKeep;
-              nBonus = 0;
-              nChal = 0;
-              nCnt = 0;
-            } else cont = 1;
-          } else if (bestOtherId && cv > 0 && bestOther >= cv * T.contestedRatio) cont = 1;
-        }
-      }
-      sOwner[i] = nOwner;
-      sInfl[i] = nInfl;
-      sBonus[i] = nBonus;
-      sChal[i] = nChal;
-      sCnt[i] = nCnt;
-      sCont[i] = cont;
-    }
+    for (let i = 0; i < curCount; i++) computeCell(i);
 
     // Phase 2: commit, and activate around every cell whose state changed.
-    for (let i = 0; i < curCount; i++) {
-      const c = curList[i];
-      const ownerChanged = sOwner[i] !== owner[c];
-      const fi = Math.fround(sInfl[i]);
-      const inflChanged = fi !== infl[c];
-      const bonusChanged = sBonus[i] !== bonus[c];
-      const chalChanged = sChal[i] !== chal[c] || sCnt[i] !== chalCnt[c];
-      const wasCont = (flags[c] & FIELD_FLAG.contested) !== 0;
-      const contChanged = (sCont[i] === 1) !== wasCont;
-      if (!ownerChanged && !inflChanged && !bonusChanged && !chalChanged && !contChanged) continue;
-      if (ownerChanged) setOwner(c, sOwner[i], FIELD_FLAG.flipped);
-      infl[c] = fi;
-      bonus[c] = sBonus[i];
-      ctrl[c] = owner[c] ? fi + sBonus[i] : 0;
-      chal[c] = sChal[i];
-      chalCnt[c] = sCnt[i];
-      refreshFlags(c, sCont[i] === 1);
-      // Neighbours read only owner and the infl of OWNED cells, so the claim progress of a cell
-      // that stays unowned wakes the cell itself, not its ring (exact: same results, fewer visits).
-      if (ownerChanged || (inflChanged && owner[c])) activateAround(c);
-      else activate(c);
-    }
+    for (let i = 0; i < curCount; i++) commitCell(i);
   };
 
   const assign = (cells: ArrayLike<number>, count: number, polity: PolityId, c = 30) => {
@@ -934,6 +973,251 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     return x1 < 0 ? null : [x0, y0, x1, y1];
   };
 
+  // ---- save / resume (docs/M2-SPEC.md §2.15) ----
+  // Saved at a day boundary (never inside step()): the CA cells (sparse: only cells with any state),
+  // the emitters of the last round, the per-polity seat data of that round (seatOf), the reach
+  // overrides, the next active set, the pending flip journal (sim-society drains it at the next
+  // tick), the one-shot bit list, and the authority caches in Map order. View-only state (texture
+  // writer, fog journal) is NOT saved: a fresh writer sweeps the whole grid on its first call.
+  // ctrl is not stored: it is always owner ? fround(infl + bonus) : 0.
+  // Save scratch (allocated on the first save; a checkpoint is rare and the lists stay sparse).
+  let saveCells: Int32Array | null = null;
+  const codec: StateCodec = {
+    version: 1,
+    save(w) {
+      // One pass: every cell with any CA state (owned, being claimed, a challenger, a flag).
+      const all = saveCells ?? (saveCells = new Int32Array(N));
+      let k = 0;
+      for (let c = 0; c < N; c++) if ((owner[c] | chal[c] | chalCnt[c] | flags[c]) !== 0 || infl[c] !== 0 || bonus[c] !== 0) all[k++] = c;
+      const cells = all.subarray(0, k);
+      const o = new Uint16Array(k);
+      const fi = new Float32Array(k);
+      const fb = new Float32Array(k);
+      const ch = new Uint16Array(k);
+      const cn = new Uint8Array(k);
+      const fl = new Uint8Array(k);
+      for (let i = 0; i < k; i++) {
+        const c = cells[i];
+        o[i] = owner[c];
+        fi[i] = infl[c];
+        fb[i] = bonus[c];
+        ch[i] = chal[c];
+        cn[i] = chalCnt[c];
+        fl[i] = flags[c];
+      }
+      w.i32(k);
+      w.array(cells);
+      w.array(o);
+      w.array(fi);
+      w.array(fb);
+      w.array(ch);
+      w.array(cn);
+      w.array(fl);
+      // Emitters of the last round (every live emitter cell is in prevCells).
+      w.i32(prevCount);
+      const pc = prevCells.slice(0, prevCount);
+      const pp = new Uint16Array(prevCount);
+      const pw = new Float32Array(prevCount);
+      for (let i = 0; i < prevCount; i++) {
+        pp[i] = emitPol[pc[i]];
+        pw[i] = emitPow[pc[i]];
+      }
+      w.array(pc);
+      w.array(pp);
+      w.array(pw);
+      // Per-polity data of the current round (seatOf / reachOf read them until the next sink()).
+      w.i32(polCount);
+      const pl = polList.slice(0, polCount);
+      const ps = new Int32Array(polCount);
+      const psp = new Float32Array(polCount);
+      const psum = new Float32Array(polCount);
+      for (let i = 0; i < polCount; i++) {
+        const p = pl[i];
+        ps[i] = polSeat[p];
+        psp[i] = polSeatPow[p];
+        psum[i] = polSum[p];
+      }
+      w.array(pl);
+      w.array(ps);
+      w.array(psp);
+      w.array(psum);
+      w.u8(polCount > 0 && polStamp[polList[0]] === pushStampId ? 1 : 0);
+      // Reach overrides (sparse).
+      let nr = 0;
+      for (let p = 0; p <= MAX_POLITY_ID; p++) if (polReach[p] !== 0) nr++;
+      const rid = new Uint16Array(nr);
+      const rv = new Float32Array(nr);
+      nr = 0;
+      for (let p = 0; p <= MAX_POLITY_ID; p++)
+        if (polReach[p] !== 0) {
+          rid[nr] = p;
+          rv[nr++] = polReach[p];
+        }
+      w.i32(nr);
+      w.array(rid);
+      w.array(rv);
+      // Next active set, flip journal, one-shot list.
+      w.i32(nextCount);
+      w.array(nextList.slice(0, nextCount));
+      w.i32(flipCount);
+      const fc = flipList.slice(0, flipCount);
+      const ff = new Uint16Array(flipCount);
+      for (let i = 0; i < flipCount; i++) ff[i] = flipFrom[fc[i]];
+      w.array(fc);
+      w.array(ff);
+      w.i32(oneShotCount);
+      w.array(oneShotList.slice(0, oneShotCount));
+      // Authority caches, in Map (insertion) order.
+      w.i32(authCache.size);
+      for (const [p, e] of authCache) {
+        w.i32(p);
+        w.i32(e.n);
+        w.i32(e.seat);
+        w.f64(e.limit);
+        w.i32(e.age);
+        w.array(e.cells.slice(0, e.n));
+      }
+      w.i32(ticks);
+      w.i32(lastActive);
+    },
+    load(r) {
+      owner.fill(0);
+      infl.fill(0);
+      bonus.fill(0);
+      ctrl.fill(0);
+      flags.fill(0);
+      chal.fill(0);
+      chalCnt.fill(0);
+      area.fill(0);
+      const k = r.i32();
+      const cells = new Int32Array(k);
+      const o = new Uint16Array(k);
+      const fi = new Float32Array(k);
+      const fb = new Float32Array(k);
+      const ch = new Uint16Array(k);
+      const cn = new Uint8Array(k);
+      const fl = new Uint8Array(k);
+      r.arrayInto(cells);
+      r.arrayInto(o);
+      r.arrayInto(fi);
+      r.arrayInto(fb);
+      r.arrayInto(ch);
+      r.arrayInto(cn);
+      r.arrayInto(fl);
+      for (let i = 0; i < k; i++) {
+        const c = cells[i];
+        owner[c] = o[i];
+        infl[c] = fi[i];
+        bonus[c] = fb[i];
+        ctrl[c] = o[i] ? fi[i] + fb[i] : 0;
+        chal[c] = ch[i];
+        chalCnt[c] = cn[i];
+        flags[c] = fl[i];
+        if (o[i]) area[o[i]]++;
+      }
+      // Emitters.
+      emitPol.fill(0);
+      emitPow.fill(0);
+      prevCount = r.i32();
+      while (prevCells.length < prevCount) prevCells = growI32(prevCells);
+      const pc = new Int32Array(prevCount);
+      const pp = new Uint16Array(prevCount);
+      const pw = new Float32Array(prevCount);
+      r.arrayInto(pc);
+      r.arrayInto(pp);
+      r.arrayInto(pw);
+      prevCells.set(pc);
+      for (let i = 0; i < prevCount; i++) {
+        emitPol[pc[i]] = pp[i];
+        emitPow[pc[i]] = pw[i];
+      }
+      pushCount = 0;
+      tmpStamp.fill(0);
+      // Per-polity round data (a fresh stamp id: every old stamp is 0).
+      polStamp.fill(0);
+      polSeat.fill(-1);
+      polSeatPow.fill(0);
+      polSum.fill(0);
+      pushStampId = 1;
+      polCount = r.i32();
+      const pl = new Uint16Array(polCount);
+      const ps = new Int32Array(polCount);
+      const psp = new Float32Array(polCount);
+      const psum = new Float32Array(polCount);
+      r.arrayInto(pl);
+      r.arrayInto(ps);
+      r.arrayInto(psp);
+      r.arrayInto(psum);
+      const stamped = r.u8() === 1;
+      for (let i = 0; i < polCount; i++) {
+        const p = pl[i];
+        polList[i] = p;
+        if (stamped) polStamp[p] = pushStampId;
+        polSeat[p] = ps[i];
+        polSeatPow[p] = psp[i];
+        polSum[p] = psum[i];
+      }
+      // Reach overrides.
+      polReach.fill(0);
+      const nr = r.i32();
+      const rid = new Uint16Array(nr);
+      const rv = new Float32Array(nr);
+      r.arrayInto(rid);
+      r.arrayInto(rv);
+      for (let i = 0; i < nr; i++) polReach[rid[i]] = rv[i];
+      // Active set.
+      inNext.fill(0);
+      nextCount = r.i32();
+      const nl = new Int32Array(nextCount);
+      r.arrayInto(nl);
+      nextList.set(nl);
+      for (let i = 0; i < nextCount; i++) inNext[nl[i]] = 1;
+      curCount = 0;
+      // Flip journal.
+      flipMark.fill(0);
+      flipCount = r.i32();
+      while (flipList.length < flipCount) flipList = growI32(flipList);
+      const fc = new Int32Array(flipCount);
+      const ff = new Uint16Array(flipCount);
+      r.arrayInto(fc);
+      r.arrayInto(ff);
+      flipList.set(fc);
+      for (let i = 0; i < flipCount; i++) {
+        flipMark[fc[i]] = 1;
+        flipFrom[fc[i]] = ff[i];
+      }
+      oneShotCount = r.i32();
+      while (oneShotList.length < oneShotCount) oneShotList = growI32(oneShotList);
+      const os = new Int32Array(oneShotCount);
+      r.arrayInto(os);
+      oneShotList.set(os);
+      // Authority caches.
+      authCache.clear();
+      const na = r.i32();
+      for (let i = 0; i < na; i++) {
+        const p = r.i32();
+        const n = r.i32();
+        const seat = r.i32();
+        const limit = r.f64();
+        const age = r.i32();
+        const tmp = new Int32Array(n);
+        r.arrayInto(tmp);
+        const cl = new Int32Array(Math.max(256, n));
+        cl.set(tmp);
+        authCache.set(p, { cells: cl, n, seat, limit, age });
+      }
+      ticks = r.i32();
+      lastActive = r.i32();
+      // View state starts over: the texture writer sweeps everything, the fog journal is empty.
+      texMark.fill(0);
+      texCount = 0;
+      texCalls = 0;
+      lastSent.fill(0);
+      ownMark.fill(0);
+      ownCount = 0;
+    },
+  };
+
   const checksum = (h: number) => {
     let hh = h >>> 0 || FNV_OFFSET;
     for (let c = 0; c < N; c++) {
@@ -967,6 +1251,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     get ticks() {
       return ticks;
     },
+    lastStats,
     step,
     assign,
     release,
@@ -986,6 +1271,10 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       }
     },
     seatOf: (p) => (polStamp[p] === pushStampId ? polSeat[p] : -1),
+    touch: (c) => {
+      if (c >= 0 && c < N) markTex(c);
+    },
+    codec,
   };
 }
 

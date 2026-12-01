@@ -113,8 +113,11 @@ export function noticeForEvent(e: ChronicleEvent, follow: FollowContext): Notice
   const ours = isOurs(e, follow);
   const arrival = arrivalPhase(e);
   const birth = BIRTH_EVENT_TYPES.includes(e.type) || arrival === "found";
+  // M2a (docs/M2-SPEC.md §9.11): far-away wars and peaces of importance ≥ 2 and battles ≥ 20k men
+  // (importance ≥ 2) are distant news too.
+  const farWar = WAR_NEWS.has(e.type) && e.importance >= 2;
   // Arrivals are news even when minor (importance ≥ 1): the world filling up is the point (GDD §4).
-  const show = ours ? e.importance >= 1 : e.importance >= 3 || (birth && e.importance >= 2) || (arrival !== null && e.importance >= 1);
+  const show = ours ? e.importance >= 1 : e.importance >= 3 || farWar || (birth && e.importance >= 2) || (arrival !== null && e.importance >= 1);
   if (!show) return null;
   const category = ours ? e.category : birth && nearUs(e, follow) ? "civBirth" : "distant";
   const kind = arrival ? ARRIVAL_KIND[arrival] : e.type;
@@ -131,10 +134,35 @@ export function noticeForEvent(e: ChronicleEvent, follow: FollowContext): Notice
   };
 }
 
+/** M2a event types that make distant news at importance ≥ 2 (§9.11). */
+const WAR_NEWS: ReadonlySet<string> = new Set(["warDeclared", "peace", "battle", "siegeFell"]);
+
 /** One-shot sound for an event (null = silent; the notice chime or the Crônica ink covers it). */
 export function sfxForEvent(e: ChronicleEvent, follow: FollowContext): SfxName | null {
   const ours = isOurs(e, follow);
   switch (e.type) {
+    // ---- M2a "A Coroa" (docs/M2-SPEC.md §10). The player's battle outcomes are voiced by the
+    // battle card (it knows the side); unit alerts by the crown HUD (bus warAlert). ----
+    case "dynastyFounded":
+      return ours ? "dynasty" : null;
+    case "rulerDied":
+    case "lineageExtinct":
+      return ours ? "rulerDied" : null;
+    case "rulerCrowned":
+    case "heirFollowed":
+      return ours ? "follow" : null;
+    case "warDeclared":
+      return ours || e.importance >= 3 ? "warDeclared" : null;
+    case "peace":
+      return ours || e.importance >= 3 ? "peace" : null;
+    case "siegeBegan":
+      return ours ? "siegeBegin" : null;
+    case "siegeFell":
+      return ours || e.importance >= 3 ? "siegeFell" : null;
+    case "colonyFounded":
+      return ours ? "colony" : null;
+    case "prodigy":
+      return ours || e.importance >= 2 ? (/tremor/i.test(`${e.title} ${e.text}`) ? "tremor" : "tormenta") : null;
     case "tribalUnion":
     case "exodus":
       return e.importance >= 2 || ours ? "stamp" : null;

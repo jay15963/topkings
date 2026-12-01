@@ -20,7 +20,8 @@ import {
   simLonOf,
   type BreakpointCategories,
   type ChronicleEvent,
-  type CrownApi,
+  type SimCheckpoint,
+  type StateCodec,
   type WarMode,
   type LineageId,
   type OrderEnvelope,
@@ -54,7 +55,9 @@ import {
 import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
 import { createWar } from "./war";
-import { createCrown } from "./crown";
+import { createCrown, type CrownImpl } from "./crown";
+import { SIM_PROTOCOL_VERSION } from "./protocol";
+import { CheckpointError, checkCheckpoint, readCheckpoint, writeCheckpoint, type CheckpointParts } from "./save/checkpoint";
 
 /** Month start days of the year (GDD calendar; mirrors src/game/time/calendar.ts MONTH_START_DAY). */
 const MONTH_START = new Uint8Array(DAYS_PER_YEAR);
@@ -77,6 +80,14 @@ export interface SimulationOptions {
   profile?: boolean;
   /** M2a: player orders to re-apply, each right before its `beforeDay` (deterministic replay). */
   replay?: OrderRecord[];
+  /**
+   * M2a save/resume (docs/M2-SPEC.md §2.15): start from this checkpoint instead of day 0. Throws
+   * CheckpointError on a seed/protocol/version mismatch or a missing codec (the worker then starts
+   * a fresh world).
+   */
+  restore?: SimCheckpoint;
+  /** Harness: the war AI plays the player's realm (headless bot, "--crown bot"). */
+  bot?: boolean;
 }
 
 /** Buffers the snapshot writer may reuse (returned by the main thread through "release"). */
@@ -98,8 +109,17 @@ export interface SnapshotOptions {
 /** Per-phase timings collected when `profile` is on (ms). */
 export interface SimProfile {
   influence: number[];
-  /** M2a: war.daily + crown.daily per day (ms). */
+  /** M2a: war.daily per day (ms). */
   war: number[];
+  /** M2a: crown.daily (AI tactics, dynasty checks) per day (ms). */
+  crownDaily: number[];
+  /** M2a: per month: war.monthly (economy) and crown.monthly (diplomacy + AI strategy), ms. */
+  warMonthly: number[];
+  crownMonthly: number[];
+  /** Influence tick split (carry-over p95 spike hunt): emitters, field.step, afterInfluence (society + war). */
+  tickEmit: number[];
+  tickField: number[];
+  tickAfter: number[];
   yearly: number[];
   monthly: number[];
   snapshot: number[];
@@ -125,14 +145,15 @@ export class Simulation {
   readonly field: InfluenceFieldImpl;
   readonly startDay: number;
   readonly profile: SimProfile | null;
-  /** M2a: the military + economy machine (sim-war) and the will (sim-orders). */
+  /** M2a: the military + economy machine (sim-war) and the will (sim-crown). */
   readonly war: WarApi;
-  readonly crown: CrownApi;
+  readonly crown: CrownImpl;
 
   /** Events / transfers drained from the society since the last snapshot. */
   private pendingEvents: ChronicleEvent[] = [];
   private pendingTransfers: TransferFx[] = [];
   private urgent = false;
+  private daysSinceSnapshot = 0;
   private seq = 0;
   private ticksSinceSnapshot = 0;
   private yearsSinceSnapshot = 0;
@@ -174,7 +195,9 @@ export class Simulation {
     this.grid = grid;
     this.field = field;
     this.startDay = Math.max(0, Math.floor(opts.startDay ?? 0));
-    this.profile = opts.profile ? { influence: [], war: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 } : null;
+    this.profile = opts.profile
+      ? { influence: [], war: [], crownDaily: [], warMonthly: [], crownMonthly: [], tickEmit: [], tickField: [], tickAfter: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 }
+      : null;
     const dayOf = () => this.worldDay;
     const world: SimWorldApi = {
       grid,
@@ -188,7 +211,7 @@ export class Simulation {
     this.society = (opts.societyFactory ?? createSociety)(world);
     const bridge = this.society.bridge ?? null;
     // The war module reads diplomacy through the crown, which is created right after it.
-    let crownRef: CrownApi | null = null;
+    let crownRef: CrownImpl | null = null;
     const diplomacy = {
       atWar: (a: PolityId, b: PolityId) => crownRef?.atWar(a, b) ?? false,
       warBetween: (a: PolityId, b: PolityId) => crownRef?.warBetween(a, b) ?? 0,
@@ -205,6 +228,7 @@ export class Simulation {
     this.war = createWar({ world, field, society: this.society, bridge, diplomacy });
     this.crown = createCrown({ world, field, society: this.society, bridge, war: this.war });
     crownRef = this.crown;
+    if (opts.bot) this.crown.setBot(true);
     if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
     this.fog = createFogTracker(grid);
     this.labels = createLabelWriter();
@@ -217,6 +241,10 @@ export class Simulation {
     sim.society.init();
     sim.war.init();
     sim.crown.init();
+    if (opts.restore) {
+      sim.restore(opts.restore);
+      return sim;
+    }
     if (sim.startDay > 0) {
       // Silent fast-forward (dev ?day=): history happens, notices are dropped.
       while (sim.day < sim.startDay - 1 && !sim.ended) sim.stepDay(sim.day + 1);
@@ -239,6 +267,15 @@ export class Simulation {
   /** Influence ticks since the last snapshot. */
   get ticksPending(): number {
     return this.ticksSinceSnapshot;
+  }
+
+  /**
+   * M2a (docs/M2-SPEC.md §3.2): once a dynasty rules every simulated day is snapshot-worthy (the
+   * worker still throttles to ≤ 10 Hz), so the battle card sees each battle day (act II, the end).
+   * Always 0 in spectator mode, which keeps the M1 cadence.
+   */
+  get daysPending(): number {
+    return this.daysSinceSnapshot;
   }
 
   get perf(): { msPerDay: number; msPerInfluenceTick: number } {
@@ -277,31 +314,50 @@ export class Simulation {
       this.crown.submit({ seq: r.seq, order: r.order }, r.beforeDay);
     }
     s.daily(d);
-    {
-      const t0 = prof ? this.now() : 0;
+    if (prof) {
+      const t0 = this.now();
+      this.war.daily(d);
+      const t1 = this.now();
+      this.crown.daily(d);
+      prof.war.push(t1 - t0);
+      prof.crownDaily.push(this.now() - t1);
+    } else {
       this.war.daily(d);
       this.crown.daily(d);
-      if (prof) prof.war.push(this.now() - t0);
     }
     if (d % INFLUENCE_EVERY_DAYS === 0) {
       const t0 = this.now();
       s.fillEmitters(this.field.sink());
+      const t1 = prof ? this.now() : 0;
       this.field.step(d);
+      const t2 = prof ? this.now() : 0;
       s.afterInfluence(d);
       this.war.afterInfluence(d);
       const ms = this.now() - t0;
+      if (prof) {
+        prof.tickEmit.push(t1 - t0);
+        prof.tickField.push(t2 - t1);
+        prof.tickAfter.push(t0 + ms - t2);
+      }
       this.perfMsPerTick = this.perfMsPerTick ? this.perfMsPerTick * 0.95 + ms * 0.05 : ms;
       if (prof) prof.influence.push(ms);
       this.ticksSinceSnapshot++;
       this.drainSociety(d);
-    } else if (this.breakpoints.size) this.drainSociety(d); // M2a: exact halts need the same day's events
+    } else if (this.breakpoints.size || this.crown.playerPolity) this.drainSociety(d); // M2a: exact halts need the same day's events
     const doy = d % DAYS_PER_YEAR;
     if (MONTH_START[doy]) {
       const t0 = prof ? this.now() : 0;
       s.monthly(d);
+      const t1 = prof ? this.now() : 0;
       this.war.monthly(d);
+      const t2 = prof ? this.now() : 0;
       this.crown.monthly(d);
-      if (prof) prof.monthly.push(this.now() - t0);
+      if (prof) {
+        const t3 = this.now();
+        prof.monthly.push(t3 - t0);
+        prof.warMonthly.push(t2 - t1);
+        prof.crownMonthly.push(t3 - t2);
+      }
     }
     if (doy === 0) {
       const t0 = prof ? this.now() : 0;
@@ -319,6 +375,11 @@ export class Simulation {
       this.day = d;
       this.onYear?.(START_YEAR_AS - d / DAYS_PER_YEAR, h);
     }
+    // M2a: decisions for the player (peace offer to answer, "Seguir o herdeiro?") are a fixed pause.
+    if (this.crown.takeDecisionHalt() && this.crown.playerPolity) this.halt(d, 0);
+    // M2a: the headless bot's orders of today are applied (logged) before tomorrow, like a replay.
+    if (this.crown.bot) this.crown.flushBot(d + 1);
+    if (this.crown.playerPolity) this.daysSinceSnapshot++;
     this.day = d;
   }
 
@@ -335,10 +396,13 @@ export class Simulation {
     }
     const al = this.war.drainAlerts();
     if (al.length) {
+      // A battle of a player army ALWAYS halts once a dynasty rules (§3.3: the speed cap of 1 must
+      // land on battle day 1, whatever the battle law says). Alerts are the player's only.
+      const ruling = this.crown.playerPolity !== 0;
       for (const a of al) {
         this.pendingAlerts.push(a);
         this.urgent = true;
-        if (bp.has(a.category)) this.halt(day, 0);
+        if (bp.has(a.category) || (ruling && a.kind === "battleStarted")) this.halt(day, 0);
       }
     }
     const tr = this.society.drainTransfers();
@@ -384,6 +448,69 @@ export class Simulation {
     this.haltEvents = [];
   }
 
+  // ---- M2a: save / resume (docs/M2-SPEC.md §2.15) ----
+
+  private codecs(): CheckpointParts["codecs"] {
+    return {
+      field: this.field.codec,
+      society: (this.society as { codec?: StateCodec }).codec,
+      war: this.war.codec,
+      crown: this.crown.codec,
+    };
+  }
+
+  /** The sim checksum right now (the yearly fold, at any day boundary): checkpoint validation. */
+  stateChecksum(): number {
+    return this.crown.checksum(this.war.checksum(this.society.checksum(this.field.checksum(FNV_OFFSET)))) >>> 0;
+  }
+
+  /** True when every stateful module can be saved (else checkpoint() throws "unsupported"). */
+  get canCheckpoint(): boolean {
+    const c = this.codecs();
+    return !!(c.field && c.society && c.war && c.crown);
+  }
+
+  /**
+   * The whole sim state at the current day boundary + the order log (worker "checkpoint", harness
+   * --save-at). Throws CheckpointError("unsupported") while a module has no codec.
+   */
+  checkpoint(): SimCheckpoint {
+    return writeCheckpoint(
+      {
+        seed: this.seedText,
+        protocol: SIM_PROTOCOL_VERSION,
+        day: this.day,
+        checksum: this.stateChecksum(),
+        header: { lastChecksum: this.lastChecksum },
+        codecs: this.codecs(),
+      },
+      this.crown.orderLog(),
+    );
+  }
+
+  /** Load a checkpoint into this freshly initialized sim (create({restore})). */
+  private restore(cp: SimCheckpoint): void {
+    const codecs = this.codecs();
+    checkCheckpoint(cp, this.seedText, SIM_PROTOCOL_VERSION, codecs);
+    const h = readCheckpoint(cp, codecs);
+    this.day = h.day;
+    this.worldDay = Math.max(0, h.day);
+    this.lastChecksum = h.lastChecksum >>> 0;
+    this.crown.restoreLog(cp.log);
+    // Replay records already applied live inside the state: keep only the later ones.
+    this.replay = this.replay.filter((r) => r.beforeDay > h.day);
+    this.replayAt = 0;
+    const sum = this.stateChecksum();
+    if (sum !== cp.checksum >>> 0)
+      throw new CheckpointError("corrupt", `checkpoint: state checksum ${sum.toString(16)} ≠ saved ${(cp.checksum >>> 0).toString(16)}`);
+    this.pendingEvents.length = 0;
+    this.pendingTransfers.length = 0;
+    this.pendingAlerts = [];
+    this.urgent = true;
+    this.labelsDirty = true;
+    this.fogDirty = true;
+  }
+
   setFollow(polityId: PolityId): void {
     this.followPolity = polityId;
     this.followLineage = polityId ? this.society.lineageOf(polityId) : 0;
@@ -416,8 +543,14 @@ export class Simulation {
   }
 
   /** Fog mask for the next snapshot, or null when unchanged (writes into `buf`). */
+  /** The lineage the fog opens for: the dynasty's (M2) else the followed band's (M1). */
+  private get fogLineage(): LineageId {
+    return this.crown.playerLineage || this.followLineage;
+  }
+
   private writeFog(buf: () => Uint8Array | null, fold: boolean): Uint8Array | null {
-    const mode = this.reveal || !this.followLineage ? (this.reveal ? "reveal" : "none") : "lineage";
+    const lineage = this.fogLineage;
+    const mode = this.reveal || !lineage ? (this.reveal ? "reveal" : "none") : "lineage";
     if (mode !== "lineage") {
       if (fold) this.collectOwnerChanges();
       if (this.fogMode === mode && !this.fogDirty) return null;
@@ -430,14 +563,14 @@ export class Simulation {
     }
     let full = this.fogMode !== "lineage" || this.fogDirty;
     let changed = full || this.fogPending;
-    if (this.fog.lineage !== this.followLineage) {
-      this.fog.setLineage(this.followLineage);
+    if (this.fog.lineage !== lineage) {
+      this.fog.setLineage(lineage);
       changed = full = true;
     }
     if (fold || changed) {
       const lin = this.isLineage;
       lin.fill(0);
-      for (const p of this.society.polities()) if (this.society.lineageOf(p.id) === this.followLineage) lin[p.id] = 1;
+      for (const p of this.society.polities()) if (this.society.lineageOf(p.id) === lineage) lin[p.id] = 1;
       const n = this.collectOwnerChanges();
       if (full ? this.fog.update(this.field.owner, lin) : this.fog.update(this.field.owner, lin, this.ownerChanges, n)) changed = true;
     }
@@ -574,6 +707,7 @@ export class Simulation {
     this.pendingTransfers = [];
     this.urgent = false;
     this.ticksSinceSnapshot = 0;
+    this.daysSinceSnapshot = 0;
     this.yearsSinceSnapshot = 0;
     if (this.profile) this.profile.snapshot.push(this.now() - t0);
     return snap;
@@ -598,10 +732,20 @@ export class Simulation {
     const routes = war.drainRoutes(!this.sentRoutesOnce);
     this.sentRoutesOnce = true;
     const player = crown.playerPolity;
+    // The war AI reads the same delta-sending accessors: names / ended battles it consumed since the
+    // last snapshot come back here, so the renderer's caches still see every first name and every end.
+    const seenByAi = crown.takeViewDeltas();
+    const armies = war.armies(crown.playerLineage || this.followLineage);
+    if (seenByAi.names.size) for (const a of armies) if (!a.name) a.name = seenByAi.names.get(a.id) ?? "";
+    let battles = war.battles();
+    if (seenByAi.ended.length) {
+      battles = battles.slice();
+      for (const b of seenByAi.ended) if (!battles.some((x) => x.id === b.id)) battles.push(b);
+    }
     return {
-      armies: war.armies(crown.playerLineage || this.followLineage),
+      armies,
       armyRoutes: routes,
-      battles: war.battles(),
+      battles,
       sieges: war.sieges(),
       wars: crown.wars(),
       alerts: this.pendingAlerts,

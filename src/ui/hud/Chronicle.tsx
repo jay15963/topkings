@@ -25,13 +25,19 @@ export interface ChronicleProps {
   sim: SimClient;
 }
 
-type FilterId = "tudo" | "nascimentos" | "migracoes" | "reinos" | "cidades" | "lume" | "deuses" | "linhagem";
+type FilterId = "tudo" | "nascimentos" | "migracoes" | "reinos" | "guerra" | "cidades" | "lume" | "deuses" | "linhagem";
 
 const FILTERS: { id: FilterId; label: string; types?: readonly ChronicleEventType[] }[] = [
   { id: "tudo", label: "Tudo" },
   { id: "nascimentos", label: "Nascimentos", types: [...BIRTH_EVENT_TYPES, "cultureSplit", "languageSplit"] },
   { id: "migracoes", label: "Migrações" },
   { id: "reinos", label: "Reinos", types: ["tribalUnion", "secession", "collapse", "stageUp", "stageDown", "polityEnd", "capitalMoved", "unrest"] },
+  // M2a (docs/M2-SPEC.md §9.10): wars, battles, sieges, peace, and the dynasty's line.
+  {
+    id: "guerra",
+    label: "Guerra",
+    types: ["warDeclared", "peace", "battle", "siegeBegan", "siegeFell", "siegeLifted", "prodigy", "dynastyFounded", "rulerDied", "rulerCrowned", "heirFollowed", "lineageExtinct", "colonyFounded"],
+  },
   { id: "cidades", label: "Cidades", types: ["cityFounded", "cityGrew", "capitalMoved"] },
   { id: "lume", label: "Lume", types: ["nascenteCaptured", "nascenteDepleted", "nascenteRelit", "minguante", "lacuna", "silence"] },
   { id: "deuses", label: "Deuses", types: ["numeBorn", "numeSplit", "numeFaded"] },

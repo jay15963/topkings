@@ -32,6 +32,27 @@ const SFX: { name: SfxName; label: string }[] = [
   { name: "numeBorn", label: "Nasce um Nume (coro)" },
   { name: "lacuna", label: "A Lacuna aparece" },
   { name: "silence", label: "O Silêncio (30 s + pena)" },
+  // M2a "A Coroa" (docs/M2-SPEC.md §10)
+  { name: "dynasty", label: "Nasce a casa (fanfarra + lacre)" },
+  { name: "warDeclared", label: "Guerra declarada (tambores + trompa)" },
+  { name: "peace", label: "Paz (sinos + coro)" },
+  { name: "armySelect", label: "Hoste selecionada (couro e metal)" },
+  { name: "orderGiven", label: "Ordem dada (pena + rufar)" },
+  { name: "orderRejected", label: "Ordem recusada (pena seca)" },
+  { name: "routeDraw", label: "Rota traçada (tinta)" },
+  { name: "armyRaised", label: "Hoste erguida (tambores, pés)" },
+  { name: "armyArrived", label: "Hoste chegou (trompa)" },
+  { name: "battleStart", label: "Batalha começa (choque + trompas)" },
+  { name: "battleCommit", label: "Reservas lançadas" },
+  { name: "battleRetreat", label: "Recuar (trompa descendo)" },
+  { name: "battleWon", label: "Vitória (metais + sinos)" },
+  { name: "battleLost", label: "Derrota (coro grave)" },
+  { name: "siegeBegin", label: "Cerco começa (martelos)" },
+  { name: "siegeFell", label: "Muralha cai (pedra)" },
+  { name: "colonists", label: "Colonos partem (carros, flauta)" },
+  { name: "tormenta", label: "Tormenta (trovão + chuva)" },
+  { name: "tremor", label: "Tremor (estrondo)" },
+  { name: "rulerDied", label: "Morre o governante (sino)" },
 ];
 
 function bandFor(widthKm: number): ZoomBand {
@@ -54,6 +75,8 @@ export default function AudioLab() {
   const [sea, setSea] = useState(0.68);
   const [night, setNight] = useState(0.4);
   const [mountain, setMountain] = useState(0.06);
+  const [war, setWar] = useState(0);
+  const [battle, setBattle] = useState(0);
   const [volumes, setVolumesState] = useState<AudioVolumes>({ master: 0.8, music: 0.7, sfx: 0.8, ambience: 0.7 });
   const [muted, setMutedState] = useState(false);
   const [results, setResults] = useState<Metrics[]>([]);
@@ -63,8 +86,8 @@ export default function AudioLab() {
 
   const widthKm = Math.round(Math.exp(logW));
   useEffect(() => {
-    sceneRef.current = { paused, speed, band: bandFor(widthKm), widthKm, seaFraction: sea, nightFraction: night, mountainFraction: mountain };
-  }, [paused, speed, widthKm, sea, night, mountain]);
+    sceneRef.current = { paused, speed, band: bandFor(widthKm), widthKm, seaFraction: sea, nightFraction: night, mountainFraction: mountain, war, battle };
+  }, [paused, speed, widthKm, sea, night, mountain, war, battle]);
 
   useEffect(() => {
     const engine = new AudioEngine({ persist: false });
@@ -231,6 +254,8 @@ export default function AudioLab() {
         <Slider label={`Mar: ${Math.round(sea * 100)}%`} value={sea} onChange={setSea} />
         <Slider label={`Noite: ${Math.round(night * 100)}%`} value={night} onChange={setNight} />
         <Slider label={`Montanhas: ${Math.round(mountain * 100)}%`} value={mountain} onChange={setMountain} />
+        <Slider label={`Guerra: ${Math.round(war * 100)}%`} value={war} onChange={setWar} />
+        <Slider label={`Batalha: ${Math.round(battle * 100)}%`} value={battle} onChange={setBattle} />
       </section>
 
       <section className={styles.card}>

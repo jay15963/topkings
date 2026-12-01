@@ -41,6 +41,11 @@ export interface WorldRendererOptions {
   onTap?: (lon: number, lat: number, clientX: number, clientY: number, unitId: number) => void;
   /** M1: a snapshot is no longer needed by any layer: return its buffers to the worker pool. */
   onSnapshotRelease?: (snapshot: SimSnapshot) => void;
+  /**
+   * M2a drag-from-unit (docs/M2-SPEC.md §9.3): a drag that starts on one of the player's units. `unitId`
+   * is the unit pressed; "move" while dragging, "end" on release (the destination), "cancel" otherwise.
+   */
+  onUnitDrag?: (unitId: number, lon: number, lat: number, clientX: number, clientY: number, phase: "move" | "end" | "cancel") => void;
 }
 
 /** View-side sim state the lead's wiring sets (WorldRenderer.setSimView). */
@@ -160,6 +165,10 @@ export class WorldRenderer {
   private readonly picks = new UnitPickRegistry();
   /** True once a rendered frame has run every layer's update() with the current snapshot. */
   private snapshotConsumed = true;
+  /** M2a: last full ArmyInfo.name per unit id (names arrive as deltas, §3.2). */
+  private readonly armyNames = new Map<number, string>();
+  /** M2a: the own unit a drag-from-unit started on (0 = none). */
+  private dragUnit = 0;
   private onSnapshotRelease?: (snapshot: SimSnapshot) => void;
   private params: DevParams;
   private reducedMotion: boolean;
@@ -243,6 +252,14 @@ export class WorldRenderer {
     this.rig = new CameraRig(canvas, {
       onTwoFingerTap: () => opts.onTwoFingerTap?.(),
       onTap: (lon, lat, cx, cy) => opts.onTap?.(lon, lat, cx, cy, this.pickUnitAt(cx, cy)),
+      unitPress: (cx, cy) => {
+        this.dragUnit = opts.onUnitDrag ? this.ownUnitAt(cx, cy) : 0;
+        return this.dragUnit !== 0;
+      },
+      onUnitDrag: (lon, lat, cx, cy, phase) => {
+        if (this.dragUnit) opts.onUnitDrag?.(this.dragUnit, lon, lat, cx, cy, phase);
+        if (phase !== "move") this.dragUnit = 0;
+      },
       reducedMotion: this.reducedMotion,
       groundY: (x, z) => this.groundYAt(x, z),
     });
@@ -391,6 +408,8 @@ export class WorldRenderer {
    * events, flipped/transfer field bits — is merged into the new one so no layer misses an animation.
    */
   pushSimSnapshot(s: SimSnapshot): void {
+    // M2a §3.2: ArmyInfo.name is delta-only ("" = unchanged); fill it back before any layer/UI reads it.
+    if (s.armies) this.fillArmyNames(s.armies);
     // Towns clear the forest around them (read now: the buffers go back to the pool later).
     if (s.settlements.count > 0 && this.settleClear.update(s.settlements, performance.now() / 1000)) {
       this.uniforms.uSettleClear.value = 1;
@@ -431,6 +450,37 @@ export class WorldRenderer {
       isOwn,
       feed.selectedArmy,
     );
+  }
+
+  /** The player's unit under a client point (drag-from-unit), 0 = none / not ours. */
+  private ownUnitAt(clientX: number, clientY: number): number {
+    const player = this.simFeed.playerPolity;
+    const armies = this.simFeed.snapshot?.armies;
+    if (!player || !armies) return 0;
+    const id = this.pickUnitAt(clientX, clientY);
+    return id && armies.some((a) => a.id === id && a.polityId === player) ? id : 0;
+  }
+
+  private fillArmyNames(list: NonNullable<SimSnapshot["armies"]>): void {
+    const cache = this.armyNames;
+    for (const a of list) {
+      if (a.name) cache.set(a.id, a.name);
+      else {
+        const n = cache.get(a.id);
+        if (n !== undefined) a.name = n;
+      }
+    }
+    // Forget dead units now and then (ids are not reused within a session, so this is only memory).
+    if (cache.size > list.length * 2 + 64) {
+      const live = new Set<number>();
+      for (const a of list) live.add(a.id);
+      for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
+    }
+  }
+
+  /** Put the camera at once (resume from a save). */
+  setView(lon: number, lat: number, widthKm: number): void {
+    this.rig.setView(lon, lat, widthKm);
   }
 
   /** Read-only view of the feed (UI/debug). */
@@ -775,6 +825,15 @@ export class WorldRenderer {
       setDay: (day: number) => {
         this.dayOffset = day - this.time.day;
         this.seasonDayUnwrapped = null;
+      },
+      /** Client px of a ground point (nearest wrap copy), for scripted input in tests; null = behind. */
+      screenOf: (lon: number, lat: number) => {
+        const p = project(lon, lat);
+        const x = p.x + Math.round((this.rig.cx - p.x) / W) * W;
+        const v = new THREE.Vector3(x, this.groundYAt(x, p.z), p.z).project(this.rig.camera);
+        if (v.z > 1) return null;
+        const r = this.canvas.getBoundingClientRect();
+        return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
       },
       setHour: (h: number) => {
         unproject(this.rig.cx, this.rig.cz, this.ll);

@@ -21,6 +21,14 @@ export interface RigOptions {
   /** M1: a single short tap/click without drag (< 8 px, < 350 ms) at a ground point. */
   onTap?: (lon: number, lat: number, clientX: number, clientY: number) => void;
   reducedMotion?: boolean;
+  /**
+   * M2a drag-from-unit (docs/M2-SPEC.md §9.3): asked on a single-finger press. Return true when the
+   * press is on one of the player's units: the drag then draws an order (onUnitDrag) instead of
+   * panning the map. A press that does not move (< 8 px) stays a normal tap.
+   */
+  unitPress?: (clientX: number, clientY: number) => boolean;
+  /** Ground point under the finger while dragging from a unit ("move"), on release ("end"), or "cancel" (second finger). */
+  onUnitDrag?: (lon: number, lat: number, clientX: number, clientY: number, phase: "move" | "end" | "cancel") => void;
   /** Ground height (scene y) at a scene xz, for the orbit target. */
   groundY?: (x: number, z: number) => number;
 }
@@ -80,6 +88,8 @@ export class CameraRig {
   private oneTap: { id: number; x: number; y: number; t0: number; clientX: number; clientY: number; ok: boolean } | null = null;
   private tapPoint = new THREE.Vector3();
   private tapLL = { lon: 0, lat: 0 };
+  /** M2a: a press that started on an own unit (drag-from-unit); `active` once it moved ≥ 8 px. */
+  private unitDrag: { id: number; x: number; y: number; active: boolean } | null = null;
   private fly: null | {
     t: number;
     dur: number;
@@ -418,6 +428,13 @@ export class CameraRig {
         this.pointers.size === 1 && e.button <= 0
           ? { id: e.pointerId, x, y, t0: performance.now(), clientX: e.clientX, clientY: e.clientY, ok: true }
           : null;
+      if (this.pointers.size === 1 && e.button <= 0 && this.opts.unitPress?.(e.clientX, e.clientY)) {
+        this.unitDrag = { id: e.pointerId, x, y, active: false };
+      } else if (this.unitDrag) {
+        // A second finger: back to pan/pinch.
+        if (this.unitDrag.active) this.emitUnitDrag(x, y, e.clientX, e.clientY, "cancel");
+        this.unitDrag = null;
+      }
       if (this.pointers.size === 2) {
         this.twoTap = { t0: performance.now(), moved: false, maxPointers: 2 };
       } else if (this.pointers.size > 2 && this.twoTap) {
@@ -435,11 +452,25 @@ export class CameraRig {
       this.idleSeconds = 0;
       if (this.twoTap && Math.hypot(x - p.startX, y - p.startY) > 12) this.twoTap.moved = true;
       if (this.oneTap && this.oneTap.id === e.pointerId && Math.hypot(x - this.oneTap.x, y - this.oneTap.y) > 8) this.oneTap.ok = false;
+      const ud = this.unitDrag;
+      if (ud && ud.id === e.pointerId) {
+        if (!ud.active && Math.hypot(x - ud.x, y - ud.y) > 8) ud.active = true;
+        if (ud.active) this.emitUnitDrag(x, y, e.clientX, e.clientY, "move");
+        return;
+      }
       this.moveGesture();
     });
     const up = (e: PointerEvent) => {
       if (!this.pointers.has(e.pointerId)) return;
       this.pointers.delete(e.pointerId);
+      const ud = this.unitDrag;
+      if (ud && ud.id === e.pointerId) {
+        this.unitDrag = null;
+        if (ud.active) {
+          const [x, y] = local(e);
+          this.emitUnitDrag(x, y, e.clientX, e.clientY, e.type === "pointerup" ? "end" : "cancel");
+        }
+      }
       const tap = this.oneTap;
       if (tap && tap.id === e.pointerId) {
         this.oneTap = null;
@@ -504,7 +535,10 @@ export class CameraRig {
     const ps = [...this.pointers.values()];
     this.pinch = null;
     this.dragging = false;
-    if (ps.length === 1) {
+    if (ps.length === 1 && this.unitDrag) {
+      // Dragging an order from a unit: the map stays still.
+      this.velX = this.velZ = 0;
+    } else if (ps.length === 1) {
       this.dragging = this.screenToGround(ps[0].x, ps[0].y, this.dragAnchor);
       this.lastMoveT = performance.now();
     } else if (ps.length >= 2) {
@@ -548,6 +582,15 @@ export class CameraRig {
       }
     }
     this.lastMoveT = now;
+  }
+
+  private emitUnitDrag(x: number, y: number, clientX: number, clientY: number, phase: "move" | "end" | "cancel"): void {
+    const cb = this.opts.onUnitDrag;
+    if (!cb) return;
+    if (this.screenToGround(x, y, this.tapPoint, 0)) {
+      unproject(wrapX(this.tapPoint.x), this.tapPoint.z, this.tapLL);
+      cb(this.tapLL.lon, this.tapLL.lat, clientX, clientY, phase);
+    } else if (phase !== "move") cb(NaN, NaN, clientX, clientY, "cancel");
   }
 
   /** For stats: world height visible at the centre. */
