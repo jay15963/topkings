@@ -8,12 +8,18 @@
  * paths; erasable TS; seeded RNG only; no Math.sin/cos/exp/log/pow/atan2 in state-affecting code.
  */
 import type { SiegeInfo, WarApi, WarContext } from "../types";
-import { WarEngine } from "./engine";
+import { WarEngine, type WarStats } from "./engine";
+
+export type { WarStats } from "./engine";
 
 /** Sieges are the M2a-2 gate: none yet (shared empty list, no allocation per snapshot). */
 const NO_SIEGES: SiegeInfo[] = [];
 
-export function createWar(ctx: WarContext): WarApi & { engine: WarEngine } {
+/**
+ * `warStats` (war score inputs per camp: battles, won, men lost, held settlements/people, occupied
+ * cells, camp population, capital held) is additive here until the lead adds it to WarApi.
+ */
+export function createWar(ctx: WarContext): WarApi & { engine: WarEngine; warStats: (war: number, attackers: readonly number[], defenders: readonly number[]) => WarStats } {
   const e = new WarEngine(ctx);
   return {
     engine: e,
@@ -26,6 +32,7 @@ export function createWar(ctx: WarContext): WarApi & { engine: WarEngine } {
     plan: (q, day) => e.plan(q, day),
     endWar: (war, terms, winners, day) => e.endWar(war, terms, winners, day),
     warScore: (war, attackers, defenders) => e.warScore(war, attackers, defenders),
+    warStats: (war, attackers, defenders) => e.warStats(war, attackers, defenders),
     armies: (viewer) => e.armies(viewer),
     drainRoutes: (all) => e.drainRoutes(all),
     battles: () => e.battles(),

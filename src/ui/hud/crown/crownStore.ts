@@ -192,6 +192,23 @@ export class CrownStore {
       this.heir = null;
       this.bumpView();
     }
+    // The real sim names the daughters itself (DynastyInfo.heirChoices = [current, ...daughters],
+    // open until heirUntil): that wins over the event-derived guess. "Ficar" closes it for good.
+    if (dy && dy.status === "ruling" && dy.heirChoices && dy.heirChoices.length > 1 && (dy.heirUntil ?? -1) >= next.day) {
+      const until = dy.heirUntil ?? next.day;
+      const key = -until;
+      if (this.heirDismissed !== until && (!this.heir || this.heir.eventId !== key)) {
+        this.heir = {
+          eventId: key,
+          options: dy.heirChoices.filter((id) => id !== dy.polityId).map((id) => ({ polityId: id, name: "" })),
+          expiresDay: until,
+        };
+        this.bumpView();
+      }
+    } else if (this.heir && this.heir.eventId < 0) {
+      this.heir = null;
+      this.bumpView();
+    }
     // M1 spectator mode (no dynasty): nothing of the crown is on screen — wake React only if one appears.
     if (!dy) {
       if (prev.dynasty) this.scheduleData();
@@ -418,7 +435,11 @@ export class CrownStore {
     this.bumpView();
   }
 
+  /** heirUntil of a real-sim heir decision the player closed ("Ficar"). */
+  private heirDismissed = -1;
+
   setHeir(h: HeirChoice | null): void {
+    if (!h) this.heirDismissed = this.heir && this.heir.eventId < 0 ? -this.heir.eventId : (this.data.dynasty?.heirUntil ?? this.heirDismissed);
     this.heir = h;
     this.bumpView();
   }

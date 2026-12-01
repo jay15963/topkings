@@ -41,6 +41,47 @@ export const ABSTRACT_MAX_DAYS = 6 * 365;
 /** Weariness per month at war / recovery per month at peace (§2.8). */
 export const WEAR_PER_MONTH = 0.01;
 export const WEAR_RECOVERY = 0.02;
+/** Weariness from losses: + WEAR_LOSS × men lost this month / manpower max (§2.8), capped per month. */
+export const WEAR_LOSS = 0.5;
+export const WEAR_LOSS_MAX_MONTH = 0.2;
+
+/**
+ * Field balance in the war score (M2a-1, sim-crown): the side whose hosts still stand wins the war
+ * even before occupation exists (M2a-2). ± BALANCE_WEIGHT × (Pa − Pd)/(Pa + Pd), P = Σ men × quality ×
+ * morale of the side's field hosts; ramps in over BALANCE_RAMP_DAYS so a declaration is not a score.
+ */
+export const BALANCE_WEIGHT = 40;
+export const BALANCE_RAMP_DAYS = 60;
+
+// ---- peace thresholds (PROPOSED numbers on the §2.8 rule; tuned with the bot harness) ----
+/** No AI peace offer in the first days of a war. */
+export const OFFER_MIN_AGE_DAYS = 60;
+/** After an offer (answered, refused or lapsed) the same side waits this long before the next. */
+export const OFFER_COOLDOWN_DAYS = 150;
+/** … and this long before another letter to the PLAYER (each letter is a fixed pause). */
+export const OFFER_PLAYER_COOLDOWN_DAYS = 365;
+/** A real war still unresolved after this long ends in an exhausted white peace (an idle front). */
+export const REAL_MAX_DAYS = 10 * 365;
+/** A side this far ahead demands a cession ("Ceder o ocupado"). */
+export const DEMAND_CEDE_SCORE = 40;
+/** A side this far behind surrenders what the enemy holds. */
+export const SURRENDER_CEDE_SCORE = 45;
+/** A side this far behind (and tired) asks for a white peace. */
+export const ASK_WHITE_SCORE = 20;
+/** |score| below this after STALEMATE_DAYS = stalemate: both sides take a white peace. */
+export const STALEMATE_SCORE = 20;
+export const STALEMATE_DAYS = 365;
+/**
+ * The AI accepts a cession at this score against it (or ACCEPT_CEDE_TIRED with weariness): one battle
+ * lost with its host routed already weighs ≈ −25..−50 (battles 30, casualties 20, field balance 40), and
+ * an M2a-1 cession only takes the settlements inside the winner's ZOC.
+ */
+export const ACCEPT_CEDE_SCORE = 25;
+export const ACCEPT_CEDE_TIRED = 20;
+/** Weariness above which a side takes any reasonable peace. */
+export const WEARY = 0.5;
+/** Any real war older than this ends in a tired white peace at the next offer. */
+export const TIRED_DAYS = 5 * 365;
 
 export interface WarRec {
   id: number;
@@ -56,6 +97,10 @@ export interface WarRec {
   capSince: number;
   /** Abstract: decisive rolls tried so far. */
   tries: number;
+  /** Day of the last peace offer made by [attackers, defenders] (−1e9 = never). Optional in old saves. */
+  offerDay?: [number, number];
+  /** Raw score from the war module (battles, occupation) before the field balance (view/debug). */
+  raw?: number;
 }
 
 export interface TruceRec {
@@ -88,6 +133,11 @@ export class Diplomacy {
   /** Called when a war starts / ends (AI wake-up). */
   onWarStarted: ((w: WarRec) => void) | null = null;
   onWarEnded: ((w: WarRec, cause: PeaceCause) => void) | null = null;
+  /**
+   * Field strength of each side of a real war (Σ men × quality × morale), installed by the crown from
+   * the day's army list. Null = no balance term (stand-in harness).
+   */
+  strength: ((w: WarRec) => [number, number]) | null = null;
 
   constructor(sh: CrownShared) {
     this.sh = sh;
@@ -199,6 +249,7 @@ export class Diplomacy {
       occPop: [0, 0],
       capSince: -1,
       tries: 0,
+      offerDay: [-1e9, -1e9],
     };
     this.wars.push(w);
     this.pair.set(pairKey(att, def), w.id);
@@ -323,8 +374,26 @@ export class Diplomacy {
       expiresDay: day + (toPlayer ? OFFER_PLAYER_DAYS : OFFER_AI_DAYS),
     };
     this.offers.push(o);
+    const w = this.war(warId);
+    if (w) {
+      const od = w.offerDay ?? (w.offerDay = [-1e9, -1e9]);
+      od[w.attackers.includes(from) ? 0 : 1] = day;
+    }
     if (toPlayer) this.decisionPending = true;
     return o;
+  }
+
+  /** Day of the last offer made by p's side in w (−1e9 = never). */
+  lastOfferBy(w: WarRec, p: PolityId): number {
+    const od = w.offerDay;
+    return od ? od[w.attackers.includes(p) ? 0 : 1] : -1e9;
+  }
+
+  /** Weariness from losses (crown, monthly): capped per month. */
+  addWear(p: PolityId, v: number): void {
+    if (!(p > 0 && p <= MAX_POLITY_ID) || !(v > 0)) return;
+    this.wear[p] = Math.min(1, this.wear[p] + Math.min(WEAR_LOSS_MAX_MONTH, v));
+    this.touchWear(p);
   }
 
   /** Score from the point of view of `p` (positive = p's side winning). */
@@ -332,15 +401,53 @@ export class Diplomacy {
     return w.attackers.includes(p) ? w.score : -w.score;
   }
 
-  /** The AI rule for answering an offer (§2.8). */
+  /**
+   * The AI rule for answering an offer (§2.8, M2a-1 numbers): war score (battles + field balance,
+   * later occupation) and weariness decide.
+   * - white: taken by the side that is losing, by both sides in a stalemate (|score| < 20 after a
+   *   year), by a weary side that is not clearly winning, and by anyone after TIRED_DAYS;
+   * - cede ("Ceder o ocupado"): taken by the side that gains (winners = side ahead), by a side
+   *   ≥ 35 behind, ≥ 20 behind and weary, or whose capital is occupied.
+   */
   aiAccepts(o: PeaceOffer, day: number): boolean {
     const w = this.war(o.warId);
     if (!w) return false;
     const me = o.to;
     const forMe = this.scoreFor(w, me);
-    if (o.terms === "white") return Math.abs(w.score) < 25 || this.wear[me] > 0.6;
-    // "cede" moves the occupied land both ways: good for the side that occupies more.
-    return forMe >= 0 || -forMe >= 40 || this.capitalOccupied(me, w) || day - w.startDay > ABSTRACT_MAX_DAYS;
+    const age = day - w.startDay;
+    const wear = this.wear[me];
+    if (o.terms === "white") {
+      if (forMe <= -ASK_WHITE_SCORE) return true;
+      if (forMe < 0 && age >= 90) return true;
+      if (forMe < STALEMATE_SCORE && age >= STALEMATE_DAYS) return true;
+      if (wear >= WEARY && forMe < DEMAND_CEDE_SCORE) return true;
+      return age >= TIRED_DAYS;
+    }
+    if (winnersOf(this, w).includes(me)) return true;
+    if (-forMe >= ACCEPT_CEDE_SCORE) return true;
+    if (-forMe >= ACCEPT_CEDE_TIRED && wear >= WEARY / 2) return true;
+    return this.capitalOccupied(me, w) || age > ABSTRACT_MAX_DAYS;
+  }
+
+  /**
+   * What the AI side of `p` proposes in war `w` today (null = keep fighting). `canTake(side)` = a host
+   * of that side (0 attackers, 1 defenders) stands within its ZOC of an enemy settlement, so a cession
+   * would move something (M2a-1 cession = settlements inside the winner's ZOC, §2.8).
+   */
+  aiProposal(w: WarRec, p: PolityId, day: number, canTake: (side: 0 | 1) => boolean, toPlayer = false): PeaceTerms | null {
+    const age = day - w.startDay;
+    if (age < OFFER_MIN_AGE_DAYS || day - this.lastOfferBy(w, p) < (toPlayer ? OFFER_PLAYER_COOLDOWN_DAYS : OFFER_COOLDOWN_DAYS)) return null;
+    const mySide: 0 | 1 = w.attackers.includes(p) ? 0 : 1;
+    const forMe = this.scoreFor(w, p);
+    const wear = this.wear[p];
+    if (forMe >= DEMAND_CEDE_SCORE && (canTake(mySide) || age >= 2 * 365)) return "cede";
+    if (forMe <= -SURRENDER_CEDE_SCORE && canTake(mySide === 0 ? 1 : 0)) return "cede";
+    // Beaten (a lost battle with its host broken weighs ~−50) or tired: ask for a white peace.
+    if (forMe <= -ASK_WHITE_SCORE && (forMe <= -DEMAND_CEDE_SCORE || age >= 90 || wear >= 0.15)) return "white";
+    if (Math.abs(forMe) < STALEMATE_SCORE && age >= 2 * STALEMATE_DAYS) return "white";
+    if (wear >= WEARY && forMe < 25) return "white";
+    if (age >= TIRED_DAYS && forMe < DEMAND_CEDE_SCORE) return "white";
+    return null;
   }
 
   capitalOccupied(p: PolityId, w: WarRec): boolean {
@@ -373,7 +480,14 @@ export class Diplomacy {
         continue;
       }
       if (w.mode === "real") {
-        w.score = clampScore(sh.ctx.war.warScore(w.id, w.attackers, w.defenders));
+        const raw = clampScore(sh.ctx.war.warScore(w.id, w.attackers, w.defenders));
+        w.raw = raw;
+        let bal = 0;
+        const st = this.strength ? this.strength(w) : null;
+        if (st && st[0] + st[1] > 0) bal = (st[0] - st[1]) / (st[0] + st[1]);
+        const ramp = Math.min(1, (day - w.startDay) / BALANCE_RAMP_DAYS);
+        // Quantized so the checksum fold (×100) never meets float noise.
+        w.score = clampScore(Math.round((raw + BALANCE_WEIGHT * bal * ramp) * 100) / 100);
         if (Math.abs(w.score) >= CAPITULATION_SCORE) {
           if (w.capSince < 0) w.capSince = day;
           else if (day - w.capSince >= CAPITULATION_DAYS) {
@@ -381,6 +495,10 @@ export class Diplomacy {
             continue;
           }
         } else w.capSince = -1;
+        if (day - w.startDay >= REAL_MAX_DAYS) {
+          this.end(w, "exhausted", [], day, player, false);
+          continue;
+        }
       } else {
         // Abstract (§2.14): the decisive M1 conquest roll, once a month; else a tired peace.
         if (abstractConquest) {

@@ -6,6 +6,14 @@
  * realm economy, snapshots (`armies(viewer)` with view-only `seen`, route deltas, alerts), checksum
  * and save/resume.
  *
+ * After a battle (round 2): a DECISIVE loser (broke, routed, or lost ≥ 35 % of its men) marches home
+ * (un-engageable on the way, ≤ 60 days) and regroups 30 days (never initiates; AI hosts keep the
+ * `retreating` flag so the war AI leaves them alone; a player order ends the player's regroup); a host
+ * that cannot reach home from foreign land disperses; AI remnants below MIN_ARMY_MEN melt back into
+ * their town. The same two hosts fight at most CLASH_CAP battles around one site per season (then the
+ * weaker one withdraws, unless the player re-commits the attacker). The monthly books are closed over
+ * the month (econStep) so no month boundary scans every settlement at once.
+ *
  * Spectator mode (no dynasty ever): `active` stays false, every phase returns at once and the
  * checksum folds nothing → the M1 history is bit-identical. Everything below is deterministic:
  * seeded streams per (purpose, id, day), fixed iteration order, + − × ÷ sqrt in state code (the
@@ -67,6 +75,7 @@ import {
   type WarContext,
 } from "../types";
 import type { WarBridge } from "../society/bridge";
+import type { Polity } from "../society/model";
 import { GraphReader, GraphWriter } from "../society/codec";
 import { clamp, dcosDeg, fnv, kmBetween, KM_PER_DEG, wrapDLon } from "../society/dmath";
 import { yearPhrase } from "../society/naming";
@@ -81,6 +90,34 @@ const MAX = MAX_UNITS_WORLD;
 /** Movement sub-step (km): a unit re-reads its cell's speed and transitions at least this often. */
 const SUB_KM = 12;
 const RETREAT_DAYS = 5;
+/** A routed host marches home for at most this long (it cannot be engaged on the way). */
+const RETREAT_MAX_DAYS = 60;
+/** A loss is decisive when the loser lost at least this share of the men it brought (or broke/routed). */
+const DECISIVE_LOSS = 0.35;
+/** After a decisive defeat the host regroups this long (does not initiate battle; AI hosts take no orders). */
+const REGROUP_DAYS = 30;
+/** After a narrow defeat / a withdrawal. */
+const REGROUP_SHORT_DAYS = 15;
+/**
+ * A realm fights one enemy host at most this many battles around one site within CLASH_SEASON_DAYS
+ * (keyed by (attacking realm, defending host), so taking turns with several hosts, or spacing the
+ * visits, never dodges it)…
+ */
+const CLASH_CAP = 2;
+const CLASH_SEASON_DAYS = 180;
+/** …where "one site" = within this many km of an earlier battle of the pair. */
+const CLASH_SITE_KM = 120;
+/**
+ * Ward: once an AI host breaks off at an enemy host's own town (a beaten host regrouping there, or the
+ * clash cap), its realm leaves that site alone this long: no AI-started battle within WARD_KM of it and
+ * no AI move order into it (no storming of towns before sieges, M2a-2).
+ */
+const WARD_DAYS = 180;
+const WARD_KM = 60;
+/** A host stands "at its own town" (shelter) within this many km of an own settlement, on own land. */
+const SHELTER_KM = 15;
+/** An AI host sent home to resupply regroups at least this long after its ETA (the war AI leaves it be). */
+const RESUPPLY_DAYS = 5;
 const DRAW_DISENGAGE_DAYS = 3;
 /** A draw sends home the side whose morale trails by more than this. */
 const DRAW_RETREAT_MORALE = 0.05;
@@ -89,6 +126,8 @@ const DECIDE_MORALE_GAP = 0.12;
 /** Units below this many men are destroyed. */
 const DEAD_MEN = 100;
 const SEEN_KM = 300;
+/** The monthly books are closed over this many days (the shortest month has 30). */
+const ECON_DAYS = 28;
 /** Lazy legs: abstract hops refined per leg for AI plans. */
 const LAZY_HOPS = 3;
 /** Spatial hash buckets of 4×4 cells. */
@@ -153,6 +192,27 @@ interface BattleRec {
   log: { day: number; men: [number, number]; losses: [number, number]; morale: [number, number] }[];
 }
 
+interface WarTally {
+  battles: number;
+  by: Map<number, number[]>;
+}
+
+/** War score inputs of one war, per camp ([attackers, defenders]); see WarEngine.warStats. */
+export interface WarStats {
+  battles: number;
+  won: [number, number];
+  menLost: [number, number];
+  /** Enemy settlements held (M2a-1: an own army stands on them, inside its ZOC) and their people. */
+  occSettlements: [number, number];
+  occPop: [number, number];
+  /** Enemy cells marked in the occupation overlay (M2a-2; 0 until occupation lands). */
+  occCells: [number, number];
+  /** Live population of each camp. */
+  pop: [number, number];
+  /** The enemy capital is held (an own army stands on it and no hostile army defends it). */
+  capitalHeld: [boolean, boolean];
+}
+
 interface PlanReq {
   slot: number;
   armyId: number;
@@ -197,6 +257,17 @@ interface WarState {
   lastPlan: Int32Array;
   /** People taken from the home settlement when raised (disband gives 80 % of it back). */
   drawn: Float64Array;
+  /** Regrouping after a defeat until this day: never initiates a battle (AI hosts take no orders). */
+  regroupUntil: Int32Array;
+  /** Last day the player gave this host a move/posture order (re-commit: lifts the clash cap). */
+  commitDay: Int32Array;
+  /**
+   * Clash memory (cap): one record per host per battle, `p` = the lead realm of the OTHER side, `x` = the
+   * host; last CLASH_SEASON_DAYS, oldest first.
+   */
+  clashes: { p: number; x: number; lon: number; lat: number; day: number }[];
+  /** Wards (WARD_DAYS cooldowns): realm `p` leaves the site around (lon, lat) alone until `until`. Oldest first. */
+  wards: { p: number; x: number; lon: number; lat: number; until: number }[];
   /** Slots in id order. */
   order: number[];
   names: string[];
@@ -210,8 +281,10 @@ interface WarState {
   ended: { day: number; info: BattleInfo }[];
   econ: Map<number, EconRec>;
   focus: Map<number, number>;
-  /** warId → [battles won by side of polity attackers…] tally: [won by first-side-polity's war attackers, other, total]. */
-  tally: Map<number, number[]>;
+  /** Economy spread over the month: next index of the society polity list to close (econStep). */
+  econCursor: number;
+  /** Per war: battles fought and, per polity, [battles won, battles lost, men lost, enemy men killed]. */
+  tally: Map<number, WarTally>;
   month: number;
   occupationRev: number;
   /** Planner LRU cache (affects AI routes: part of the state). */
@@ -255,6 +328,10 @@ function newState(): WarState {
     ordinal: new Int32Array(MAX),
     lastPlan: new Int32Array(MAX).fill(-99999),
     drawn: new Float64Array(MAX),
+    regroupUntil: new Int32Array(MAX),
+    commitDay: new Int32Array(MAX).fill(-99999),
+    clashes: [],
+    wards: [],
     order: [],
     names: new Array<string>(MAX).fill(""),
     routes: new Array<RouteRec | null>(MAX).fill(null),
@@ -264,6 +341,7 @@ function newState(): WarState {
     econ: new Map(),
     focus: new Map(),
     tally: new Map(),
+    econCursor: 0,
     month: 0,
     occupationRev: 0,
     pathCache: new Map(),
@@ -420,6 +498,8 @@ export class WarEngine {
     S.raised[s] = day;
     S.battle[s] = 0;
     S.retreatUntil[s] = 0;
+    S.regroupUntil[s] = 0;
+    S.commitDay[s] = -99999;
     S.wait[s] = 0;
     S.routeRev[s] = 0;
     S.routeKm[s] = 0;
@@ -810,8 +890,12 @@ export class WarEngine {
 
   daily(day: number): void {
     if (!this.checkActive()) return;
+    this.lastDay = day;
     const S = this.S;
+    if (this.bridge) this.econStep(false);
     while (S.ended.length && S.ended[0].day < day - 1) S.ended.shift();
+    while (S.clashes.length && day - S.clashes[0].day > CLASH_SEASON_DAYS) S.clashes.shift();
+    while (S.wards.length && S.wards[0].until <= day) S.wards.shift();
     if (!S.order.length && !S.queue.length && !S.battles.length) {
       S.budget = Math.min(PLAN_BUDGET_CARRY, S.budget + PLAN_BUDGET_PER_DAY);
       return;
@@ -828,7 +912,11 @@ export class WarEngine {
       if (typeof r !== "string") this.setRoute(q.slot, r, day);
     }
     // 3. Movement (id order).
-    for (const s of S.order) this.moveUnit(s, day);
+    for (let i = 0; i < S.order.length; i++) {
+      const s = S.order[i];
+      this.moveUnit(s, day);
+      if (S.order[i] !== s) i--; // disbanded on arrival
+    }
     this.rebuildHash();
     this.flagsNear(day);
     // 4. Contacts → battles; reinforcements; one battle day each.
@@ -911,7 +999,14 @@ export class WarEngine {
     if (m.arrived || r.seg >= r.px.length - 1) {
       const wasRetreat = S.retreatUntil[s] > day;
       this.clearRoute(s);
-      if (S.posture[s] !== POSTURE_CODE.seguir && !wasRetreat) this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} chegou`, "A hoste alcançou o destino e aguarda ordens.");
+      if (wasRetreat) {
+        // Safe at the refuge: the rout ends today (upkeepDay clears it), the regroup goes on.
+        S.retreatUntil[s] = day;
+        if (S.regroupUntil[s] > day + REGROUP_DAYS) S.regroupUntil[s] = day + REGROUP_DAYS;
+        // An AI remnant too small to be a host melts back into the town (frees the host slot).
+        if (S.men[s] < MIN_ARMY_MEN && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
+        this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} chegou ao refúgio`, "A hoste vencida alcançou terra amiga e se reagrupa: por algumas semanas não buscará batalha.");
+      } else if (S.posture[s] !== POSTURE_CODE.seguir) this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} chegou`, "A hoste alcançou o destino e aguarda ordens.");
     }
   }
 
@@ -919,6 +1014,14 @@ export class WarEngine {
     const S = this.S;
     if (S.retreatUntil[s] && S.retreatUntil[s] <= day) {
       S.retreatUntil[s] = 0;
+      // An AI host keeps the "retreating" flag while it regroups: the war AI leaves it alone.
+      if (!(S.regroupUntil[s] > day && !this.isPlayerDriven(s))) S.flags[s] &= ~ARMY_FLAG.retreating;
+    }
+    if (S.regroupUntil[s] && S.regroupUntil[s] <= day && !S.retreatUntil[s]) {
+      S.regroupUntil[s] = 0;
+      S.flags[s] &= ~ARMY_FLAG.retreating;
+    } else if (S.regroupUntil[s] > day && !S.retreatUntil[s] && S.flags[s] & ARMY_FLAG.retreating && this.isPlayerDriven(s)) {
+      // Delegation was switched off while regrouping: the player gets the host back at once.
       S.flags[s] &= ~ARMY_FLAG.retreating;
     }
     // Morale recovers slowly out of battle (fed hosts only).
@@ -936,6 +1039,12 @@ export class WarEngine {
         S.flags[s] |= ARMY_FLAG.starving;
         this.alertFor(s, "starving", "armyArrived", day, `${S.names[s]} passa fome`, "Os víveres acabaram longe de casa: a hoste definha a cada dia. Sua hoste precisa de você.");
       }
+      // An AI host idling hungry in foreign land (e.g. a winner parked in enemy land) goes home to
+      // resupply instead of wasting away where it stands.
+      if (S.kind[s] === 0 && !S.battle[s] && !S.routes[s] && S.retreatUntil[s] <= day && !(S.flags[s] & ARMY_FLAG.retreating) && !this.isPlayerDriven(s) && !this.queued(s)) {
+        this.resupply(s, day, false);
+        if (!S.used[s]) return;
+      }
     }
     // Seguir: re-plan the last leg when the target moved more than a cell.
     if (S.posture[s] === POSTURE_CODE.seguir && !S.battle[s] && S.retreatUntil[s] <= day) {
@@ -950,6 +1059,12 @@ export class WarEngine {
         if (dest !== tc && this.ctx.world.grid.distKm(dest, tc) > 45) this.requestMove(s, S.lon[t], S.lat[t], day);
       }
     }
+  }
+
+  private queued(s: number): boolean {
+    const q = this.S.queue;
+    for (let k = 0; k < q.length; k++) if (q[k].slot === s) return true;
+    return false;
   }
 
   /** Player: plan now (uncharged). AI/delegated: queue for the work budget. */
@@ -973,8 +1088,9 @@ export class WarEngine {
   // Battles (docs/M2-SPEC.md §2.6)
   // ===========================================================================================
 
-  private aggressive(s: number): boolean {
-    return this.S.posture[s] !== POSTURE_CODE.defender;
+  /** Would this host start a battle? Not in Defender, not while regrouping after a defeat. */
+  private aggressive(s: number, day: number): boolean {
+    return this.S.posture[s] !== POSTURE_CODE.defender && this.S.regroupUntil[s] <= day;
   }
 
   private contacts(day: number): void {
@@ -984,7 +1100,8 @@ export class WarEngine {
       const pol = S.polity[s];
       // Join a battle in reach first (reinforcements).
       let joined = false;
-      for (const b of S.battles) {
+      // A host regrouping after a defeat does not march into someone else's battle.
+      if (S.regroupUntil[s] <= day) for (const b of S.battles) {
         if (b.ended || kmBetween(S.lon[s], S.lat[s], b.lon, b.lat) > b.radiusKm) continue;
         const side = this.sideFor(b, pol);
         if (side < 0) continue;
@@ -999,7 +1116,7 @@ export class WarEngine {
         if (o === s || S.kind[o] !== 0 || S.retreatUntil[o] > day || !this.hostile(pol, S.polity[o])) return false;
         const km = kmBetween(S.lon[s], S.lat[s], S.lon[o], S.lat[o]);
         const reach = Math.max(zocKm(S.men[s]), zocKm(S.men[o]));
-        if (km > reach || !(this.aggressive(s) || this.aggressive(o))) return false;
+        if (km > reach || !(this.aggressive(s, day) || this.aggressive(o, day))) return false;
         if (km < foeKm || (km === foeKm && S.id[o] < S.id[foe])) {
           foeKm = km;
           foe = o;
@@ -1018,12 +1135,23 @@ export class WarEngine {
       // Attacker: the aggressive one that marches; ties → lower id.
       let att = s;
       let def = foe;
-      const sMoves = this.aggressive(s) && (S.flags[s] & ARMY_FLAG.moving) !== 0;
-      const fMoves = this.aggressive(foe) && (S.flags[foe] & ARMY_FLAG.moving) !== 0;
-      if ((!this.aggressive(s) && this.aggressive(foe)) || (fMoves && !sMoves) || (fMoves === sMoves && this.aggressive(foe) && this.aggressive(s) && S.id[foe] < S.id[s])) {
+      const aggS = this.aggressive(s, day);
+      const aggF = this.aggressive(foe, day);
+      const sMoves = aggS && (S.flags[s] & ARMY_FLAG.moving) !== 0;
+      const fMoves = aggF && (S.flags[foe] & ARMY_FLAG.moving) !== 0;
+      if ((!aggS && aggF) || (fMoves && !sMoves) || (fMoves === sMoves && aggF && aggS && S.id[foe] < S.id[s])) {
         att = foe;
         def = s;
       }
+      // An AI host does not storm a host sheltered at its own town, nor a site its realm is
+      // warded off (it broke off there before): it breaks off and goes home.
+      if (!this.isPlayerDriven(att) && this.spared(att, def, day)) {
+        this.breakOff(att, def, day);
+        continue;
+      }
+      // A realm does not grind one enemy host at one ford all season: past the cap the weaker host
+      // withdraws instead (unless the player re-committed the attacker since).
+      if (this.clashCapped(att, def, day) && this.withdrawWeaker(att, def, day)) continue;
       this.startBattle(att, def, day);
     }
   }
@@ -1234,18 +1362,19 @@ export class WarEngine {
         const s = this.slot(id);
         if (s >= 0) S.morale[s] = Math.min(1, w.morale + 0.05);
       }
+      // Decisive: the loser broke, routed (Recuar) or lost DECISIVE_LOSS of the men it brought.
+      const decisive = l.retreating || l.morale < 0.3 || l.losses >= DECISIVE_LOSS * l.menStart || this.sideMen(l) < 0.4 * l.menStart;
+      const foe = w.polities[0];
       for (const id of l.armies) {
         const s = this.slot(id);
         if (s >= 0) {
           S.morale[s] = Math.max(0.15, l.morale);
-          this.retreat(s, day, RETREAT_DAYS);
+          // A host beaten again on a field it already fought over this season goes all the way home
+          // (no grinding a narrow loser at one ford, battle after battle).
+          this.rout(s, day, decisive || this.foughtHere(id, foe, b.lon, b.lat, day), foe, b);
         }
       }
-      const t = S.tally.get(b.warId) ?? [0, 0, 0];
-      // tally[0] = battles won by side 0's lead polity's camp, tally[1] by the other; keyed by attacker polity id.
-      t[outcome === "attacker" ? 0 : 1]++;
-      t[2]++;
-      S.tally.set(b.warId, t);
+      this.tallyBattle(b, w, l);
     } else {
       // A draw: the side with clearly lower morale steps back home; the other (or both, when even)
       // holds the field in Defender. Neither re-engages on its own: a new contact needs a new order
@@ -1262,6 +1391,7 @@ export class WarEngine {
           for (let q = S.queue.length - 1; q >= 0; q--) if (S.queue[q].slot === s) S.queue.splice(q, 1);
           if (k === weaker) {
             this.retreat(s, day, RETREAT_DAYS);
+            S.regroupUntil[s] = Math.max(S.regroupUntil[s], day + REGROUP_SHORT_DAYS);
             this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} recua`, `${b.name} terminou sem vencedor e a hoste, abatida, recua para casa. A marcha anterior foi cancelada.`, b.id);
             continue;
           }
@@ -1273,6 +1403,7 @@ export class WarEngine {
         }
       }
     }
+    if (outcome === "draw") this.tallyBattle(b, null, null);
     for (const sd of b.side) {
       for (const id of sd.armies) {
         const s = this.slot(id);
@@ -1281,8 +1412,62 @@ export class WarEngine {
         S.flags[s] &= ~ARMY_FLAG.inBattle;
       }
     }
+    // Clash memory (cap per (realm, enemy host) and site): every host, keyed by the other side's lead realm.
+    for (const id of A.armies) S.clashes.push({ p: D.polities[0], x: id, lon: b.lon, lat: b.lat, day });
+    for (const id of D.armies) S.clashes.push({ p: A.polities[0], x: id, lon: b.lon, lat: b.lat, day });
     S.ended.push({ day, info: this.battleInfo(b) });
     this.chronicleBattle(b, day);
+  }
+
+  /**
+   * Nearest own settlements of slot s's polity (by grid km, ties by id), at most `k`, into `out`.
+   * Returns the count.
+   */
+  private nearestOwn(s: number, k: number, out: number[]): number {
+    const S = this.S;
+    const b = this.bridge!;
+    const grid = this.ctx.world.grid;
+    out.length = 0;
+    const km: number[] = [];
+    for (const id of b.settlementsOf(S.polity[s])) {
+      const st = b.raw(id);
+      if (!st) continue;
+      const d = grid.distKm(S.cell[s], st.cell);
+      let i = out.length;
+      while (i > 0 && (km[i - 1] > d || (km[i - 1] === d && out[i - 1] > id))) i--;
+      if (i >= k) continue;
+      out.splice(i, 0, id);
+      km.splice(i, 0, d);
+      if (out.length > k) {
+        out.length = k;
+        km.length = k;
+      }
+    }
+    return out.length;
+  }
+
+  private homeScratch: number[] = [];
+
+  /**
+   * Send slot s home: a route to the nearest own settlement it can reach (tries the 3 nearest;
+   * planned at once, not charged to the AI budget: routs are rare). Returns the ETA in days (0 = it
+   * already stands at home), or −1 when no own settlement is reachable.
+   */
+  private sendHome(s: number, day: number): number {
+    const S = this.S;
+    const b = this.bridge;
+    if (!b) return -1;
+    const n = this.nearestOwn(s, 3, this.homeScratch);
+    for (let i = 0; i < n; i++) {
+      const st = b.raw(this.homeScratch[i]);
+      if (!st) continue;
+      if (this.ctx.world.grid.distKm(S.cell[s], st.cell) < 5) return 0;
+      const r = this.planFor(s, st.lon, st.lat, day, false);
+      if (typeof r === "string") continue;
+      this.setRoute(s, r, day);
+      return Math.max(1, r.plan.etaDays);
+    }
+    return -1;
   }
 
   /** Loser routes toward its nearest own settlement (ignores ZOC, cannot be engaged). */
@@ -1291,25 +1476,232 @@ export class WarEngine {
     S.retreatUntil[s] = day + days;
     S.flags[s] |= ARMY_FLAG.retreating;
     S.posture[s] = POSTURE_CODE.marcha;
+    S.targetArmy[s] = 0;
+    for (let q = S.queue.length - 1; q >= 0; q--) if (S.queue[q].slot === s) S.queue.splice(q, 1);
     this.clearRoute(s);
-    const b = this.bridge;
-    if (!b) return;
-    const grid = this.ctx.world.grid;
-    let best = 0;
-    let bestKm = 1e9;
-    for (const id of b.settlementsOf(S.polity[s])) {
-      const st = b.raw(id);
-      if (!st) continue;
-      const km = grid.distKm(S.cell[s], st.cell);
-      if (km < bestKm) {
-        bestKm = km;
-        best = id;
+    this.sendHome(s, day);
+  }
+
+  /**
+   * A beaten host. Narrow defeat: steps back (RETREAT_DAYS) and regroups briefly. Decisive defeat:
+   * marches all the way home (cannot be engaged on the way, at most RETREAT_MAX_DAYS) and regroups
+   * REGROUP_DAYS there; a host that cannot reach any own settlement disperses if it stands in
+   * foreign land.
+   */
+  private rout(s: number, day: number, decisive: boolean, foe: number, b: BattleRec): void {
+    const S = this.S;
+    void foe;
+    S.battle[s] = 0;
+    S.flags[s] &= ~ARMY_FLAG.inBattle;
+    if (!decisive) {
+      this.retreat(s, day, RETREAT_DAYS);
+      S.regroupUntil[s] = Math.max(S.regroupUntil[s], day + RETREAT_DAYS + REGROUP_SHORT_DAYS);
+      return;
+    }
+    S.flags[s] |= ARMY_FLAG.retreating;
+    S.posture[s] = POSTURE_CODE.marcha;
+    S.targetArmy[s] = 0;
+    for (let q = S.queue.length - 1; q >= 0; q--) if (S.queue[q].slot === s) S.queue.splice(q, 1);
+    this.clearRoute(s);
+    const eta = this.sendHome(s, day);
+    if (eta === 0 && S.men[s] < MIN_ARMY_MEN && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
+    if (eta < 0 && this.ctx.field.owner[S.cell[s]] !== S.polity[s]) {
+      this.disperse(s, day, `${b.name} desbaratou a hoste longe de casa e sem caminho de volta: os sobreviventes se dispersaram.`);
+      return;
+    }
+    const until = day + Math.min(RETREAT_MAX_DAYS, Math.max(RETREAT_DAYS, eta + 1));
+    S.retreatUntil[s] = until;
+    S.regroupUntil[s] = Math.max(S.regroupUntil[s], until + REGROUP_DAYS);
+    this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} bate em retirada`, `Derrotada ${emPlace(battlePlace(b.name))}, a hoste foge para terra amiga e precisará se reagrupar antes de voltar ao combate.`, b.id);
+  }
+
+  /** The host breaks up where it stands: a quarter of the men find their way back to the levy pool. */
+  private disperse(s: number, day: number, why: string): void {
+    const S = this.S;
+    this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} se dispersa`, why);
+    const r = this.S.econ.get(S.polity[s]);
+    if (r) r.mao = Math.min(Math.max(r.maoMax, r.mao), r.mao + 0.25 * S.men[s]);
+    this.kill(s);
+  }
+
+  /**
+   * Did the attacker's realm already fight the defending host CLASH_CAP times around here this season
+   * (or the defender's realm the attacking host)? Keyed by (realm, host), so a realm taking turns with
+   * several hosts against one enemy host is capped too. A player order to the ATTACKING host since then
+   * (re-commit) lifts the cap.
+   */
+  private clashCapped(x: number, y: number, day: number): boolean {
+    const S = this.S;
+    const cl = S.clashes;
+    if (!cl.length) return false;
+    const px = S.polity[x];
+    const py = S.polity[y];
+    const ix = S.id[x];
+    const iy = S.id[y];
+    const lon = S.lon[x] + wrapDLon(S.lon[y] - S.lon[x]) * 0.5;
+    const lat = (S.lat[x] + S.lat[y]) * 0.5;
+    const commit = S.commitDay[x];
+    let nx = 0;
+    let ny = 0;
+    for (let i = 0; i < cl.length; i++) {
+      const c = cl[i];
+      if (day - c.day > CLASH_SEASON_DAYS || commit > c.day) continue;
+      const vsY = c.p === px && c.x === iy;
+      const vsX = c.p === py && c.x === ix;
+      if (!vsY && !vsX) continue;
+      if (kmBetween(lon, lat, c.lon, c.lat) > CLASH_SITE_KM) continue;
+      if (vsY) ny++;
+      if (vsX) nx++;
+    }
+    return Math.max(nx, ny) >= CLASH_CAP;
+  }
+
+  /** Did host `id` already fight realm `foe` within CLASH_SITE_KM of (lon, lat) this season? */
+  private foughtHere(id: number, foe: number, lon: number, lat: number, day: number): boolean {
+    const cl = this.S.clashes;
+    for (let i = cl.length - 1; i >= 0; i--) {
+      const c = cl[i];
+      if (day - c.day > CLASH_SEASON_DAYS) break;
+      if (c.x === id && c.p === foe && kmBetween(lon, lat, c.lon, c.lat) <= CLASH_SITE_KM) return true;
+    }
+    return false;
+  }
+
+  /** Slot s stands at one of its own settlements (within SHELTER_KM, on own land). */
+  private atOwnTown(s: number): boolean {
+    const S = this.S;
+    if (this.ctx.field.owner[S.cell[s]] !== S.polity[s] || !this.bridge) return false;
+    if (this.nearestOwn(s, 1, this.homeScratch) === 0) return false;
+    const st = this.bridge.raw(this.homeScratch[0]);
+    return !!st && kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) <= SHELTER_KM;
+  }
+
+  /** A ward of realm p covering (lon, lat) today, or −1. */
+  private wardAt(p: number, lon: number, lat: number, day: number): number {
+    const w = this.S.wards;
+    for (let i = 0; i < w.length; i++) if (w[i].p === p && w[i].until > day && kmBetween(lon, lat, w[i].lon, w[i].lat) <= WARD_KM) return i;
+    return -1;
+  }
+
+  /**
+   * Would AI host att leave def alone? def shelters at one of its own towns (no storming before
+   * sieges), or stands in a site att's realm is warded off.
+   */
+  private spared(att: number, def: number, day: number): boolean {
+    const S = this.S;
+    if (this.wardAt(S.polity[att], S.lon[def], S.lat[def], day) >= 0) return true;
+    // Before sieges (M2a-2) a host sheltered at its own town is out of reach of AI hosts: storming it
+    // would only grind it down battle after battle at its walls.
+    return this.atOwnTown(def);
+  }
+
+  /**
+   * AI host att breaks off from def (sheltered / warded): its realm is warded off def's site for
+   * WARD_DAYS (other AI hosts of the realm marching into it turn back too) and att goes home.
+   */
+  private breakOff(att: number, def: number, day: number): void {
+    const S = this.S;
+    const p = S.polity[att];
+    if (this.wardAt(p, S.lon[def], S.lat[def], day) < 0) {
+      S.wards.push({ p, x: S.id[def], lon: S.lon[def], lat: S.lat[def], until: day + WARD_DAYS });
+      this.alertFor(def, "armyArrived", "armyArrived", day, `${S.names[def]} resiste`, "A hoste inimiga não ousou atacar a nossa hoste abrigada na cidade e se retira. Por meses aquele reino não voltará a atacar aqui.");
+      // Other AI hosts of the realm already marching into the site turn back as well.
+      for (const o of S.order) {
+        if (o === att || S.polity[o] !== p || S.kind[o] !== 0 || S.battle[o] || this.isPlayerDriven(o) || S.retreatUntil[o] > day) continue;
+        const r = S.routes[o];
+        let into = !!r && kmBetween(wrapLon(r.destLon), r.destLat, S.lon[def], S.lat[def]) <= WARD_KM;
+        for (let q = 0; !into && q < S.queue.length; q++) if (S.queue[q].slot === o && kmBetween(S.queue[q].toLon, S.queue[q].toLat, S.lon[def], S.lat[def]) <= WARD_KM) into = true;
+        if (into) this.resupply(o, day, true);
       }
     }
-    const st = best ? b.raw(best) : null;
-    if (!st || bestKm < 5) return;
-    const r = this.planFor(s, st.lon, st.lat, day, false);
-    if (typeof r !== "string") this.setRoute(s, r, day);
+    this.retreat(att, day, RETREAT_DAYS);
+    S.regroupUntil[att] = Math.max(S.regroupUntil[att], day + RETREAT_DAYS + REGROUP_SHORT_DAYS);
+  }
+
+  /**
+   * An AI host goes home to its nearest own settlement (resupply / turn back), holding the
+   * `retreating` flag until RESUPPLY_DAYS after its ETA so the war AI does not send it straight back.
+   * Without any way home it disperses when `orDisperse` (starving in foreign land).
+   */
+  private resupply(s: number, day: number, keepIfStuck: boolean): void {
+    const S = this.S;
+    for (let q = S.queue.length - 1; q >= 0; q--) if (S.queue[q].slot === s) S.queue.splice(q, 1);
+    this.clearRoute(s);
+    S.posture[s] = POSTURE_CODE.marcha;
+    S.targetArmy[s] = 0;
+    const eta = this.sendHome(s, day);
+    if (eta < 0) {
+      if (!keepIfStuck && this.ctx.field.owner[S.cell[s]] !== S.polity[s]) this.disperse(s, day, "Sem víveres e sem caminho de volta, a hoste se desfez em terra inimiga.");
+      return;
+    }
+    S.flags[s] |= ARMY_FLAG.retreating;
+    S.regroupUntil[s] = Math.max(S.regroupUntil[s], day + eta + RESUPPLY_DAYS);
+  }
+
+  /**
+   * The cap fired: the weaker host (power = men × quality × morale; ties → higher id) pulls back home.
+   * A weaker host already standing at its own town has nowhere to go: then the other one breaks off
+   * instead (no storming of towns before sieges). Returns false when neither can withdraw (they fight).
+   */
+  private withdrawWeaker(x: number, y: number, day: number): boolean {
+    const S = this.S;
+    const px = S.men[x] * S.quality[x] * S.morale[x];
+    const py = S.men[y] * S.quality[y] * S.morale[y];
+    const weak = px < py || (px === py && S.id[x] > S.id[y]) ? x : y;
+    for (const s of weak === x ? [x, y] : [y, x]) {
+      if (this.nearestOwn(s, 1, this.homeScratch) === 0) continue;
+      const st = this.bridge!.raw(this.homeScratch[0]);
+      if (!st || this.ctx.world.grid.distKm(S.cell[s], st.cell) < 5) continue;
+      if (s !== weak && !this.isPlayerDriven(s)) {
+        // The stronger AI host breaks off at the weaker host's own town: ward the site (no return visits).
+        const o = s === x ? y : x;
+        if (this.wardAt(S.polity[s], S.lon[o], S.lat[o], day) < 0) S.wards.push({ p: S.polity[s], x: S.id[o], lon: S.lon[o], lat: S.lat[o], until: day + WARD_DAYS });
+      }
+      this.retreat(s, day, RETREAT_DAYS);
+      S.regroupUntil[s] = Math.max(S.regroupUntil[s], day + RETREAT_DAYS + REGROUP_SHORT_DAYS);
+      this.alertFor(
+        s,
+        "armyArrived",
+        "armyArrived",
+        day,
+        `${S.names[s]} recua`,
+        s === weak
+          ? "Depois de batalhas seguidas no mesmo campo, a hoste mais fraca se retira para não ser destruída. Dê nova ordem para voltar a combater."
+          : "Depois de batalhas seguidas no mesmo campo, a hoste rompe o contato e volta para casa. Dê nova ordem para voltar a combater.",
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /** Battle tallies for the war score (winner/loser null = a draw). */
+  private tallyBattle(b: BattleRec, w: SideRec | null, l: SideRec | null): void {
+    const S = this.S;
+    if (!b.warId) return;
+    let t = S.tally.get(b.warId);
+    if (!t) {
+      t = { battles: 0, by: new Map() };
+      S.tally.set(b.warId, t);
+    }
+    t.battles++;
+    const rec = (p: number) => {
+      let r = t!.by.get(p);
+      if (!r) {
+        r = [0, 0, 0, 0];
+        t!.by.set(p, r);
+      }
+      return r;
+    };
+    const [A, D] = b.side;
+    // Men lost / killed go to each side's lead polity (a side is one camp of the war).
+    rec(A.polities[0])[2] += A.losses;
+    rec(A.polities[0])[3] += D.losses;
+    rec(D.polities[0])[2] += D.losses;
+    rec(D.polities[0])[3] += A.losses;
+    if (w && l) {
+      for (const p of w.polities) rec(p)[0]++;
+      for (const p of l.polities) rec(p)[1]++;
+    }
   }
 
   private chronicleBattle(b: BattleRec, day: number): void {
@@ -1423,108 +1815,145 @@ export class WarEngine {
     // Occupation is M2a-2 (siege/occupation gate).
   }
 
+  /**
+   * The monthly books of every realm, spread over the month (docs/M2-SPEC.md §2.12: monthly p95 ≤ 0.3
+   * ms). Each day closes the books of the next 1/ECON_DAYS of the society's polity list for the coming
+   * month boundary; the boundary itself (final) closes the rest — the player's realm always there, so
+   * its TopBar moves on the first of the month — and drops the books of realms that are gone.
+   * A realm's record carries the cycle it was closed for (`month`), so a list compaction mid-month
+   * never closes a realm twice nor skips one.
+   */
+  private econStep(final: boolean): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const list = b.polityList();
+    if (!list.length) return;
+    const cycle = S.month + 1;
+    let from = 0;
+    let to = list.length;
+    if (!final) {
+      from = S.econCursor;
+      if (from >= list.length) return;
+      to = Math.min(list.length, from + Math.ceil(list.length / ECON_DAYS));
+      S.econCursor = to;
+    }
+    // Army upkeep per polity (few units) into the scratch array, zeroed after use.
+    const up = this.eInc;
+    for (const s of S.order) if (S.kind[s] === 0) up[S.polity[s]] += upkeepOf(S.men[s]);
+    const player = this.ctx.diplomacy.playerPolity;
+    const econ = S.econ;
+    for (let i = from; i < to; i++) {
+      const p = list[i];
+      if (p.died || (!final && p.id === player)) continue;
+      const r = econ.get(p.id);
+      if (r && r.month === cycle) continue;
+      this.closeBooks(p, r, cycle, up[p.id]);
+    }
+    for (const s of S.order) up[S.polity[s]] = 0;
+  }
+
+  /**
+   * One realm's month (GDD §6): income over its own settlements (direct fields), Grão, Recrutar
+   * share, hungry towns (loyalty −1), Riqueza − upkeep ("sem pagamento" below 0), Autoridade, levy.
+   */
+  private closeBooks(p: Readonly<Polity>, rec: EconRec | undefined, cycle: number, upkeep: number): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const flags = this.ctx.field.flags;
+    const hasFocus = S.focus.size > 0;
+    const sl = p.settlements;
+    const id = p.id;
+    let inc = 0;
+    let com = 0;
+    let recruit = 0;
+    let any = false;
+    for (let i = 0; i < sl.length; i++) {
+      const st = sl[i];
+      if (!st.alive) continue;
+      any = true;
+      let f = 0;
+      if (hasFocus) {
+        const v = S.focus.get(st.id);
+        if (v !== undefined && focusOwner(v) === id) f = focusCode(v);
+      }
+      inc += settlementIncome(st.pop, st.stage, flags[st.cell], f);
+      com += st.cap - st.pop;
+      if (f === FOCUS_CODE.recrutar) recruit += st.pop;
+      if (st.cap < st.pop && !st.mobile) b.addLoyalty(st.id, -1);
+    }
+    if (!any) return;
+    let r = rec;
+    if (!r) {
+      r = newEconRec(id);
+      S.econ.set(id, r);
+    }
+    r.month = cycle;
+    r.income = inc;
+    r.comida = com;
+    r.upkeep = upkeep;
+    r.pop = p.pop;
+    r.recruitShare = r.pop > 0 ? Math.min(1, recruit / r.pop) : 0;
+    r.riquezaNet = r.income - r.upkeep;
+    r.riqueza += r.riquezaNet;
+    if (r.riqueza < 0) {
+      // "Sem pagamento": the hosts lose heart, the towns grumble.
+      if (upkeep > 0) for (const s of S.order) if (S.polity[s] === id) S.morale[s] = Math.max(0, S.morale[s] - 0.05);
+      for (let i = 0; i < sl.length; i++) if (sl[i].alive) b.addLoyalty(sl[i].id, -2);
+    }
+    r.autoridadeNet = 0.6 + (0.8 * p.legitimacy) / 100 - 0.4 * this.ctx.diplomacy.warsOf(id) - 2 * p.overext;
+    r.autoridade = clamp(r.autoridade + r.autoridadeNet, 0, 100);
+    refillMonth(r);
+  }
+
   monthly(day: number): void {
     void day;
     if (!this.checkActive() || !this.bridge) return;
     const S = this.S;
     const b = this.bridge;
-    const dip = this.ctx.diplomacy;
+    this.econStep(true);
     S.month++;
+    S.econCursor = 0;
     const month = S.month;
     const econ = S.econ;
-    // One pass over the settlements into per-polity scratch accumulators (typed arrays indexed by
-    // polity id: no Map lookups per settlement). First-touch order = settlement list order, so new
-    // records enter the Map in the same order as before (deterministic).
-    const n = this.scanSettlements(true);
-    const touched = this.eTouched;
-    for (let i = 0; i < n; i++) {
-      const id = touched[i];
-      let r = econ.get(id);
-      if (!r) {
-        r = newEconRec(id);
-        econ.set(id, r);
-      }
-      r.month = month;
-      r.income = this.eInc[id];
-      r.comida = this.eCom[id];
-      r.recruitShare = this.eRec[id];
-      r.upkeep = 0;
-    }
-    for (const s of S.order) {
-      const r = econ.get(S.polity[s]);
-      if (r && S.kind[s] === 0) r.upkeep += upkeepOf(S.men[s]);
-    }
-    for (const [id, r] of econ) {
-      if (r.month !== month || !b.isAlive(id)) {
-        econ.delete(id);
-        continue;
-      }
-      r.pop = b.polityPop(id);
-      r.recruitShare = r.pop > 0 ? Math.min(1, r.recruitShare / r.pop) : 0;
-      r.riquezaNet = r.income - r.upkeep;
-      r.riqueza += r.riquezaNet;
-      if (r.riqueza < 0) {
-        // "Sem pagamento": the hosts lose heart, the towns grumble.
-        for (const s of S.order) if (S.polity[s] === id) S.morale[s] = Math.max(0, S.morale[s] - 0.05);
-        for (const sid of b.settlementsOf(id)) b.addLoyalty(sid, -2);
-      }
-      r.autoridadeNet = 0.6 + (0.8 * b.legitimacy(id)) / 100 - 0.4 * dip.warsOf(id) - 2 * b.overextension(id);
-      r.autoridade = clamp(r.autoridade + r.autoridadeNet, 0, 100);
-      refillMonth(r);
-    }
+    // Realms gone (or left without settlements) drop their books.
+    for (const [id, r] of econ) if (r.month !== month) econ.delete(id);
     // A focus belongs to the realm that chose it: a settlement lost (ceded, seceded, conquered) or
     // gone drops it, so the new owner never inherits Crescer/Recrutar.
     if (S.focus.size) for (const [sid, v] of S.focus) {
       const st = b.raw(sid);
       if (!st || st.polity !== focusOwner(v)) S.focus.delete(sid);
     }
+    if (S.order.length) this.sweepIdle(day);
   }
-
-  // Economy scan scratch (indexed by polity id; view of one pass, never saved).
-  private eInc = new Float64Array(65536);
-  private eCom = new Float64Array(65536);
-  private eRec = new Float64Array(65536);
-  private eSeen = new Uint8Array(65536);
-  private eTouched = new Int32Array(65536);
 
   /**
-   * One pass over every live settlement: income, Grão (Σ cap − pop) and Recrutar people per polity
-   * into the scratch arrays; returns the number of polities touched (eTouched, first-touch order).
-   * `live` = the monthly tick (hungry towns lose loyalty); false = a read-only estimate.
+   * Monthly, AI hosts only (never the player's own): a remnant below MIN_ARMY_MEN standing at home
+   * is disbanded (frees the realm's host slot); a host of a realm at peace idling in foreign land
+   * marches home, or disperses when no own settlement can be reached. No host stays parked in a
+   * former enemy's land.
    */
-  private scanSettlements(live: boolean): number {
-    const b = this.bridge!;
+  private sweepIdle(day: number): void {
     const S = this.S;
-    const flags = this.ctx.field.flags;
-    const inc = this.eInc;
-    const com = this.eCom;
-    const rec = this.eRec;
-    const seen = this.eSeen;
-    const touched = this.eTouched;
-    let n = 0;
-    const hasFocus = S.focus.size > 0;
-    b.forEachSettlement((st) => {
-      const p = st.polity;
-      if (!seen[p]) {
-        seen[p] = 1;
-        inc[p] = 0;
-        com[p] = 0;
-        rec[p] = 0;
-        touched[n++] = p;
+    const dip = this.ctx.diplomacy;
+    const owner = this.ctx.field.owner;
+    for (let i = S.order.length - 1; i >= 0; i--) {
+      const s = S.order[i];
+      if (S.kind[s] !== 0 || S.battle[s] || S.retreatUntil[s] > day || S.routes[s] || this.isPlayerDriven(s)) continue;
+      let queued = false;
+      for (let q = 0; q < S.queue.length; q++) if (S.queue[q].slot === s) queued = true;
+      if (queued) continue;
+      const p = S.polity[s];
+      if (owner[S.cell[s]] === p) {
+        if (S.men[s] < MIN_ARMY_MEN) this.disband(p, S.id[s], day);
+        continue;
       }
-      let f = 0;
-      if (hasFocus) {
-        const v = S.focus.get(st.id);
-        if (v !== undefined && focusOwner(v) === p) f = focusCode(v);
-      }
-      inc[p] += settlementIncome(st.pop, st.stage, flags[st.cell], f);
-      com[p] += st.cap - st.pop;
-      if (f === FOCUS_CODE.recrutar) rec[p] += st.pop;
-      if (live && st.cap < st.pop && !st.mobile) b.addLoyalty(st.id, -1);
-    });
-    for (let i = 0; i < n; i++) seen[touched[i]] = 0;
-    return n;
+      if (dip.warsOf(p) > 0) continue;
+      if (this.sendHome(s, day) < 0) this.disperse(s, day, "Sem guerra e sem caminho de volta, a hoste se desfez em terra alheia.");
+    }
   }
+
+  /** Monthly upkeep scratch, indexed by polity id (zeroed after each use; never saved). */
+  private eInc = new Float64Array(65536);
 
   yearly(day: number): void {
     void day;
@@ -1707,8 +2136,12 @@ export class WarEngine {
     const S = this.S;
     if (!Number.isFinite(toLon) || !Number.isFinite(toLat)) return { ok: false, reason: "invalid" };
     if (S.battle[s] || S.retreatUntil[s] > day) return { ok: false, reason: "busy" };
+    // AI-driven hosts do not march back into a site their realm is warded off (own land excepted).
+    if (S.wards.length && !this.isPlayerDriven(s) && this.wardAt(polity, toLon, toLat, day) >= 0 && this.ctx.field.owner[simCellOf(wrapLon(toLon), toLat)] !== polity)
+      return { ok: false, reason: "cooldown" };
     const why = this.requestMove(s, toLon, toLat, day);
     if (why) return { ok: false, reason: why };
+    this.commit(s, day);
     return { ok: true };
   }
 
@@ -1723,6 +2156,7 @@ export class WarEngine {
       if (t < 0 || t === s) return { ok: false, reason: "noSuchUnit" };
       S.targetArmy[s] = target;
       S.posture[s] = POSTURE_CODE.seguir;
+      this.commit(s, day);
       if (!S.battle[s] && S.retreatUntil[s] <= day) {
         const why = this.requestMove(s, S.lon[t], S.lat[t], day);
         if (why) return { ok: false, reason: why };
@@ -1731,7 +2165,22 @@ export class WarEngine {
     }
     S.posture[s] = POSTURE_CODE[posture];
     S.targetArmy[s] = 0;
+    if (posture === "marcha") this.commit(s, day);
     return { ok: true };
+  }
+
+  /**
+   * A player order re-commits the host: it lifts the clash cap for its pairs and ends a regroup at
+   * once (the player decides; only AI hosts are held back by the regroup).
+   */
+  private commit(s: number, day: number): void {
+    const S = this.S;
+    if (!this.isPlayerDriven(s)) return;
+    S.commitDay[s] = day;
+    if (S.regroupUntil[s] > day && S.retreatUntil[s] <= day) {
+      S.regroupUntil[s] = 0;
+      S.flags[s] &= ~ARMY_FLAG.retreating;
+    }
   }
 
   private merge(polity: number, armyId: number, into: number): Result {
@@ -1828,19 +2277,20 @@ export class WarEngine {
     }
   }
 
-  /** M2a-1 cession (occupation proper is M2a-2): enemy settlements inside a winner army's ZOC change hands. */
+  /**
+   * M2a-1 cession (occupation proper is M2a-2): the enemy settlements a winner army HOLDS (forHeld:
+   * inside its ZOC, uncontested) change hands, with their basin.
+   */
   private cede(war: number, winners: readonly PolityId[], day: number): void {
     const S = this.S;
     const b = this.bridge!;
+    const dip = this.ctx.diplomacy;
     const taken: { sid: number; to: number }[] = [];
     for (const s of S.order) {
       const p = S.polity[s];
-      if (!winners.includes(p) || S.kind[s] !== 0) continue;
-      const z = zocKm(S.men[s]);
-      b.forEachSettlement((st) => {
-        if (st.polity === p || st.mobile || winners.includes(st.polity)) return;
-        if (this.ctx.diplomacy.warBetween(p, st.polity) !== war) return;
-        if (kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) > z) return;
+      if (!winners.includes(p)) continue;
+      this.forHeld(s, day, (st) => {
+        if (winners.includes(st.polity) || dip.warBetween(p, st.polity) !== war) return;
         if (!taken.some((x) => x.sid === st.id)) taken.push({ sid: st.id, to: p });
       });
     }
@@ -1855,12 +2305,118 @@ export class WarEngine {
     }
   }
 
+  /**
+   * Enemy settlements held by slot s (docs/M2-SPEC.md §2.8, M2a-1 form until occupation lands): an
+   * army of ≥ MIN_ARMY_MEN, not routed, with a settlement of a polity it is at war with inside its
+   * ZOC and no hostile army of ≥ 50 % its strength inside that ZOC. Calls fn(settlement) per hit.
+   */
+  private forHeld(s: number, day: number, fn: (st: { id: number; polity: number; pop: number }) => void): void {
+    const S = this.S;
+    const b = this.bridge;
+    if (!b || S.kind[s] !== 0 || S.men[s] < MIN_ARMY_MEN || S.retreatUntil[s] > day || S.battle[s]) return;
+    const pol = S.polity[s];
+    const lon = S.lon[s];
+    const lat = S.lat[s];
+    const z = zocKm(S.men[s]);
+    let contested = false;
+    this.near(lon, lat, z, (o) => {
+      if (o === s || S.kind[o] !== 0 || S.retreatUntil[o] > day || !this.hostile(pol, S.polity[o])) return false;
+      if (S.men[o] >= 0.5 * S.men[s] && kmBetween(lon, lat, S.lon[o], S.lat[o]) <= z) {
+        contested = true;
+        return true;
+      }
+      return false;
+    });
+    if (contested) return;
+    const c0 = S.cell[s];
+    const cx = c0 % SIM_W;
+    const cy = (c0 / SIM_W) | 0;
+    const g = this.ctx.world.grid;
+    const ry = Math.min(4, Math.ceil(z / g.cellKmY));
+    const rx = Math.min(12, Math.ceil(z / Math.max(1, g.cellKmX[cy])));
+    for (let dy = -ry; dy <= ry; dy++) {
+      const y = cy + dy;
+      if (y < 0 || y >= SIM_H) continue;
+      for (let dx = -rx; dx <= rx; dx++) {
+        const x = (cx + dx + SIM_W) % SIM_W;
+        const sid = b.settlementAt(y * SIM_W + x);
+        if (!sid) continue;
+        const st = b.raw(sid);
+        if (!st || st.mobile || st.polity === pol || !this.hostile(pol, st.polity)) continue;
+        if (kmBetween(lon, lat, st.lon, st.lat) > z) continue;
+        fn(st);
+      }
+    }
+  }
+
+  /**
+   * War score inputs per camp (attackers = index 0): battles, battles won, men lost, held enemy
+   * settlements and their people, occupied cells (M2a-2 overlay), camp population, enemy capital held.
+   * Pure read (no state change). Exposed to the crown as `war.warStats` (contract request).
+   */
+  warStats(war: number, attackers: readonly PolityId[], defenders: readonly PolityId[], day = -1): WarStats {
+    const S = this.S;
+    const out: WarStats = { battles: 0, won: [0, 0], menLost: [0, 0], occSettlements: [0, 0], occPop: [0, 0], occCells: [0, 0], pop: [0, 0], capitalHeld: [false, false] };
+    const camp = (p: number): number => (attackers.includes(p) ? 0 : defenders.includes(p) ? 1 : -1);
+    const t = S.tally.get(war);
+    if (t) {
+      out.battles = t.battles;
+      for (const [p, r] of t.by) {
+        const c = camp(p);
+        if (c < 0) continue;
+        out.won[c] += r[0];
+        out.menLost[c] += r[2];
+      }
+    }
+    const b = this.bridge;
+    if (!b) return out;
+    for (const p of attackers) out.pop[0] += b.polityPop(p);
+    for (const p of defenders) out.pop[1] += b.polityPop(p);
+    const d = day >= 0 ? day : this.lastDay;
+    const caps: [number, number] = [b.capitalOf(defenders[0] ?? 0), b.capitalOf(attackers[0] ?? 0)];
+    const seen = this.heldSeen;
+    seen.clear();
+    for (const s of S.order) {
+      const c = camp(S.polity[s]);
+      if (c < 0) continue;
+      this.forHeld(s, d, (st) => {
+        if (camp(st.polity) !== 1 - c || seen.has(st.id)) return;
+        seen.add(st.id);
+        out.occSettlements[c]++;
+        out.occPop[c] += st.pop;
+        if (st.id === caps[c]) out.capitalHeld[c] = true;
+      });
+    }
+    if (S.occupationRev) {
+      const occ = this.occupation;
+      const owner = this.ctx.field.owner;
+      for (let i = 0; i < occ.length; i++) {
+        const o = occ[i];
+        if (!o) continue;
+        const c = camp(o);
+        if (c >= 0 && camp(owner[i]) === 1 - c) out.occCells[c]++;
+      }
+    }
+    return out;
+  }
+
+  private heldSeen = new Set<number>();
+  /** Last simulated day seen by daily() (warScore is called from crown.monthly, after war.daily). */
+  private lastDay = 0;
+
+  /**
+   * −100..100, attackers positive (docs/M2-SPEC.md §2.8, sim-war tuning for M2a-1):
+   * 70 × (held people of the defenders / their people − the reverse) + 30 × battle balance
+   * + 20 × casualty balance ((enemy men lost − own) / both) + 25 while the enemy capital is held.
+   */
   warScore(war: number, attackers: readonly PolityId[], defenders: readonly PolityId[]): number {
-    void defenders;
-    const t = this.S.tally.get(war);
-    if (!t || !t[2]) return 0;
-    void attackers;
-    return clamp((30 * (t[0] - t[1])) / Math.max(1, t[2]), -100, 100);
+    const w = this.warStats(war, attackers, defenders);
+    const occ = w.occPop[0] / Math.max(1, w.pop[1]) - w.occPop[1] / Math.max(1, w.pop[0]);
+    const bat = (w.won[0] - w.won[1]) / Math.max(1, w.battles);
+    const lost = w.menLost[0] + w.menLost[1];
+    const cas = lost > 0 ? (w.menLost[1] - w.menLost[0]) / lost : 0;
+    const score = 70 * occ + 30 * bat + 20 * cas + (w.capitalHeld[0] ? 25 : 0) - (w.capitalHeld[1] ? 25 : 0);
+    return Math.round(clamp(score, -100, 100) * 100) / 100;
   }
 
   // ===========================================================================================
@@ -2076,7 +2632,11 @@ export class WarEngine {
       h = fnv(h, S.posture[s]);
       h = fnv(h, S.flags[s] & ~0);
       h = fnv(h, Math.round(S.routeKm[s]));
+      h = fnv(h, S.retreatUntil[s]);
+      h = fnv(h, S.regroupUntil[s]);
     }
+    h = fnv(h, S.clashes.length);
+    h = fnv(h, S.wards.length);
     for (const b of S.battles) {
       h = fnv(h, b.id);
       h = fnv(h, b.days);
@@ -2097,6 +2657,14 @@ export class WarEngine {
     load: (r: StateReader) => {
       const S = GraphReader.read(r) as WarState;
       if (!S.battleSites) S.battleSites = new Map();
+      // Saves from before the round-2 retreat/regroup and per-camp tallies (same codec version).
+      if (!S.regroupUntil) S.regroupUntil = new Int32Array(MAX);
+      if (!S.commitDay) S.commitDay = new Int32Array(MAX).fill(-99999);
+      // Clash records before the (realm, host) key ({a, b, …}) are dropped; wards came with them.
+      if (!S.clashes || (S.clashes.length && (S.clashes[0] as { p?: number }).p === undefined)) S.clashes = [];
+      if (!S.wards) S.wards = [];
+      if (S.econCursor === undefined) S.econCursor = 0;
+      for (const [k, v] of S.tally) if (Array.isArray(v)) S.tally.delete(k);
       this.S = S;
       this.planner.cache = S.pathCache;
       this.slotOf.clear();

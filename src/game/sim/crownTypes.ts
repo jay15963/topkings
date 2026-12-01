@@ -675,6 +675,12 @@ export interface SocietyBridge {
    * stamp fx and events as M1). Returns true if land changed hands. Optional until sim-war lands it.
    */
   abstractConquest?(attacker: PolityId, defender: PolityId, day: number): boolean;
+  /**
+   * Decision 4 (revised): the "Nasce um povo" ceremony makes the player's band a tribe (its camps
+   * settle as aldeias, stage tribe, renamed). Returns false if `polity` is not a band. Logged with
+   * the `nameHouse` order, so replays match.
+   */
+  promoteToTribe?(polity: PolityId, day: number): boolean;
   /** Add a Chronicle event (id allocated by society, recorded in polity/lineage history). Returns the id. */
   emitEvent(e: Omit<ChronicleEvent, "id">): number;
   pushTransfer(fx: TransferFx): void;
@@ -735,6 +741,8 @@ export interface WarApi {
   endWar(war: WarId, terms: PeaceTerms, winners: readonly PolityId[], day: number): void;
   /** −100..100 (positive = attackers winning), for the crown's peace logic and WarInfo.score. */
   warScore(war: WarId, attackers: readonly PolityId[], defenders: readonly PolityId[]): number;
+  /** The inputs of `warScore` per camp ([attackers, defenders]); the crown's peace AI reads them. */
+  warStats?(war: WarId, attackers: readonly PolityId[], defenders: readonly PolityId[]): WarStats;
   // ---- read side ----
   /** Snapshot copies; `viewer` = player lineage, else followed (0 = none): sets ArmyInfo.seen (view only). */
   armies(viewer: LineageId): ArmyInfo[];
@@ -835,7 +843,28 @@ export interface StateCodec {
   /** Bump when the layout changes; a checkpoint with another version is discarded (new world). */
   readonly version: number;
   save(w: StateWriter): void;
+  /**
+   * Optional sliced save: writes exactly the bytes of `save(w)`, yielding between bounded chunks so a
+   * checkpoint never takes one long worker step (§2.12: no step > 10 ms). Yield `true` at a natural
+   * boundary (the stepper may end the step there).
+   */
+  saveSlices?(w: StateWriter): Generator<boolean | void, void, void>;
   load(r: StateReader): void;
+}
+
+/** War score inputs per camp, index 0 = attackers, 1 = defenders (sim-war `warStats`). */
+export interface WarStats {
+  battles: number;
+  won: [number, number];
+  menLost: [number, number];
+  /** Enemy settlements held (an own army ≥ 500 men, not routed, has them in its ZOC, undefended). */
+  occSettlements: [number, number];
+  occPop: [number, number];
+  /** Enemy cells in the occupation overlay (M2a-2; 0 until occupation lands). */
+  occCells: [number, number];
+  /** Live population of each camp. */
+  pop: [number, number];
+  capitalHeld: [boolean, boolean];
 }
 
 /**

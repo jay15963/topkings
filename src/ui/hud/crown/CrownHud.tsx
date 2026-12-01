@@ -30,6 +30,7 @@ import ArmyBar from "./ArmyBar";
 import BattleCard from "./BattleCard";
 import Decisions from "./Decisions";
 import LineageEnd from "./LineageEnd";
+import CrownMoments from "./CrownMoments";
 import AudioReadout, { audioReadoutRequested } from "./AudioReadout";
 
 export interface CrownHudProps {
@@ -319,7 +320,8 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <Ceremony bus={bus} store={store} sim={sim} time={time} />
       <ArmyBar bus={bus} store={store} time={time} />
       <BattleCard bus={bus} store={store} time={time} />
-      <Decisions bus={bus} store={store} />
+      <Decisions bus={bus} store={store} time={time} />
+      <CrownMoments bus={bus} store={store} />
       <LineageEnd bus={bus} store={store} time={time} />
       {audioDebug && <AudioReadout />}
     </>

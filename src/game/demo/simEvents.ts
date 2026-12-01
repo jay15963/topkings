@@ -149,6 +149,8 @@ export function sfxForEvent(e: ChronicleEvent, follow: FollowContext): SfxName |
     case "lineageExtinct":
       return ours ? "rulerDied" : null;
     case "rulerCrowned":
+      // The crown lands on the heir a beat after the bell: voiced by the succession sheet (CrownMoments).
+      return null;
     case "heirFollowed":
       return ours ? "follow" : null;
     case "warDeclared":

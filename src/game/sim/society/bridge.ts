@@ -9,7 +9,7 @@
  */
 import type { ChronicleEvent, PolityId, PolityStage, SettlementId, SettlementView, SocietyBridge, TransferFx } from "../types";
 import type { SocietyEngine } from "./engine";
-import type { Settlement } from "./model";
+import type { Polity, Settlement } from "./model";
 
 /** Basin of a transferred settlement: cells of the old owner within this many travel days. */
 const TRANSFER_BASIN_DAYS = 3;
@@ -17,6 +17,11 @@ const TRANSFER_BASIN_DAYS = 3;
 export interface WarBridge extends SocietyBridge {
   /** Every live settlement (economy / siege scans; no allocation). */
   forEachSettlement(fn: (s: Readonly<Settlement>) => void): void;
+  /**
+   * The society's `alive` polity list (read-only; may hold entries with `died` set until the next
+   * compaction; the array itself is replaced on compaction — fetch it again each time).
+   */
+  polityList(): readonly Readonly<Polity>[];
   /** Raw settlement record (read-only use; null if gone). */
   raw(id: SettlementId): Readonly<Settlement> | null;
   /** Live polity population (urban + rural), 0 if gone. */
@@ -34,6 +39,12 @@ export interface WarBridge extends SocietyBridge {
   setCapFocus(fn: ((settlement: SettlementId) => number) | null): void;
   readonly warsEnabled: boolean;
   isPlayerControlled(polity: PolityId): boolean;
+  /**
+   * Decision 4 (revised): the founding ceremony makes a band a tribe at once (camps settle as
+   * aldeias, stage tribe). False if the polity is gone or not a band. Contract request: add to
+   * SocietyBridge so sim-crown's foundDynasty can call it.
+   */
+  promoteToTribe(polity: PolityId, day: number): boolean;
 }
 
 export function createSocietyBridge(e: SocietyEngine): WarBridge {
@@ -90,6 +101,7 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
     word: (polity, seed) => e.polityWord(polity, seed),
     // ---- WarBridge ----
     forEachSettlement: (fn) => e.forEachSettlement(fn),
+    polityList: () => e.alive,
     raw: (id) => e.liveSettlement(id),
     polityPop: (polity) => e.livePolity(polity)?.pop ?? 0,
     legitimacy: (polity) => e.legitimacyOf(polity),
@@ -108,5 +120,6 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
       return e.warsEnabled;
     },
     isPlayerControlled: (polity) => e.playerCtl.has(polity),
+    promoteToTribe: (polity, day) => e.promoteBandToTribe(polity, day),
   };
 }

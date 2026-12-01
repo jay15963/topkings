@@ -28,6 +28,8 @@ import { attachCrown, useCrownView } from "./crown/crownStore";
 import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
 import { flyWidthFor } from "./fly";
 import { isArrivalKind } from "@/game/demo/simEvents";
+import { battlePlace, emPlace } from "@/game/sim/war/names";
+import type { ChronicleEvent } from "@/game/sim/types";
 import styles from "./NoticeStack.module.css";
 
 export interface NoticeStackProps {
@@ -42,6 +44,8 @@ interface Roll {
   count: number;
   /** Game day of the first folded event. */
   firstDay: number;
+  /** War folds: the battlefields seen so far ("Margens de Modonvon"). */
+  sites?: string[];
 }
 
 interface Item {
@@ -50,6 +54,8 @@ interface Item {
   roll?: Roll;
   /** M2a: the battle a "battleStarted" alert card is about (retired when that battle ends). */
   battleId?: number;
+  /** M2a war fold key ("battle:12-40"): every battle of one war folds into this card. */
+  warKey?: string;
 }
 
 /** M2a war alerts (WarAlert.kind): one live card per kind — a newer alert replaces the older card. */
@@ -65,6 +71,22 @@ interface Toast {
 
 const MAX_VISIBLE = 3;
 const MAX_KEPT = 60;
+/** Phone landscape (≤ 430 px tall): two cards, so the stack never runs under the map-mode toggle. */
+const MAX_VISIBLE_SHORT = 2;
+const SHORT_QUERY = "(max-height: 430px)";
+
+function useShortScreen(): boolean {
+  const [short, setShort] = useState(() => typeof window !== "undefined" && window.matchMedia(SHORT_QUERY).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(SHORT_QUERY);
+    const on = () => setShort(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return short;
+}
+/** Hidden cards kept behind the visible ones ("+N avisos" never grows past this). */
+const MAX_QUEUED = 5;
 const LIFE_PAUSED_S = 60;
 const LIFE_NOTIFY_S = 24;
 const LONG_PRESS_MS = 600;
@@ -98,6 +120,25 @@ function rollFamily(kind: string | undefined): string | undefined {
   return isArrivalKind(kind) ? "arrival" : kind;
 }
 
+/**
+ * M2a: battles of one war fold into one card at any speed, the player's included ("3 batalhas nas
+ * Margens de Modonvon", or "5 batalhas entre Lano e Lalisku" across several fields). Keyed by the
+ * pair of sides (actors[0..1] of the Chronicle "battle" event), so a long war never piles
+ * "+10 avisos". Null = not a war-fold kind.
+ */
+function warFoldKey(n: Notice, e: ChronicleEvent | undefined): string | null {
+  if (n.kind !== "battle") return null;
+  const a = e?.actors[0] ?? n.polityId ?? 0;
+  const b = e?.actors[1] ?? 0;
+  return `battle:${Math.min(a, b)}-${Math.max(a, b)}`;
+}
+
+function warFoldTitle(count: number, sites: readonly string[], e: ChronicleEvent | undefined): string {
+  if (sites.length === 1 && sites[0]) return `${count} batalhas ${emPlace(sites[0])}`;
+  const [a, b] = e?.actorNames ?? [];
+  return a && b ? `${count} batalhas entre ${a} e ${b}` : `${count} batalhas nesta guerra`;
+}
+
 function rollTitle(kind: string | undefined, count: number, firstDay: number, lastDay: number): string {
   const fam = rollFamily(kind);
   const phrase = (fam && ROLL_PHRASE[fam]) || ((n: number) => `${n} notícias de longe`);
@@ -123,7 +164,13 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   useCrownView(crown);
   const realmMode = crown.player !== 0;
   const unitSelected = crown.selected !== 0 || crown.camp !== 0;
-  const maxVisible = unitSelected ? 1 : MAX_VISIBLE;
+  // A phone in landscape (≤ 430 px tall) has room for two cards above the map-mode toggle.
+  const short = useShortScreen();
+  const maxVisible = unitSelected ? 1 : short ? MAX_VISIBLE_SHORT : MAX_VISIBLE;
+  const maxVisRef = useRef(maxVisible);
+  useEffect(() => {
+    maxVisRef.current = maxVisible;
+  }, [maxVisible]);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -144,7 +191,33 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
         // Arrivals come in waves: they fold together at any speed ("5 povos chegaram em 3 anos").
         const rollable = n.category === "distant" && !n.paused && importance < 3 && (st.speed >= ROLL_MIN_SPEED || isArrivalKind(n.kind));
         const warAlert = !!n.kind && WAR_ALERT_KINDS.has(n.kind);
+        const ev = n.eventId !== undefined ? simStore.byId.get(n.eventId) : undefined;
+        const warKey = warFoldKey(n, ev);
         setItems((list) => {
+          if (warKey) {
+            // One card per war: a new battle of the same pair folds in and the card comes back to the top.
+            const j = list.findIndex((it) => !it.leaving && it.warKey === warKey);
+            if (j >= 0) {
+              const it = list[j];
+              const site = battlePlace(n.title);
+              const sites = it.roll?.sites ?? [battlePlace(it.n.title)];
+              const roll: Roll = {
+                count: (it.roll?.count ?? 1) + 1,
+                firstDay: it.roll?.firstDay ?? it.n.day,
+                sites: sites.includes(site) ? sites : [...sites, site],
+              };
+              const merged: Notice = {
+                ...n,
+                id: it.n.id,
+                title: warFoldTitle(roll.count, roll.sites!, ev),
+                body: `Mais recente: ${n.title}. ${n.body ?? ""}`.trim(),
+                paused: it.n.paused || n.paused,
+              };
+              lifeRef.current.delete(it.n.id);
+              const rest = list.filter((_, k) => k !== j);
+              return [{ ...it, n: merged, roll }, ...rest];
+            }
+          }
           if (warAlert) {
             // Collapse: a live card of the same alert kind is replaced by the newer one (count kept).
             const j = list.findIndex((it) => !it.leaving && it.n.kind === n.kind);
@@ -195,7 +268,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
           // that arrived on the same day (it is the reason the world stopped).
           let i = 0;
           while (i < list.length && list[i].n.paused && !n.paused && list[i].n.day === n.day) i++;
-          const next = [...list.slice(0, i), { n, leaving: null, battleId: alert?.battleId || undefined }, ...list.slice(i)];
+          const next = [...list.slice(0, i), { n, leaving: null, battleId: alert?.battleId || undefined, warKey: warKey ?? undefined }, ...list.slice(i)];
           return next.slice(0, MAX_KEPT);
         });
       }),
@@ -236,7 +309,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
             out.push(it);
             continue;
           }
-          const onScreen = shown++ < MAX_VISIBLE;
+          const onScreen = shown++ < maxVisRef.current;
           if (!stale(it)) out.push(it);
           else if (onScreen) out.push({ ...it, leaving: "expire" });
         }
@@ -293,6 +366,26 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
     const STEP = 0.5;
     const iv = window.setInterval(() => {
       const st = time.state;
+      // Queue cap: past MAX_QUEUED hidden cards, the oldest quiet ones (that did not pause) leave
+      // unseen — they stay in the Crônica. A long war never piles "+10 avisos".
+      const live = itemsRef.current.filter((it) => !it.leaving);
+      const vis = maxVisRef.current;
+      if (live.length > vis + MAX_QUEUED) {
+        const over = new Set<number>();
+        // Distant news leaves first, then the player's own quiet cards; oldest first in each pass.
+        for (const pass of [true, false])
+          for (let k = live.length - 1; k >= vis && live.length - over.size > vis + MAX_QUEUED; k--) {
+            const it = live[k];
+            if (!it.n.paused && (it.n.category === "distant") === pass) over.add(it.n.id);
+          }
+        if (over.size) {
+          setItems((list) => list.filter((it) => !over.has(it.n.id)));
+          for (const id of over) {
+            lifeRef.current.delete(id);
+            bus.emit("noticeDismissed", { id });
+          }
+        }
+      }
       if (st.paused) return;
       const fast = st.speed >= ROLL_MIN_SPEED;
       const isStale = (it: Item) => fast && it.n.category === "distant" && !it.n.paused && st.day - it.n.day > STALE_DAYS;
@@ -300,7 +393,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
       const drop: number[] = [];
       for (const it of itemsRef.current) {
         if (it.leaving) continue;
-        if (shownCount++ >= MAX_VISIBLE) {
+        if (shownCount++ >= maxVisRef.current) {
           if (isStale(it)) drop.push(it.n.id);
           continue;
         }

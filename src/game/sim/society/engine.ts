@@ -3754,6 +3754,38 @@ export class SocietyEngine {
     return s.id;
   }
 
+  /**
+   * Decision 4 (revised 2026-12-01): the founding ceremony is the union of the clans. A BAND becomes a
+   * TRIBE at once: its camps settle where they stand (aldeia: a stage ≥ 1 town, so it can raise its
+   * one host; the clans gather in the capital up to an aldeia's people), the realm takes the tribe
+   * stage and name. No Chronicle event of its own (the dynastyFounded entry carries it). Returns
+   * false when the polity is gone or is not a band (nothing changes). Deterministic, no RNG.
+   */
+  promoteBandToTribe(polity: number, day: number): boolean {
+    const p = this.livePolity(polity);
+    if (!p || p.stage !== "band") return false;
+    const cap = p.capital;
+    for (const s of p.settlements) {
+      if (!s.alive) continue;
+      if (s.mobile) {
+        s.mobile = false;
+        s.trek = 0;
+        s.style = this.styleAt(s.cell, false);
+      }
+      if (s === cap && s.pop < SETTLEMENT_STAGE_POP[1]) s.pop = SETTLEMENT_STAGE_POP[1];
+      s.stage = Math.max(1, this.stageForPop(s.pop, 0)) as SettlementStage;
+    }
+    p.stage = "tribe";
+    p.stageDay = day;
+    this.reached.add("tribe");
+    this.rename(p);
+    this.mobileDirty = true;
+    this.emitDirty = true;
+    this.classDirty = true;
+    this.aggregate(p);
+    return true;
+  }
+
   /** moveCamp order: the band camp walks to (lon, lat) and settles its home there. */
   setCampTarget(id: number, lon: number, lat: number): void {
     const s = this.liveSettlement(id);

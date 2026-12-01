@@ -25,6 +25,7 @@ import {
   type PolityId,
   type SimGrid,
   type StateCodec,
+  type StateWriter,
 } from "../types";
 import { FNV_OFFSET, fnvWord } from "./math";
 
@@ -72,6 +73,9 @@ export const FIELD_TUNING = {
 const T = FIELD_TUNING;
 const N = SIM_CELLS;
 const SNAP_EPS = 0.02;
+/** Checkpoint save slices (§2.12, no worker step > 10 ms): parts of the cell scan, cells per copy chunk. */
+const SAVE_SCAN_PARTS = 8;
+const SAVE_COPY_CELLS = 65536;
 const ONE_SHOT = FIELD_FLAG.flipped | FIELD_FLAG.transfer;
 const FIELD_BITS = FIELD_FLAG.contested | FIELD_FLAG.core | FIELD_FLAG.frontier;
 
@@ -87,6 +91,11 @@ export interface InfluenceFieldImpl extends InfluenceField {
   readonly lastStats: { authDijkstraVisited: number; authCachedCells: number; authRuns: number };
   /** Fold owner + quantized ctrl of every cell into a 32-bit FNV hash. */
   checksum(h: number): number;
+  /**
+   * The same fold over cells [c0, c1) only, continuing from `h` (no initial seeding): the sliced
+   * checkpoint checksum. `checksumRange(h0 >>> 0 || FNV_OFFSET, 0, SIM_CELLS) === checksum(h0)`.
+   */
+  checksumRange(h: number, c0: number, c1: number): number;
   /**
    * Write the RGBA8 field texture into `out` (SIM_CELLS × 4) and return the rect changed since the
    * previous call [x0, y0, x1, y1] or null. Clears the one-shot flipped/transfer bits afterwards.
@@ -982,21 +991,46 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
   // ctrl is not stored: it is always owner ? fround(infl + bonus) : 0.
   // Save scratch (allocated on the first save; a checkpoint is rare and the lists stay sparse).
   let saveCells: Int32Array | null = null;
-  const codec: StateCodec = {
-    version: 1,
-    save(w) {
-      // One pass: every cell with any CA state (owned, being claimed, a challenger, a flag).
-      const all = saveCells ?? (saveCells = new Int32Array(N));
-      let k = 0;
-      for (let c = 0; c < N; c++) if ((owner[c] | chal[c] | chalCnt[c] | flags[c]) !== 0 || infl[c] !== 0 || bonus[c] !== 0) all[k++] = c;
-      const cells = all.subarray(0, k);
-      const o = new Uint16Array(k);
-      const fi = new Float32Array(k);
-      const fb = new Float32Array(k);
-      const ch = new Uint16Array(k);
-      const cn = new Uint8Array(k);
-      const fl = new Uint8Array(k);
-      for (let i = 0; i < k; i++) {
+  // Per-field scratch, grown to the largest sparse count seen (no allocation per autosave → no GC
+  // pause: the first M2a-1 measure was 54 ms cold vs 5 ms warm).
+  let sO = new Uint16Array(0);
+  let sFi = new Float32Array(0);
+  let sFb = new Float32Array(0);
+  let sCh = new Uint16Array(0);
+  let sCn = new Uint8Array(0);
+  let sFl = new Uint8Array(0);
+  /** The save in slices (checkpointSteps yields between them: each ≤ ~3 ms). Same bytes as save(). */
+  function* saveSlices(w: StateWriter): Generator<void, void, void> {
+    // One pass: every cell with any CA state (owned, being claimed, a challenger, a flag).
+    const all = saveCells ?? (saveCells = new Int32Array(N));
+    let k = 0;
+    // In SAVE_SCAN_PARTS parts with a yield between (cold, the full scan was the longest single
+    // chunk: 6.6 ms for one half on the first autosave of a session, critic r2).
+    for (let part = 0; part < SAVE_SCAN_PARTS; part++) {
+      const c1 = part === SAVE_SCAN_PARTS - 1 ? N : Math.floor(((part + 1) * N) / SAVE_SCAN_PARTS);
+      for (let c = Math.floor((part * N) / SAVE_SCAN_PARTS); c < c1; c++) if ((owner[c] | chal[c] | chalCnt[c] | flags[c]) !== 0 || infl[c] !== 0 || bonus[c] !== 0) all[k++] = c;
+      yield;
+    }
+    const cells = all.subarray(0, k);
+    if (sO.length < k) {
+      const cap = Math.min(N, Math.ceil(k * 1.25));
+      sO = new Uint16Array(cap);
+      sFi = new Float32Array(cap);
+      sFb = new Float32Array(cap);
+      sCh = new Uint16Array(cap);
+      sCn = new Uint8Array(cap);
+      sFl = new Uint8Array(cap);
+    }
+    const o = sO.subarray(0, k);
+    const fi = sFi.subarray(0, k);
+    const fb = sFb.subarray(0, k);
+    const ch = sCh.subarray(0, k);
+    const cn = sCn.subarray(0, k);
+    const fl = sFl.subarray(0, k);
+    yield;
+    for (let i0 = 0; i0 < k; i0 += SAVE_COPY_CELLS) {
+      const i1 = Math.min(k, i0 + SAVE_COPY_CELLS);
+      for (let i = i0; i < i1; i++) {
         const c = cells[i];
         o[i] = owner[c];
         fi[i] = infl[c];
@@ -1005,80 +1039,90 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
         cn[i] = chalCnt[c];
         fl[i] = flags[c];
       }
-      w.i32(k);
-      w.array(cells);
-      w.array(o);
-      w.array(fi);
-      w.array(fb);
-      w.array(ch);
-      w.array(cn);
-      w.array(fl);
-      // Emitters of the last round (every live emitter cell is in prevCells).
-      w.i32(prevCount);
-      const pc = prevCells.slice(0, prevCount);
-      const pp = new Uint16Array(prevCount);
-      const pw = new Float32Array(prevCount);
-      for (let i = 0; i < prevCount; i++) {
-        pp[i] = emitPol[pc[i]];
-        pw[i] = emitPow[pc[i]];
+      yield;
+    }
+    w.i32(k);
+    w.array(cells);
+    w.array(o);
+    w.array(fi);
+    w.array(fb);
+    w.array(ch);
+    w.array(cn);
+    w.array(fl);
+    yield;
+    // Emitters of the last round (every live emitter cell is in prevCells).
+    w.i32(prevCount);
+    const pc = prevCells.slice(0, prevCount);
+    const pp = new Uint16Array(prevCount);
+    const pw = new Float32Array(prevCount);
+    for (let i = 0; i < prevCount; i++) {
+      pp[i] = emitPol[pc[i]];
+      pw[i] = emitPow[pc[i]];
+    }
+    w.array(pc);
+    w.array(pp);
+    w.array(pw);
+    // Per-polity data of the current round (seatOf / reachOf read them until the next sink()).
+    w.i32(polCount);
+    const pl = polList.slice(0, polCount);
+    const ps = new Int32Array(polCount);
+    const psp = new Float32Array(polCount);
+    const psum = new Float32Array(polCount);
+    for (let i = 0; i < polCount; i++) {
+      const p = pl[i];
+      ps[i] = polSeat[p];
+      psp[i] = polSeatPow[p];
+      psum[i] = polSum[p];
+    }
+    w.array(pl);
+    w.array(ps);
+    w.array(psp);
+    w.array(psum);
+    w.u8(polCount > 0 && polStamp[polList[0]] === pushStampId ? 1 : 0);
+    // Reach overrides (sparse).
+    let nr = 0;
+    for (let p = 0; p <= MAX_POLITY_ID; p++) if (polReach[p] !== 0) nr++;
+    const rid = new Uint16Array(nr);
+    const rv = new Float32Array(nr);
+    nr = 0;
+    for (let p = 0; p <= MAX_POLITY_ID; p++)
+      if (polReach[p] !== 0) {
+        rid[nr] = p;
+        rv[nr++] = polReach[p];
       }
-      w.array(pc);
-      w.array(pp);
-      w.array(pw);
-      // Per-polity data of the current round (seatOf / reachOf read them until the next sink()).
-      w.i32(polCount);
-      const pl = polList.slice(0, polCount);
-      const ps = new Int32Array(polCount);
-      const psp = new Float32Array(polCount);
-      const psum = new Float32Array(polCount);
-      for (let i = 0; i < polCount; i++) {
-        const p = pl[i];
-        ps[i] = polSeat[p];
-        psp[i] = polSeatPow[p];
-        psum[i] = polSum[p];
-      }
-      w.array(pl);
-      w.array(ps);
-      w.array(psp);
-      w.array(psum);
-      w.u8(polCount > 0 && polStamp[polList[0]] === pushStampId ? 1 : 0);
-      // Reach overrides (sparse).
-      let nr = 0;
-      for (let p = 0; p <= MAX_POLITY_ID; p++) if (polReach[p] !== 0) nr++;
-      const rid = new Uint16Array(nr);
-      const rv = new Float32Array(nr);
-      nr = 0;
-      for (let p = 0; p <= MAX_POLITY_ID; p++)
-        if (polReach[p] !== 0) {
-          rid[nr] = p;
-          rv[nr++] = polReach[p];
-        }
-      w.i32(nr);
-      w.array(rid);
-      w.array(rv);
-      // Next active set, flip journal, one-shot list.
-      w.i32(nextCount);
-      w.array(nextList.slice(0, nextCount));
-      w.i32(flipCount);
-      const fc = flipList.slice(0, flipCount);
-      const ff = new Uint16Array(flipCount);
-      for (let i = 0; i < flipCount; i++) ff[i] = flipFrom[fc[i]];
-      w.array(fc);
-      w.array(ff);
-      w.i32(oneShotCount);
-      w.array(oneShotList.slice(0, oneShotCount));
-      // Authority caches, in Map (insertion) order.
-      w.i32(authCache.size);
-      for (const [p, e] of authCache) {
-        w.i32(p);
-        w.i32(e.n);
-        w.i32(e.seat);
-        w.f64(e.limit);
-        w.i32(e.age);
-        w.array(e.cells.slice(0, e.n));
-      }
-      w.i32(ticks);
-      w.i32(lastActive);
+    w.i32(nr);
+    w.array(rid);
+    w.array(rv);
+    // Next active set, flip journal, one-shot list.
+    w.i32(nextCount);
+    w.array(nextList.slice(0, nextCount));
+    w.i32(flipCount);
+    const fc = flipList.slice(0, flipCount);
+    const ff = new Uint16Array(flipCount);
+    for (let i = 0; i < flipCount; i++) ff[i] = flipFrom[fc[i]];
+    w.array(fc);
+    w.array(ff);
+    w.i32(oneShotCount);
+    w.array(oneShotList.slice(0, oneShotCount));
+    // Authority caches, in Map (insertion) order.
+    w.i32(authCache.size);
+    for (const [p, e] of authCache) {
+      w.i32(p);
+      w.i32(e.n);
+      w.i32(e.seat);
+      w.f64(e.limit);
+      w.i32(e.age);
+      w.array(e.cells.slice(0, e.n));
+    }
+    w.i32(ticks);
+    w.i32(lastActive);
+  }
+  const codec: StateCodec & { saveSlices(w: StateWriter): Generator<void, void, void> } = {
+    version: 1,
+    saveSlices,
+    save(w) {
+      const it = saveSlices(w);
+      while (!it.next().done);
     },
     load(r) {
       owner.fill(0);
@@ -1218,9 +1262,10 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     },
   };
 
-  const checksum = (h: number) => {
-    let hh = h >>> 0 || FNV_OFFSET;
-    for (let c = 0; c < N; c++) {
+  const checksumRange = (h: number, c0: number, c1: number) => {
+    let hh = h >>> 0;
+    const end = Math.min(N, c1);
+    for (let c = Math.max(0, c0); c < end; c++) {
       const o = owner[c];
       if (!o && !chal[c]) continue;
       hh = fnvWord(hh, c);
@@ -1229,6 +1274,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     }
     return hh;
   };
+  const checksum = (h: number) => checksumRange(h >>> 0 || FNV_OFFSET, 0, N);
 
   return {
     owner,
@@ -1260,6 +1306,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     travelDaysTo,
     drainFlips,
     checksum,
+    checksumRange,
     writeTexture,
     drainOwnerChanges: (fn) => {
       const n = ownCount;

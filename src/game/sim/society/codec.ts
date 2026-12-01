@@ -235,6 +235,116 @@ export class GraphWriter {
     return -1 - bucket.length;
   }
 
+  /** Byte mark of the last slice boundary (valueSliced). */
+  private mark = 0;
+
+  /**
+   * Exactly the bytes of value(v), but as a generator that yields between the elements of containers
+   * (Array / Map / Set / plain object) down to `depth` levels, once at least `chunk` bytes were written
+   * since the previous yield. Nothing may mutate the graph between the first and the last step.
+   */
+  *valueSliced(v: unknown, depth: number, chunk: number): Generator<void, void, void> {
+    if (!this.sliceable(v, depth)) {
+      this.value(v);
+      if (this.enc.n - this.mark >= chunk) {
+        this.mark = this.enc.n;
+        yield;
+      }
+      return;
+    }
+    const w = this.enc;
+    const obj = v as object;
+    this.ids.set(obj, this.ids.size);
+    const d = depth - 1;
+    // Children: containers worth slicing recurse (one generator each); everything else is written
+    // inline with the chunk check (no generator per leaf).
+    if (Array.isArray(obj)) {
+      w.u8(T_ARR);
+      w.i32(obj.length);
+      for (let i = 0; i < obj.length; i++) {
+        const x = obj[i];
+        if (this.sliceable(x, d)) yield* this.valueSliced(x, d, chunk);
+        else {
+          this.value(x);
+          if (w.n - this.mark >= chunk) {
+            this.mark = w.n;
+            yield;
+          }
+        }
+      }
+      return;
+    }
+    if (obj instanceof Map) {
+      w.u8(T_MAP);
+      w.i32(obj.size);
+      for (const [k, x] of obj) {
+        this.value(k);
+        if (this.sliceable(x, d)) yield* this.valueSliced(x, d, chunk);
+        else {
+          this.value(x);
+          if (w.n - this.mark >= chunk) {
+            this.mark = w.n;
+            yield;
+          }
+        }
+      }
+      return;
+    }
+    if (obj instanceof Set) {
+      w.u8(T_SET);
+      w.i32(obj.size);
+      for (const x of obj) {
+        if (this.sliceable(x, d)) yield* this.valueSliced(x, d, chunk);
+        else {
+          this.value(x);
+          if (w.n - this.mark >= chunk) {
+            this.mark = w.n;
+            yield;
+          }
+        }
+      }
+      return;
+    }
+    const keys = Object.keys(obj);
+    this.writeShape(keys);
+    const o = obj as Record<string, unknown>;
+    for (let i = 0; i < keys.length; i++) {
+      const x = o[keys[i]];
+      if (this.sliceable(x, d)) yield* this.valueSliced(x, d, chunk);
+      else {
+        this.value(x);
+        if (w.n - this.mark >= chunk) {
+          this.mark = w.n;
+          yield;
+        }
+      }
+    }
+  }
+
+  /** A container not yet written, big enough to be worth slicing into (≥ 64 entries), above depth 0. */
+  private sliceable(v: unknown, depth: number): boolean {
+    if (depth <= 0 || v === null || typeof v !== "object" || ArrayBuffer.isView(v) || this.ids.has(v)) return false;
+    if (Array.isArray(v)) return v.length >= 64;
+    if (v instanceof Map || v instanceof Set) return v.size >= 64;
+    return depth >= 2;
+  }
+
+  private writeShape(keys: string[]): void {
+    const w = this.enc;
+    const shape = this.shapeOf(keys);
+    if (shape >= 0) {
+      w.u8(T_OBJ_SHAPE);
+      w.i32(shape);
+    } else {
+      w.u8(T_OBJ_NEW_SHAPE);
+      w.i32(keys.length);
+      for (const k of keys) w.str(k);
+      const id = this.shapeList.length;
+      this.shapeList.push(keys);
+      this.shapeByFirst.get(keys.length ? keys[0] : "")!.push(id);
+    }
+  }
+
   value(v: unknown): void {
     const w = this.enc;
     if (v === undefined || typeof v === "function") return w.u8(T_UNDEF);
@@ -306,18 +416,7 @@ export class GraphWriter {
       return;
     }
     const keys = Object.keys(v);
-    const shape = this.shapeOf(keys);
-    if (shape >= 0) {
-      w.u8(T_OBJ_SHAPE);
-      w.i32(shape);
-    } else {
-      w.u8(T_OBJ_NEW_SHAPE);
-      w.i32(keys.length);
-      for (const k of keys) w.str(k);
-      const id = this.shapeList.length;
-      this.shapeList.push(keys);
-      this.shapeByFirst.get(keys.length ? keys[0] : "")!.push(id);
-    }
+    this.writeShape(keys);
     const o = v as Record<string, unknown>;
     for (let i = 0; i < keys.length; i++) this.value(o[keys[i]]);
   }
@@ -513,37 +612,54 @@ function unrle(runs: Int32Array, into: Uint16Array | Int32Array): void {
   if (p !== into.length) throw new Error(`society codec: plane length ${p}/${into.length}`);
 }
 
-export function createSocietyCodec(e: SocietyEngine): StateCodec {
+/** Bytes of graph output between two slices of the society save (≈ 1 ms of work on desktop). */
+const SAVE_CHUNK_BYTES = 16 << 10;
+
+export function createSocietyCodec(e: SocietyEngine): StateCodec & { saveSlices(w: StateWriter): Generator<void, void, void> } {
   const self = e as unknown as Record<string, unknown>;
   const fields = () => Object.keys(self).filter((k) => !SOCIETY_SKIP.has(k) && typeof self[k] !== "function");
+  /**
+   * The save as steps (docs/M2-SPEC.md §2.12: no worker step > 10 ms): yields after each raw plane
+   * and every SAVE_CHUNK_BYTES of graph output. `sliced` = false runs the same code without yields
+   * (save()); both write the same bytes.
+   */
+  function* steps(w: StateWriter, sliced: boolean): Generator<void, void, void> {
+    const keys = fields();
+    // Key list + raw planes through the StateWriter; every other field goes into ONE graph blob
+    // (shared references across fields keep working: one writer for all of them).
+    const g = new GraphWriter();
+    w.i32(keys.length);
+    for (const k of keys) {
+      w.str(k);
+      const v = self[k];
+      if (SOCIETY_PLANES.has(k)) {
+        const plane = v as Uint16Array | Int32Array | Float32Array;
+        if (plane instanceof Float32Array) {
+          w.u8(1);
+          w.array(plane);
+        } else {
+          const runs = rle(plane);
+          w.u8(2);
+          w.i32(runs.length);
+          w.array(runs);
+        }
+        if (sliced) yield;
+      } else {
+        w.u8(0);
+        if (sliced) yield* g.valueSliced(v, 3, SAVE_CHUNK_BYTES);
+        else g.value(v);
+      }
+    }
+    g.enc.flush(w);
+  }
   return {
     version: SOCIETY_CODEC_VERSION,
     save(w: StateWriter) {
-      const keys = fields();
-      // Key list + raw planes through the StateWriter; every other field goes into ONE graph blob
-      // (shared references across fields keep working: one writer for all of them).
-      const g = new GraphWriter();
-      w.i32(keys.length);
-      for (const k of keys) {
-        w.str(k);
-        const v = self[k];
-        if (SOCIETY_PLANES.has(k)) {
-          const plane = v as Uint16Array | Int32Array | Float32Array;
-          if (plane instanceof Float32Array) {
-            w.u8(1);
-            w.array(plane);
-          } else {
-            const runs = rle(plane);
-            w.u8(2);
-            w.i32(runs.length);
-            w.array(runs);
-          }
-        } else {
-          w.u8(0);
-          g.value(v);
-        }
-      }
-      g.enc.flush(w);
+      const it = steps(w, false);
+      while (!it.next().done);
+    },
+    saveSlices(w: StateWriter) {
+      return steps(w, true);
     },
     load(r: StateReader) {
       const n = r.i32();

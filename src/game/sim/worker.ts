@@ -18,7 +18,7 @@ import {
   type WorkerToMain,
 } from "./protocol";
 import { Simulation, type SnapshotPool } from "./Simulation";
-import { CheckpointError } from "./save/checkpoint";
+import { CHECKPOINT_STEP_MS, CheckpointError } from "./save/checkpoint";
 import { SIM_CELLS, type PolityInfo, type SettlementBlock, type SimCheckpoint, type SimSnapshot } from "./types";
 import { fetchDataSource } from "./world";
 
@@ -47,21 +47,61 @@ let haltPosted = false;
 const pendingQueries: Extract<MainToWorker, { type: "query" }>[] = [];
 /** M2a save/resume: checkpoint requests, answered between slices (the sim sits on a day boundary). */
 const pendingCheckpoints: number[] = [];
+/**
+ * The checkpoint in flight (§2.12: no single worker step > 10 ms): it runs in steps of ≤
+ * CHECKPOINT_STEP_MS across slices; meanwhile NO day is simulated and orders / dev scenarios wait in
+ * `deferred` (the state must not change between its first and last step). Requests that arrive
+ * meanwhile get the same checkpoint.
+ */
+let ckptJob: { rids: number[]; job: ReturnType<Simulation["beginCheckpoint"]> } | null = null;
+const deferred: MainToWorker[] = [];
 
 /**
- * Answer a checkpoint request. The protocol has no failure reply yet, so an unsupported/failed save
- * is reported as a NON-fatal error whose message starts with `checkpoint:<rid>:` (SimClient resolves
- * that request with null).
+ * Advance the checkpoint in flight by one step; post it when done. The protocol has no failure reply
+ * yet, so an unsupported/failed save is reported as a NON-fatal error whose message starts with
+ * `checkpoint:<rid>:` (SimClient resolves that request with null).
  */
-function answerCheckpoint(s: Simulation, rid: number): void {
-  try {
-    const checkpoint = s.checkpoint();
-    checkpoint.savedAt = Date.now(); // UI "salvo há 2 min" only; never read by the sim
-    post({ type: "checkpoint", rid, checkpoint }, [checkpoint.state]);
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    post({ type: "error", message: `checkpoint:${rid}: ${why}`, fatal: false });
+function stepCheckpoint(s: Simulation): void {
+  if (!ckptJob && pendingCheckpoints.length) {
+    try {
+      ckptJob = { rids: pendingCheckpoints.splice(0), job: s.beginCheckpoint() };
+    } catch (err) {
+      failCheckpoints(pendingCheckpoints.splice(0), err);
+      return;
+    }
   }
+  const cur = ckptJob;
+  if (!cur) return;
+  let checkpoint: SimCheckpoint | null = null;
+  try {
+    checkpoint = cur.job.step(CHECKPOINT_STEP_MS, now);
+  } catch (err) {
+    ckptJob = null;
+    failCheckpoints(cur.rids, err);
+    flushDeferred();
+    return;
+  }
+  if (!checkpoint) return;
+  ckptJob = null;
+  // Late requests (arrived while it was being written) share it: same day, same state.
+  cur.rids.push(...pendingCheckpoints.splice(0));
+  checkpoint.savedAt = Date.now(); // UI "salvo há 2 min" only; never read by the sim
+  cur.rids.forEach((rid, i) => {
+    const cp = i === cur.rids.length - 1 ? checkpoint : { ...checkpoint, state: checkpoint.state.slice(0), log: checkpoint.log.slice() };
+    post({ type: "checkpoint", rid, checkpoint: cp }, [cp.state]);
+  });
+  flushDeferred();
+}
+
+function failCheckpoints(rids: number[], err: unknown): void {
+  const why = err instanceof Error ? err.message : String(err);
+  for (const rid of rids) post({ type: "error", message: `checkpoint:${rid}: ${why}`, fatal: false });
+}
+
+/** Orders / dev scenarios that waited for a checkpoint, in arrival order. */
+function flushDeferred(): void {
+  const list = deferred.splice(0);
+  for (const m of list) handle(m);
 }
 
 // ---- buffer pool: SNAPSHOT_POOL buffers per size class; settlements blocks recycled ----
@@ -227,8 +267,14 @@ function slice(): void {
     const q = pendingQueries.shift();
     if (q) post({ type: "queryResult", qid: q.qid, result: s.query(q.query) });
   }
-  // Checkpoints next: between slices the sim sits on a whole day (§2.15).
-  while (pendingCheckpoints.length) answerCheckpoint(s, pendingCheckpoints.shift() as number);
+  // Checkpoints next: between slices the sim sits on a whole day (§2.15). In flight → no days run.
+  if (ckptJob || pendingCheckpoints.length) {
+    stepCheckpoint(s);
+    if (ckptJob) {
+      schedule();
+      return;
+    }
+  }
   // Labels are recomputed between snapshots (keeps snapshot builds within budget).
   if (s.labelsStale) s.refreshLabels();
   let simulated = 0;
@@ -311,8 +357,17 @@ async function createSim(msg: Extract<MainToWorker, { type: "init" }>): Promise<
   return Simulation.create({ ...base, startDay: msg.startDay });
 }
 
-ctx.onmessage = (e) => {
-  const msg = e.data;
+ctx.onmessage = (e) => handle(e.data);
+
+/** DEV ONLY scenarios (never in production builds: the bundler folds NODE_ENV). */
+const DEV = process.env.NODE_ENV !== "production";
+
+function handle(msg: MainToWorker): void {
+  // While a checkpoint is being written the state must not change: orders wait for it.
+  if (ckptJob && (msg.type === "order" || msg.type === "devScenario")) {
+    deferred.push(msg);
+    return;
+  }
   switch (msg.type) {
     case "init":
       if (sim) return;
@@ -353,6 +408,14 @@ ctx.onmessage = (e) => {
       pendingCheckpoints.push(msg.rid);
       if (sim) schedule();
       break;
+    case "devScenario": {
+      if (!DEV || !sim) break;
+      const r = sim.devScenario(msg.scenario, { targetId: msg.targetId, terms: msg.terms });
+      console.info(`[sim] dev scenario ${msg.scenario} on day ${sim.day + 1}: ${r.ok ? "ok" : `rejected (${r.reason})`}`);
+      snapshotOwed = true;
+      schedule();
+      break;
+    }
     case "setBreakpoints":
       sim?.setBreakpoints(msg.categories);
       break;
@@ -386,4 +449,4 @@ ctx.onmessage = (e) => {
       onRelease(msg.buffers);
       break;
   }
-};
+}

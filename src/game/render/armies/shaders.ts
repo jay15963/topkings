@@ -104,20 +104,25 @@ void main() {
   float march = iC.w;
   float battle = iE.x;
   float seed = aPivot.z;
+  // routed / falling back: a hurried, ragged trot (faster gait, deeper bob, leaning into the run),
+  // the figures straggle out of their ranks and the standard is carried dipped behind them
+  float rout = armyBit(bits, 64.0);
   if (fig > -0.5) {
-    float ph = t * 7.5 + seed * 40.0;
-    float bob = abs(sin(ph)) * 0.022 * march;
-    float sway = sin(ph) * 0.07 * march;
+    float ph = t * mix(7.5, 13.0, rout) + seed * 40.0;
+    float bob = abs(sin(ph)) * mix(0.022, 0.036, rout) * march;
+    float sway = sin(ph) * mix(0.07, 0.11, rout) * march;
     float breathe = sin(t * 1.6 + seed * 20.0) * 0.012 * (1.0 - march) * (1.0 - battle);
     float lunge = battle * max(0.0, sin(t * 5.0 + seed * 31.0));
     vec3 r = p - vec3(aPivot.x, 0.0, aPivot.y);
     float cs = cos(sway), sn = sin(sway);
     r.xy = vec2(r.x * cs - r.y * sn, r.x * sn + r.y * cs);
     r.y *= 1.0 + breathe;
-    // in battle: lean forward and thrust
-    r.z -= r.y * 0.25 * lunge;
+    // in battle: lean forward and thrust; routed: lean into the run
+    r.z -= r.y * (0.25 * lunge + 0.2 * rout * march);
     if (part == ${PART.spear}.0) r.z -= lunge * 0.05 * smoothstep(0.1, 0.6, r.y);
     p = vec3(aPivot.x, 0.0, aPivot.y) + r;
+    // straggling: each figure drifts out of rank (behind or to a side), swinging with the run
+    p.xz += rout * vec2(sin(seed * 91.0) * 0.05, 0.02 + fract(seed * 13.7) * 0.1 + sin(ph * 0.5) * 0.012);
     p.y += bob;
     p.z -= battle * 0.06 * (0.5 + 0.5 * sin(t * 2.3 + seed * 11.0));
     n.xy = vec2(n.x * cs - n.y * sn, n.x * sn + n.y * cs);
@@ -144,6 +149,17 @@ void main() {
     // carved totem head
     vec3 r = p - vec3(aPivot.x + 0.058, 0.955, aPivot.y);
     p = vec3(aPivot.x + 0.058, 0.97, aPivot.y) + r * vec3(1.9, 1.5, 1.9);
+  }
+  if (rout > 0.5 && (part == ${PART.pole}.0 || part == ${PART.cloth}.0 || part == ${PART.finial}.0)) {
+    // the standard dipped: the pole tips back ~60° from the bearer's hands and trails behind,
+    // bouncing with the run
+    float ph2 = t * 13.0 + seed * 40.0;
+    vec3 hand = vec3(aPivot.x + 0.058 + sin(seed * 91.0) * 0.05, 0.17, aPivot.y + 0.02 + fract(seed * 13.7) * 0.1);
+    float ang = 0.9 + 0.06 * sin(ph2) * march;
+    float ca = cos(ang), sa = sin(ang);
+    vec3 r = p - hand;
+    p = hand + vec3(r.x, r.y * ca - r.z * sa, r.y * sa + r.z * ca);
+    n = vec3(n.x, n.y * ca - n.z * sa, n.y * sa + n.z * ca);
   }
   // rise / vanish: the toy is set down on the board (squash and settle)
   float sq = rise;
@@ -259,6 +275,8 @@ void main() {
     col = armyC(232., 214., 170.);
     metal = 0.4;
   }
+  // routed: road dust powders the figures and the dipped standard
+  if (armyBit(bits, 64.0) > 0.5 && part > 1.5) col = mix(col, armyC(176., 158., 128.), 0.22);
   float day;
   vec3 L = armyLight(N, vLL, day);
   // painted sheen on metal (gold leaf glints with the device tilt like the HUD)
@@ -436,7 +454,7 @@ attribute vec2 aDir;
 attribute float aKind;
 attribute float aRoute;
 attribute float aRef;
-uniform vec4 uRouteInfo[${MAX_ROUTES}];   // type (0 own, 1 own selected, 2 preview), startAt (uRealTime), totalKm, etaDays
+uniform vec4 uRouteInfo[${MAX_ROUTES}];   // type (0 own, 1 own selected, 2 preview, 3 rout/retreat), startAt (uRealTime; type 3: selected), totalKm, etaDays (types 0/1/3: alpha)
 uniform vec4 uRouteHead[${MAX_ROUTES}];   // head km (traveled part hidden), colour rgb (sRGB 0..1)
 varying float vAlong;
 varying float vSide;
@@ -452,7 +470,9 @@ void main() {
   vec2 c = position.xz + vec2(shift, 0.0);
   float gy = max(groundY(c), 0.0);
   float kmpp = kmPerPixelAt(vec3(c.x, gy, c.y));
-  float px = info.x < 0.5 ? 4.0 : info.x < 1.5 ? 6.0 : 8.0;
+  float px = info.x < 0.5 ? 4.0 : info.x < 1.5 ? 6.0 : info.x < 2.5 ? 8.0 : (info.y > 0.5 ? 8.0 : 7.0);
+  // preview: the short special legs (embark, sea, ford) run a little wider so they read at a glance
+  if (info.x > 1.5 && info.x < 2.5 && aKind > 1.5 && aKind < 4.5) px *= 1.3;
   float halfKm = max(px * 0.5 * kmpp, 0.25);
   vec2 nrm = vec2(-aDir.y, aDir.x);
   vec2 xz = c + nrm * aSide * halfKm;
@@ -496,7 +516,40 @@ void main() {
   vec3 rgb;
   float a;
   vec3 add = vec3(0.0);
-  if (type < 1.5) {
+  if (type > 2.5) {
+    // rout / retreat home: a broken trail of ash dots in the realm's colour, pale chevrons hurrying
+    // toward the refuge (they flow fast: the host is running), a small inked ring at the refuge
+    float ahead = smoothstep(head.x - 0.5 * vKmpp * 8.0, head.x + vKmpp * 8.0, vAlong);
+    float pitch = 12.0;
+    float du = (fract(alongPx / pitch - uRealTime * 1.1) - 0.5) * pitch;
+    float dotD = length(vec2(du, acrossPx)) - vHalfPx * 0.8;
+    float dotM = 1.0 - smoothstep(-0.7, 0.7, dotD);
+    vec3 ash = armyC(226., 216., 200.);
+    vec3 dim = mix(civ, ash, 0.3);
+    // each dot: the realm's colour (dusted) inside an ink ring, so it reads on snow, sand and forest
+    rgb = mix(ink, dim, smoothstep(-0.2, -1.6, dotD));
+    a = dotM;
+    // an ink thread ties the dots together
+    float thread = 1.0 - smoothstep(0.6, 1.4, abs(acrossPx));
+    a = max(a, thread * 0.55);
+    // chevrons every ~54 px, pale ash with an ink edge
+    float u = fract(alongPx / 54.0 - uRealTime * 0.6) * 54.0 - 27.0;
+    float awid = vHalfPx + 3.0;
+    float chev = abs(u + abs(acrossPx) * 0.95);
+    float arrowMask = (1.0 - smoothstep(0.9, 2.0, chev)) * step(abs(acrossPx), awid);
+    float arrowEdge = (1.0 - smoothstep(2.0, 3.0, chev)) * step(abs(acrossPx), awid + 0.8);
+    rgb = mix(rgb, ink, arrowEdge * (1.0 - arrowMask));
+    rgb = mix(rgb, ash, arrowMask);
+    a = max(a, max(arrowMask, arrowEdge * 0.85));
+    add = ash * arrowMask * 0.25;
+    // the refuge: a pale stud with an ink rim closes the trail
+    float toEnd = (total - vAlong) / max(vKmpp, 1e-5);
+    float studD = length(vec2(toEnd - vHalfPx, acrossPx)) - vHalfPx * 0.92;
+    float studM = 1.0 - smoothstep(-0.6, 0.6, studD);
+    rgb = mix(rgb, mix(ink, ash, smoothstep(0.0, -1.4, studD)), studM);
+    a = max(a * smoothstep(vHalfPx * 2.0, vHalfPx * 3.0, toEnd), studM);
+    a *= ahead * info.w * (info.y > 0.5 ? 1.0 : 0.92);
+  } else if (type < 1.5) {
     // committed: from the unit onward (the traveled part fades away behind it)
     float ahead = smoothstep(head.x - 0.5 * vKmpp * 8.0, head.x + vKmpp * 8.0, vAlong);
     float dash = step(fract(alongPx / 17.0 - uRealTime * 0.35), 0.64);
@@ -513,7 +566,7 @@ void main() {
     // the end: a small inked ring at the destination
     float toEnd = (total - vAlong) / max(vKmpp, 1e-5);
     a *= smoothstep(0.0, 2.0, toEnd);
-    a *= ahead;
+    a *= ahead * info.w;
   } else {
     // preview: a quill stroke that draws itself in ~0.45 s, then shimmers toward the target
     float since = uRealTime - info.y;
@@ -743,14 +796,14 @@ void main() {
 // Screen-space map symbols: standard pins (Atlas / Campanha), strength plates, battle pins
 // ---------------------------------------------------------------------------------------------
 
-export const PIN = { standard: 0, plate: 1, battle: 2 } as const;
+export const PIN = { standard: 0, plate: 1, battle: 2, mark: 3 } as const;
 
 export const PIN_VERT = LUME_GLSL + ARMY_GLSL + /* glsl */ `
 attribute vec4 iA;   // x, z, lift (CSS px above the ground point), type
 attribute vec4 iB;   // colour (sRGB), alpha
-attribute vec4 iC;   // packed flag
+attribute vec4 iC;   // packed flag (mark: x = ROUTE_KIND code)
 attribute vec4 iD;   // half width px, half height px, offset x px, offset y px
-attribute vec4 iE;   // chars (4 × 4 bits), char count, bits (1 own, 2 selected, 4 battle, 8 starving), pulseAt (uRealTime)
+attribute vec4 iE;   // chars (4 × 4 bits), char count, bits (1 own, 2 selected, 4 battle, 8 starving, 16 routed), pulseAt (uRealTime)
 varying vec2 vQ;
 flat varying vec4 vA;
 flat varying vec4 vB;
@@ -771,9 +824,11 @@ void main() {
   vec2 q = position.xy;
   // a little pop when selected
   float pop = 1.0 + 0.35 * exp(-max(0.0, uRealTime - iE.w) * 5.0) * step(0.5, armyBit(iE.z, 2.0));
-  vec2 px = vec2(q.x * iD.x, q.y * iD.y) * pop + iD.zw + vec2(0.0, iA.z);
+  // a routed standard leans over: grow the quad (not the drawing) so the dipped pennant fits
+  vec2 grow = iA.w < 0.5 && armyBit(iE.z, 16.0) > 0.5 ? vec2(2.3, 1.2) : vec2(1.0);
+  vec2 px = vec2(q.x * iD.x, q.y * iD.y) * pop * grow + iD.zw + vec2(0.0, iA.z);
   vec3 world = wp + (right * px.x + up * px.y) * kmpp;
-  vQ = q * iD.xy * pop;
+  vQ = q * iD.xy * pop * grow;
   vA = vec4(iA.w, a, iD.x * pop, iD.y * pop);
   vB = iB;
   vC = iC;
@@ -810,11 +865,18 @@ void main() {
   if (type < 0.5) {
     // standard pin: a pole planted on the ground, a swallow-tailed pennant showing the flag
     vec2 o = p + vec2(hs.x * 0.62, hs.y);            // origin at the foot of the pole (left, bottom)
+    bool rout = armyBit(vE.z, 16.0) > 0.5;
+    if (rout) {
+      // routed: the standard is dipped ~40° and bobs with the run
+      float an = 0.7 + 0.05 * sin(uRealTime * 9.0);
+      float ca = cos(an), sa = sin(an);
+      o = vec2(o.x * ca - o.y * sa, o.x * sa + o.y * ca);
+    }
     float poleW = 1.1;
     float pole = sdRound(o - vec2(0.0, hs.y), vec2(poleW, hs.y), poleW);
     float fw = hs.x * 1.42, fh = hs.y * 0.82;
     vec2 f = o - vec2(poleW, hs.y * 2.0 - fh - 1.5);  // flag frame: x 0..fw, y 0..fh
-    float wave = sin(f.x * 0.35 - uRealTime * 4.0) * 0.9 * (f.x / fw);
+    float wave = sin(f.x * 0.35 - uRealTime * (rout ? 2.2 : 4.0)) * (rout ? 1.4 : 0.9) * (f.x / fw);
     f.y -= wave;
     float notch = (fh * 0.5) - abs(f.y - fh * 0.5);  // the swallow tail
     float flag = max(max(-f.x, f.x - fw + notch * 0.55), max(-f.y, f.y - fh));
@@ -826,6 +888,7 @@ void main() {
     float metal;
     vec3 fc = flagPaint(clamp(vec2(f.x / fw, f.y / fh), 0.0, 1.0), vC, 0.04, metal);
     fc *= 0.9 + 0.2 * (1.0 - f.y / fh);
+    if (rout) fc = mix(fc, armyC(176., 160., 134.), 0.3);
     vec3 c = flag < min(pole, foot) ? fc : (own ? gold : armyC(150., 140., 130.));
     rgb = mix(ink, c, m);
     a = outline;
@@ -873,6 +936,52 @@ void main() {
     a = m;
     if (sel) add = gold * (1.0 - border) * m * 0.8;
     rgb *= mix(1.0, 0.82, vNight);
+  } else if (type > 2.5) {
+    // route mark on the preview: a round medallion with an ink rim, the leg's colour and a cream glyph
+    // (ford: water ripples; embark: a sail boat; attrition: an empty bowl; enemy ZOC: crossed blades)
+    float k = vC.x;
+    float r = length(p);
+    float R = hs.y * 0.86;
+    float aa = 0.8;
+    vec3 base = k < 1.5 ? armyC(204., 56., 38.) : k < 3.5 ? armyC(52., 98., 200.) : k < 4.5 ? armyC(236., 156., 40.) : armyC(176., 40., 32.);
+    vec3 c = mix(base * 1.15, base * 0.8, smoothstep(R, -R, -p.y));
+    float g = 1e3;
+    if (k > 3.5 && k < 4.5) {
+      // two ripple lines
+      for (int i = 0; i < 2; i++) {
+        float yy = (float(i) - 0.5) * R * 0.62;
+        float w = p.y - yy - sin(p.x / R * 4.2) * R * 0.14;
+        g = min(g, max(abs(w) - 0.9, abs(p.x) - R * 0.62));
+      }
+    } else if (k > 1.5 && k < 3.5) {
+      // hull (a shallow bowl) + mast + a triangular sail
+      vec2 h = p - vec2(0.0, -R * 0.32);
+      float hull = max(max(length(h * vec2(0.62, 1.6)) - R * 0.5, h.y), -h.y - R * 0.3);
+      float mast = max(abs(p.x + R * 0.04) - 0.6, abs(p.y - R * 0.08) - R * 0.42);
+      vec2 sq = p - vec2(R * 0.04, -R * 0.2);
+      float sail = max(max(-sq.x, sq.y - R * 0.66 + sq.x * 1.15), -sq.y + R * 0.12);
+      g = min(min(hull, mast), sail);
+    } else if (k < 1.5) {
+      // an empty bowl: hunger, the host lives off nothing
+      vec2 b = p - vec2(0.0, R * 0.05);
+      float bowl = max(abs(length(b) - R * 0.5) - 0.9, b.y);
+      float rim = max(abs(b.y) - 0.8, abs(b.x) - R * 0.62);
+      g = min(bowl, rim);
+    } else {
+      vec2 q1 = mat2(0.7071, -0.7071, 0.7071, 0.7071) * p;
+      vec2 q2 = mat2(0.7071, 0.7071, -0.7071, 0.7071) * p;
+      g = min(sdRound(q1, vec2(0.9, R * 0.62), 0.7), sdRound(q2, vec2(0.9, R * 0.62), 0.7));
+    }
+    float disc = r - R;
+    float m = 1.0 - smoothstep(-aa, aa, disc - 1.4);
+    float rimInk = smoothstep(-aa, aa, disc + 0.2);
+    c = mix(c, cream, 1.0 - smoothstep(-aa, aa, g));
+    c = mix(c, ink, rimInk);
+    // a gold hairline inside the rim
+    c = mix(c, gold, (1.0 - smoothstep(0.0, 1.0, abs(r - R + 1.6) - 0.3)) * 0.8);
+    rgb = c;
+    a = m;
+    rgb *= mix(1.0, 0.8, vNight);
   } else {
     // battle pin: crossed blades in a vermilion disc, a gold ring that beats with each battle day
     float r = length(p);

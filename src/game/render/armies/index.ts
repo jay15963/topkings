@@ -103,6 +103,14 @@ interface UnitRec {
   y: number;
   selectedAt: number;
   dust: number;
+  /**
+   * Route rev of the retreat this host is on (0 = none). The sim drops the `retreating` flag after a
+   * few days, but a beaten host keeps walking home on the same route: it keeps the routed look and
+   * its trail until it arrives or gets a new order (a new rev).
+   */
+  routRev: number;
+  /** Routed or still walking home on its retreat route (updated every frame). */
+  rout: boolean;
   bornAt: number;
   /** Declutter scratch: screen position (CSS px) and priority. */
   sx: number;
@@ -282,6 +290,8 @@ class ArmiesLayer implements RenderLayer {
   private previewCurve: RouteCurve | null = null;
   private previewAt = -NEVER;
   private previewSerial = 0;
+  /** Medallions along the preview (km, ROUTE_KIND code): fords, embark/landing, first attrition, enemy ZOC. */
+  private previewMarks: { km: number; kind: number }[] = [];
   private declutterAt = -NEVER;
   private fxHead = 0;
   private fxDirtyLo = FX_CAP;
@@ -466,6 +476,8 @@ class ArmiesLayer implements RenderLayer {
           y: 0,
           selectedAt: -NEVER,
           dust: 0,
+          routRev: 0,
+          rout: false,
           bornAt: this.primed ? now : -NEVER,
           sx: 0,
           sy: 0,
@@ -611,6 +623,7 @@ class ArmiesLayer implements RenderLayer {
       this.previewCurve = preview && preview.ok && preview.points.length >= 2 ? new RouteCurve(preview) : null;
       this.previewAt = real;
       this.previewSerial++;
+      this.previewMarks = this.previewCurve && preview ? routeMarks(preview) : [];
     }
 
     const view = f.view;
@@ -717,6 +730,10 @@ class ArmiesLayer implements RenderLayer {
       r.x = tx + r.offX;
       r.z = tz + r.offZ;
       r.heading = angleLerp(r.heading, th, Math.min(1, f.dt * 5));
+      // routed, or still homebound on the retreat route
+      if (a.flags & ARMY_FLAG.retreating) r.routRev = a.routeRev;
+      else if (a.routeRev !== r.routRev || !(a.flags & ARMY_FLAG.moving)) r.routRev = 0;
+      r.rout = (a.flags & ARMY_FLAG.retreating) !== 0 || (r.routRev !== 0 && (a.flags & ARMY_FLAG.moving) !== 0);
       const marchT = moving && !(a.flags & ARMY_FLAG.inBattle) ? 1 : 0;
       r.march += (marchT - r.march) * Math.min(1, f.dt * 2.5);
       const battleT = a.flags & ARMY_FLAG.inBattle ? 1 : 0;
@@ -749,7 +766,7 @@ class ArmiesLayer implements RenderLayer {
         if (a.kind === "colonists") bits += 4;
         if (a.flags & ARMY_FLAG.inBattle) bits += 16;
         if (a.flags & ARMY_FLAG.starving) bits += 32;
-        if (a.flags & ARMY_FLAG.retreating) bits += 64;
+        if (r.rout) bits += 64;
         set4(d.iA, o, r.x, r.z, r.heading, footKm);
         set4(d.iB, o, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, bits);
         set4(d.iC, o, a.kind === "colonists" ? 4 : figuresFor(a.men), r.style, r.seed, r.march);
@@ -772,25 +789,27 @@ class ArmiesLayer implements RenderLayer {
           set4(this.decals.data.iB, to, DECAL.trail, 0, 0.3, 0);
           set4(this.decals.data.iC, to, 0, 0, 0, r.march * rise);
         }
-        // march dust
-        if (animDt > 0 && r.march > 0.1 && r.footPx > 3) {
-          r.dust += animDt * 5 * r.march;
+        // march dust (a routed host raises a thick, long-lived cloud: it is running)
+        const rout = r.rout;
+        if (animDt > 0 && r.march > 0.1 && r.footPx > (rout ? 2 : 3)) {
+          r.dust += animDt * (rout ? 13 : 5) * r.march;
+          const big = rout ? 1.45 : 1;
           while (r.dust >= 1) {
             r.dust -= 1;
             const fx = Math.sin(r.heading);
             const fz = -Math.cos(r.heading);
-            const side = (this.rand() - 0.5) * footKm * 0.9;
-            const back = footKm * (0.3 + this.rand() * 0.35);
+            const side = (this.rand() - 0.5) * footKm * (rout ? 1.2 : 0.9);
+            const back = footKm * (0.3 + this.rand() * (rout ? 0.6 : 0.35));
             this.spawn(
               r.x - fx * back - fz * side,
               r.z - fz * back + fx * side,
               0.0,
-              -fx * footKm * 0.12 + (this.rand() - 0.5) * footKm * 0.1,
-              -fz * footKm * 0.12 + (this.rand() - 0.5) * footKm * 0.1,
-              0.012 + this.rand() * 0.02,
-              1.1 + this.rand() * 0.6,
+              -fx * footKm * (rout ? 0.2 : 0.12) + (this.rand() - 0.5) * footKm * 0.1,
+              -fz * footKm * (rout ? 0.2 : 0.12) + (this.rand() - 0.5) * footKm * 0.1,
+              (0.012 + this.rand() * 0.02) * big,
+              (1.1 + this.rand() * 0.6) * big,
               footKm * 0.1,
-              footKm * (0.24 + this.rand() * 0.12),
+              footKm * (0.24 + this.rand() * 0.12) * big,
               FX.dust,
               now,
             );
@@ -938,12 +957,16 @@ class ArmiesLayer implements RenderLayer {
     for (const [id, r] of this.units) {
       if (n >= MAX_ROUTES - 1) break;
       const a = r.info;
-      if (!r.visible || !(player !== 0 && a.polityId === player) || !(a.flags & ARMY_FLAG.moving)) continue;
+      // own marching hosts, plus any visible host falling back home (a rout reads at a glance: where
+      // it runs to, and that it is out of the fight)
+      const rout = r.rout;
+      if (!r.visible || r.alpha < 0.05 || !(a.flags & ARMY_FLAG.moving)) continue;
+      if (!rout && !(player !== 0 && a.polityId === player)) continue;
       const rt = this.routes.get(id);
       if (!rt || rt.rev !== a.routeRev) continue;
       key = (Math.imul(key, 31) + id) | 0;
       key = (Math.imul(key, 31) + rt.rev) | 0;
-      key = (Math.imul(key, 31) + (id === selected ? 1 : 2)) | 0;
+      key = (Math.imul(key, 31) + (id === selected ? 1 : 2) + (rout ? 4 : 0)) | 0;
       this.routeSlots[n++] = id;
     }
     if (this.previewCurve) {
@@ -966,7 +989,8 @@ class ArmiesLayer implements RenderLayer {
       } else {
         const r = this.units.get(id)!;
         const c = this.routes.get(id)!.curve;
-        this.routeInfo[i].set(id === selected ? 1 : 0, 0, c.totalKm, 1);
+        const rout = r.rout;
+        this.routeInfo[i].set(rout ? 3 : id === selected ? 1 : 0, id === selected ? 1 : 0, c.totalKm, r.alpha);
         this.routeHead[i].set(r.km, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255);
       }
     }
@@ -1069,6 +1093,7 @@ class ArmiesLayer implements RenderLayer {
       if (sel) bits += 2;
       if (inB) bits += 4;
       if (a.flags & ARMY_FLAG.starving) bits += 8;
+      if (r.rout) bits += 16;
       const miniPx = Math.min(r.footPx, 60) * (1 - pinForced);
       // the standard pin
       const pa = vis * pinWant;
@@ -1119,8 +1144,31 @@ class ArmiesLayer implements RenderLayer {
       set4(d.iD, o, 10, 10, 0, 12);
       set4(d.iE, o, 0, 0, 4, b.pulseReal);
     }
-    // the preview's ETA pennant at the destination
+    // the preview's leg medallions (they pop in as the quill stroke passes them; a crowded one is skipped)
     const pc = this.previewCurve;
+    if (pc && this.preview && this.previewMarks.length) {
+      const total = pc.totalKm;
+      const t = Math.min(1, Math.max(0, (real - this.previewAt) / 0.45));
+      const headKm = (1 - Math.pow(1 - t, 3)) * total;
+      const minKm = 26 * f.view.kmPerPixel;
+      let lastKm = -1e9;
+      for (const mk of this.previewMarks) {
+        if (mk.km - lastKm < minKm || total - mk.km < minKm * 0.8) continue;
+        lastKm = mk.km;
+        if (mk.km > headKm) break;
+        pc.at(mk.km, this.cp);
+        // when the stroke reached it (inverse of the ease-out), for the pop
+        const reach = this.previewAt + 0.45 * (1 - Math.cbrt(Math.max(0, 1 - mk.km / Math.max(1e-6, total))));
+        const o = p.next();
+        const d = p.data;
+        set4(d.iA, o, this.cp.x, this.cp.z, 0, PIN.mark);
+        set4(d.iB, o, 1, 1, 1, Math.min(1, (real - reach) / 0.12));
+        set4(d.iC, o, mk.kind, 0, 0, 0);
+        set4(d.iD, o, 12, 12, 0, 0);
+        set4(d.iE, o, 0, 0, 2, reach);
+      }
+    }
+    // the preview's ETA pennant at the destination
     if (pc && this.preview) {
       const n = pc.n - 1;
       const o = p.next();
@@ -1198,6 +1246,29 @@ class ArmiesLayer implements RenderLayer {
     this.glyphs.dispose();
     if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsArmies;
   }
+}
+
+/**
+ * Where the preview gets a medallion: the middle of each ford and embark/landing leg, the start of
+ * the first attrition leg and of the first enemy-ZOC leg. These legs are short (a ford is one 12 km
+ * step), so the colour alone would vanish at campaign zoom; the medallion keeps them legible.
+ */
+function routeMarks(plan: RoutePlan): { km: number; kind: number }[] {
+  const out: { km: number; kind: number }[] = [];
+  let attr = false;
+  let zoc = false;
+  for (const sg of plan.segments) {
+    if (sg.kind === "ford" || sg.kind === "embark") out.push({ km: (sg.fromKm + sg.toKm) / 2, kind: KIND_CODE[sg.kind] });
+    else if (sg.kind === "attrition" && !attr) {
+      attr = true;
+      out.push({ km: sg.fromKm, kind: KIND_CODE.attrition });
+    } else if (sg.kind === "enemyZoc" && !zoc) {
+      zoc = true;
+      out.push({ km: sg.fromKm, kind: KIND_CODE.enemyZoc });
+    }
+  }
+  out.sort((a, b) => a.km - b.km);
+  return out;
 }
 
 /** Width of a plate's text in em (digits 0.6, the comma 0.32: same as PIN_FRAG). */

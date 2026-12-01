@@ -31,7 +31,8 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { Simulation, type SnapshotPool } from "../../src/game/sim/Simulation";
-import { CheckpointError, checkpointTimings } from "../../src/game/sim/save/checkpoint";
+import { CHECKPOINT_STEP_MS, CheckpointError, checkpointTimings } from "../../src/game/sim/save/checkpoint";
+import { botGateStats } from "../../src/game/sim/ai/strategy";
 import {
   CIV_BIRTH_KINDS,
   POLITY_STAGES,
@@ -86,6 +87,11 @@ const countOver = (a: number[], t: number) => {
   for (const v of a) if (v > t) n++;
   return n;
 };
+/**
+ * §12 Life targets are per seed over the whole 4000-year run; a shorter run is held to the pro-rata
+ * share (e.g. --years 1000 → ≥ 10 real wars, ≥ 25 battles, ≥ 3 cessions).
+ */
+const lifeTarget = (per4000: number) => (years >= 4000 ? String(per4000) : `${Math.ceil((per4000 * years) / 4000)} pro rata; ${per4000} per 4000 y`);
 const mean = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 const fmt = (v: number, d = 2) => v.toFixed(d);
 
@@ -132,6 +138,7 @@ interface RunResult {
   checksums: Map<number, number>;
   stats: SimStats;
   msPerDay: number;
+  yearMs: Map<number, number>;
   wallMs: number;
   log: OrderRecord[];
   checkpoint: SimCheckpoint | null;
@@ -158,8 +165,14 @@ async function run(o: RunOpts): Promise<RunResult> {
   const loadMs = now() - t0;
   const checksums = new Map<number, number>();
   const lines: string[] = [];
+  /** Wall ms spent on each simulated year (resume speed check: a restored world must run as fast). */
+  const yearMs = new Map<number, number>();
+  let yearT = now();
   sim.onYear = (yearAS, h) => {
     checksums.set(yearAS, h);
+    const t = now();
+    yearMs.set(yearAS, t - yearT);
+    yearT = t;
     if (outFile) lines.push(JSON.stringify({ yearAS, checksum: h }));
     if (printAll && verbose) console.log(`  checksum ${yearAS} a.S. ${h.toString(16).padStart(8, "0")}`);
   };
@@ -196,7 +209,13 @@ async function run(o: RunOpts): Promise<RunResult> {
   let checkpoint: SimCheckpoint | null = null;
   let checkpointError = "";
   let saveMs = 0;
+  let saveSteps = 0;
+  let saveStepMax = 0;
+  const saveStepList: number[] = [];
   const evCount: Partial<Record<ChronicleEventType, number>> = {};
+  let heirKey = "";
+  const heirOffers: string[] = [];
+  const letters = new Set<number>();
   const battleMen: number[] = [];
   const pool = harnessPool();
   const labelMs: number[] = [];
@@ -215,6 +234,13 @@ async function run(o: RunOpts): Promise<RunResult> {
     transfersSeen += snap.transfers.length;
     for (const e of snap.events) evCount[e.type] = (evCount[e.type] ?? 0) + 1;
     for (const b of snap.battles ?? []) if (b.state === "ended") battleMen.push(b.attacker.menStart + b.defender.menStart);
+    // Decisions shown to the player (scripted scenarios): "Seguir o herdeiro?", peace letters.
+    const hc = snap.dynasty?.heirChoices ?? [];
+    if (hc.length && heirKey !== hc.join(",")) {
+      heirKey = hc.join(",");
+      heirOffers.push(`day ${snap.day}: [${heirKey}]`);
+    }
+    for (const o of snap.peaceOffers ?? []) if (o.to === snap.dynasty?.polityId) letters.add(o.id);
     pool.release(snap);
   };
   while (sim.day < endDay && !sim.ended) {
@@ -228,9 +254,17 @@ async function run(o: RunOpts): Promise<RunResult> {
     }
     if (o.saveAtDay !== undefined && !checkpoint && !checkpointError && sim.day === o.saveAtDay) {
       try {
-        const t = now();
-        checkpoint = sim.checkpoint();
-        saveMs = now() - t;
+        // The worker's path: steps of ≤ CHECKPOINT_STEP_MS (§2.12 "no worker step > 10 ms").
+        const job = sim.beginCheckpoint();
+        while (!checkpoint) {
+          const t = now();
+          checkpoint = job.step(CHECKPOINT_STEP_MS, now);
+          const ms = now() - t;
+          saveMs += ms;
+          saveSteps++;
+          saveStepList.push(ms);
+          if (ms > saveStepMax) saveStepMax = ms;
+        }
       } catch (err) {
         checkpointError = err instanceof CheckpointError ? `${err.code}: ${err.message}` : String(err);
       }
@@ -294,7 +328,7 @@ async function run(o: RunOpts): Promise<RunResult> {
     if (dyn || cs.warsReal || cs.warsAbstract) {
       const big = battleMen.filter((m) => m >= 20000).length;
       console.log(
-        `   wars: real ${cs.warsReal} (≥ 40) · abstract ${cs.warsAbstract} · declared ${ev("warDeclared")} · peaces ${JSON.stringify(cs.peaces)} (cede ≥ 10) · battles ${ev("battle")} (≥ 100; ${big} ≥ 20k men) · sieges fallen ${ev("siegeFell")} · colonies ${ev("colonyFounded")} · halts ${halts}`,
+        `   wars: real ${cs.warsReal} (≥ ${lifeTarget(40)}) · abstract ${cs.warsAbstract} · declared ${ev("warDeclared")} · peaces ${JSON.stringify(cs.peaces)} (cede ≥ ${lifeTarget(10)}) · offers ${JSON.stringify(cs.offers ?? {})} · battles ${ev("battle")} (≥ ${lifeTarget(100)}; ${big} ≥ 20k men) · sieges fallen ${ev("siegeFell")} · colonies ${ev("colonyFounded")} · halts ${halts}`,
       );
       const intents = sim.crown.ai.intents();
       console.log(`   AI: ${intents.size} war intents now · orders logged ${sim.crown.orderLog().length}`);
@@ -304,13 +338,26 @@ async function run(o: RunOpts): Promise<RunResult> {
       console.log(
         `   dynasty: ${dyn.houseName || "(sem nome)"} · status ${dyn.status} · realm ${dyn.polityId} · rulers ${dyn.rulers} (${dyn.ruler?.name ?? "—"}) · band → tribe ${b2t >= 0 ? `${fmt(b2t, 1)} years` : "not yet"} (≤ 100) · events: founded ${ev("dynastyFounded")} · rulers died ${ev("rulerDied")} · heir followed ${ev("heirFollowed")} · extinct ${ev("lineageExtinct")}`,
       );
+      const fw = cs.firstPlayerWarDay !== undefined ? (cs.firstPlayerWarDay - dyn.foundedDay) / 365 : -1;
+      console.log(`   first war of the dynasty's realm: ${fw >= 0 ? `${fmt(fw, 1)} years after founding` : "none yet"} (≤ 100)`);
+      const g = botGateStats;
+      console.log(`   bot war gates (yearly thinks ${g.thinks}): not tribe ${g.stage} · cooldown ${g.cooldown} · roll ${g.roll} · no bordering realm ${g.noNeighbour} · neighbours too strong ${g.tooStrong} · picked ${g.picked} (first ${g.firstPickDay >= 0 ? `${fmt(g.firstPickDay / 365, 1)} years in` : "never"}; first tribe+ neighbour seen ${g.firstNeighbourDay >= 0 ? `${fmt(g.firstNeighbourDay / 365, 1)} years in` : "never"})`);
+      if (fw > 100 || (fw < 0 && sim.day - dyn.foundedDay > 100 * 365)) console.log("   WARN: the dynasty's first war came after 100 years (§12)");
       if (b2t > 100 || (b2t < 0 && sim.day - dyn.foundedDay > 100 * 365)) console.log("   WARN: band → tribe took more than 100 years (Decision 4 metric)");
+      console.log(`   decisions seen in snapshots: "Seguir o herdeiro?" ${heirOffers.length ? heirOffers.join(" · ") : "never"} · peace letters to the player ${cs.offers?.toPlayer ?? 0} (counted in the sim, cadence-independent; ${letters.size} caught by snapshots) · status at the end ${dyn.status}`);
     }
     if (checkpoint) {
       const per = Object.entries(checkpointTimings.save)
         .map(([m, ms]) => `${m} ${fmt(ms, 1)} ms / ${fmt((checkpointTimings.bytes[m] ?? 0) / 1024, 0)} KB`)
         .join(" · ");
-      console.log(`   checkpoint at day ${checkpoint.day}: ${fmt(checkpoint.state.byteLength / 1048576, 2)} MB (≤ 6) in ${fmt(saveMs, 1)} ms (≤ 10; incl. the state checksum) — ${per}`);
+      console.log(
+        `   checkpoint at day ${checkpoint.day}: ${fmt(checkpoint.state.byteLength / 1048576, 2)} MB (≤ 6) in ${saveSteps} worker steps, max step ${fmt(saveStepMax, 1)} ms (≤ 10) [${saveStepList.map((v) => fmt(v, 1)).join(" ")}], total ${fmt(saveMs, 1)} ms incl. the state checksum — ${per}`,
+      );
+      // §2.12: no single worker step of the checkpoint may exceed 10 ms.
+      if (saveStepMax > 10) {
+        console.log(`   ASSERT FAILED: checkpoint worker step ${fmt(saveStepMax, 1)} ms > 10 ms`);
+        process.exitCode = 1;
+      } else console.log(`   checkpoint steps OK: every step ≤ 10 ms`);
     }
     if (o.restore) {
       const per = Object.entries(checkpointTimings.load).map(([m, ms]) => `${m} ${fmt(ms, 1)} ms`).join(" · ");
@@ -320,7 +367,7 @@ async function run(o: RunOpts): Promise<RunResult> {
     console.log(`   final checksum ${sim.lastChecksum.toString(16).padStart(8, "0")}`);
   }
   if (outFile) writeFileSync(outFile, lines.join("\n") + "\n");
-  return { checksums, stats, msPerDay, wallMs, log: sim.crown.orderLog().slice(), checkpoint, checkpointError };
+  return { checksums, stats, msPerDay, yearMs, wallMs, log: sim.crown.orderLog().slice(), checkpoint, checkpointError };
 }
 
 /** Povos que chegam: arrivals so far and alive crowns in isolated continents (Australia, Americas). */
@@ -416,5 +463,21 @@ if (resume) {
     const later = (replay ?? []).filter((r) => r.beforeDay > (a.checkpoint as SimCheckpoint).day);
     const b = await run({ label: `resumed at ${yearAS} a.S.`, sliceDays: 53, snapshotDays: snapEvery, verbose: true, bot, replay: later, restore: cloneCheckpoint(a.checkpoint) });
     compare(a.checksums, b.checksums, `RESUME (checkpoint at ${yearAS} a.S. vs uninterrupted)`, yearAS);
+    // Speed of the resumed world over the same years (first resumed year skipped: JIT warm-up). A
+    // restored graph must not be slower (critic r2: dictionary-mode objects from the society codec).
+    let wa = 0;
+    let wb = 0;
+    for (const [y, ms] of b.yearMs) {
+      if (y >= yearAS - 1) continue;
+      const am = a.yearMs.get(y);
+      if (am === undefined) continue;
+      wa += am;
+      wb += ms;
+    }
+    if (wa > 0) {
+      const ratio = wb / wa;
+      console.log(`   RESUME speed: resumed ${fmt(wb / 1000, 1)} s vs uninterrupted ${fmt(wa / 1000, 1)} s over the same years → ×${fmt(ratio, 2)} (≤ 1.25)`);
+      if (ratio > 1.25) console.log(`   WARN: the resumed world runs ×${fmt(ratio, 2)} slower than the same world simulated (restored objects not in fast mode?)`);
+    }
   }
 }

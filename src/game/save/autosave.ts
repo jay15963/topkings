@@ -184,12 +184,15 @@ export class Autosaver {
   private lastDay = -1;
   private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  /** Clock paused as of the last `tick` (a skipped pause save is retried only while still paused). */
+  private paused = false;
   /** Last summary written (Continuar on a later title screen; dev). */
   last: SaveSummary | null = null;
 
   constructor(private readonly host: AutosaverHost) {}
 
   tick(dt: number, paused: boolean): void {
+    this.paused = paused;
     if (paused || !this.host.canSave()) return;
     this.playS += dt;
     if (this.playS >= AUTOSAVE_EVERY_S) void this.save("periodic");
@@ -199,13 +202,29 @@ export class Autosaver {
   trigger(reason: SaveTrigger): void {
     if (reason === "pause") {
       if (this.pauseTimer) clearTimeout(this.pauseTimer);
-      this.pauseTimer = setTimeout(() => {
-        this.pauseTimer = null;
-        void this.save("pause");
-      }, PAUSE_SAVE_DELAY_MS);
+      this.armPauseSave(PAUSE_SAVE_DELAY_MS);
       return;
     }
     void this.save(reason);
+  }
+
+  /**
+   * Save the pause after `delayMs`. A pause save dropped by MIN_GAP_MS (a pause right after a periodic
+   * save) or by a save in flight is re-armed for when the gap expires, as long as the clock is still
+   * paused; otherwise "Continuar" would resume before the day the player paused on.
+   */
+  private armPauseSave(delayMs: number): void {
+    if (this.pauseTimer) clearTimeout(this.pauseTimer);
+    this.pauseTimer = setTimeout(() => {
+      this.pauseTimer = null;
+      if (this.disposed) return;
+      const wait = this.busy ? 500 : MIN_GAP_MS - (performance.now() - this.lastAt);
+      if (wait > 0) {
+        if (this.paused) this.armPauseSave(wait + 50);
+        return;
+      }
+      void this.save("pause");
+    }, delayMs);
   }
 
   async save(trigger: SaveTrigger): Promise<boolean> {

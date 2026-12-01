@@ -6,7 +6,7 @@
  * Every stateful module owns its codec; a missing codec makes the checkpoint UNSUPPORTED (an honest
  * failure instead of a save that would resume into a different world).
  */
-import type { SimCheckpoint, StateCodec } from "../types";
+import type { SimCheckpoint, StateCodec, StateWriter } from "../types";
 import { BufferReader, BufferWriter } from "./codec";
 
 /** "TKSV" little-endian. */
@@ -44,7 +44,24 @@ export function missingCodecs(codecs: CheckpointParts["codecs"]): CheckpointModu
 export const checkpointTimings: { save: Record<string, number>; load: Record<string, number>; bytes: Record<string, number> } = { save: {}, load: {}, bytes: {} };
 const clock = () => (typeof performance !== "undefined" ? performance.now() : 0);
 
-export function writeCheckpoint(parts: CheckpointParts, log: readonly SimCheckpoint["log"][number][]): SimCheckpoint {
+/**
+ * A codec may expose its save as SLICES (a generator that yields between chunks of work), so the
+ * worker can spread one checkpoint over several steps of ≤ CHECKPOINT_STEP_MS each (§2.12: no single
+ * worker step > 10 ms). Optional; codecs without it are saved in one chunk. Same bytes either way.
+ */
+export interface SlicedCodec extends StateCodec {
+  saveSlices?(w: StateWriter): Generator<void, void, void>;
+}
+
+/** Soft budget of one checkpoint step in the worker (ms). */
+export const CHECKPOINT_STEP_MS = 4;
+
+/**
+ * The checkpoint as a generator: yields between the chunks of sliced codecs and `true` between modules.
+ * Nothing may change the sim state between the first and the last step (the worker holds the days and
+ * defers orders while a checkpoint is in flight).
+ */
+export function* checkpointSteps(parts: CheckpointParts, log: readonly SimCheckpoint["log"][number][]): Generator<boolean | void, SimCheckpoint, void> {
   const miss = missingCodecs(parts.codecs);
   if (miss.length) throw new CheckpointError("unsupported", `checkpoint: no codec for ${miss.join(", ")} yet`);
   const w = new BufferWriter(4 << 20);
@@ -55,17 +72,28 @@ export function writeCheckpoint(parts: CheckpointParts, log: readonly SimCheckpo
   w.f64(parts.header.lastChecksum);
   const versions: number[] = [];
   for (const m of CHECKPOINT_MODULES) {
-    const c = parts.codecs[m] as StateCodec;
+    const c = parts.codecs[m] as SlicedCodec;
     versions.push(c.version);
-    const t0 = clock();
+    let ms = 0;
+    let t0 = clock();
     const sub = new BufferWriter(1 << 16);
-    c.save(sub);
+    if (typeof c.saveSlices === "function") {
+      const it = c.saveSlices(sub);
+      while (!it.next().done) {
+        ms += clock() - t0;
+        yield;
+        t0 = clock();
+      }
+    } else c.save(sub);
     const blob = new Uint8Array(sub.finish());
-    checkpointTimings.save[m] = clock() - t0;
+    checkpointTimings.save[m] = ms + clock() - t0;
     checkpointTimings.bytes[m] = blob.length;
     w.str(m);
     w.i32(c.version);
     w.array(blob);
+    // `true` = a module boundary: the next chunk is a new kind of work (cold JIT on the first save of
+    // a session), so a stepper should end its step here rather than predict it from the last chunks.
+    yield true;
   }
   w.i32(MAGIC);
   return {
@@ -79,6 +107,15 @@ export function writeCheckpoint(parts: CheckpointParts, log: readonly SimCheckpo
     log: log.slice(),
     savedAt: 0,
   };
+}
+
+/** The whole checkpoint at once (harness, tests). */
+export function writeCheckpoint(parts: CheckpointParts, log: readonly SimCheckpoint["log"][number][]): SimCheckpoint {
+  const it = checkpointSteps(parts, log);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
 }
 
 /** Validate the envelope against this build before touching any module (no partial loads). */

@@ -252,10 +252,26 @@ export class SimClient {
     return () => this.haltFns.delete(fn);
   }
 
-  /** The halt was handled (clock paused and set to `day + 1`, or left running): the worker may go on. */
+  /**
+   * The halt was handled: the clock was paused and rewound to the halt `day` itself (GameRoot
+   * `time.rewindTo(day)`: the worker simulates days up to floor(clock), so `day + 1` would overshoot
+   * by one), or left running when the law was downgraded. The worker may go on.
+   */
   haltAck(day: number): void {
     this.lastSent = Math.min(this.lastSent, day);
     this.post({ type: "haltAck" });
+  }
+
+  /**
+   * DEV ONLY (a no-op in production builds): force a rare dynasty moment on the real seed so its sheets
+   * can be seen in the real game — "rulerDeath", "realmSplit" (→ "Seguir o herdeiro?"), "realmFall"
+   * (→ "Fim da linhagem"), "aiPeace" (→ the peace letter; `terms` default "white"). The worker applies
+   * it as a logged order at its next day boundary (replays reproduce it). Console:
+   * `__topkings.sim.devScenario("realmSplit")`.
+   */
+  devScenario(scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace", opts: { targetId?: number; terms?: "white" | "cede" } = {}): void {
+    if (process.env.NODE_ENV === "production") return;
+    this.post({ type: "devScenario", scenario, ...opts });
   }
 
   query(query: SimQuery): Promise<SimQueryResult> {

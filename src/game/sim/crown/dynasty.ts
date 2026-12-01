@@ -171,6 +171,18 @@ export class Dynasty {
     const age = Math.floor((day - ru.bornDay) / DAYS_PER_YEAR);
     const rng = this.sh.rngFor("ruler", r.lineageId, r.rulers, day);
     if (!rng.chance(deathHazard(age))) return;
+    this.rulerDies(day, rng);
+  }
+
+  /**
+   * The ruler dies today and the heir is crowned ("rulerDied" → Pausar via Leis "succession", then
+   * "rulerCrowned"). Natural death (yearly) or the dev scenario "rulerDeath" (logged, replayable).
+   */
+  rulerDies(day: number, rng = this.sh.rngFor("ruler", this.rec?.lineageId ?? 0, this.rec?.rulers ?? 0, day, "forced")): void {
+    const r = this.rec;
+    if (!r || r.status !== "ruling" || !r.ruler) return;
+    const ru = r.ruler;
+    const age = Math.max(0, Math.floor((day - ru.bornDay) / DAYS_PER_YEAR));
     const sh = this.sh;
     const p = r.polityId;
     const dead = this.rulerTitle(ru);
@@ -184,7 +196,7 @@ export class Dynasty {
       sh.placeOf(p, day),
       [{ kind: "succession", text: age >= 60 ? "cheio de anos" : "antes do tempo", weight: 1 }],
       `Morre ${dead}`,
-      `${yearPhrase(day)}, morreu ${dead} da ${r.houseName}, aos ${age} anos, depois de ${reignYears === 1 ? "um ano" : `${reignYears} anos`} de reinado.`,
+      `${yearPhrase(day)}, morreu ${dead} da ${r.houseName}, aos ${age} anos, depois de ${reignYears < 1 ? "menos de um ano" : reignYears === 1 ? "um ano" : `${reignYears} anos`} de reinado.`,
     );
     const heirAge = rng.int(18, 35);
     const next = this.crown(r.heirGiven || this.word(p, `ruler:${r.rulers}`), day - heirAge * DAYS_PER_YEAR - rng.int(0, 364), day);

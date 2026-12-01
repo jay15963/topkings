@@ -264,6 +264,137 @@
   outline-offset: 3px;
 }
 
+/* Fold (▾): the charter rolls up into a small gold seal so the map can be explored first. */
+.foldBtn {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 0 10px 0 14px;
+  background: transparent;
+  color: #6b4a16;
+  cursor: pointer;
+  transition: color 0.2s, transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+  animation: ink 0.8s ease-out 1s both;
+}
+
+.foldBtn::before {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.55);
+  background: rgba(255, 248, 228, 0.5);
+  transition: background 0.2s;
+}
+
+.foldBtn svg {
+  position: relative;
+}
+
+.foldBtn:hover {
+  color: #1f3a8a;
+}
+
+.foldBtn:hover::before {
+  background: #fff8e4;
+}
+
+.foldBtn:active {
+  transform: scale(0.9);
+}
+
+.foldBtn:focus-visible {
+  outline: 2px solid var(--lapis);
+  outline-offset: -4px;
+}
+
+.root[data-folded] {
+  width: auto;
+  animation: unrollSmall 0.55s cubic-bezier(0.2, 0.85, 0.25, 1.15) both;
+}
+
+@keyframes unrollSmall {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scaleX(0.4);
+    filter: blur(3px);
+  }
+}
+
+.unfold {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 18px 0 6px;
+  border: 0;
+  border-radius: 24px;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.03em;
+  color: #1f3a8a;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .28 0 0 0 0 .19 0 0 0 0 .09 0 0 0 .3 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse at 50% 30%, #fbf2dc 0%, #ecdab2 70%, #d6bb85 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(92, 63, 18, 0.55),
+    0 0 0 1.5px rgba(212, 169, 74, 0.95),
+    0 0 0 3px rgba(77, 54, 15, 0.8),
+    0 10px 22px rgba(0, 0, 0, 0.5);
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.unfold:hover {
+  transform: translateY(-2px);
+}
+
+.unfold:active {
+  transform: scale(0.95);
+}
+
+.unfold:focus-visible {
+  outline: 2px solid var(--lapis);
+  outline-offset: 3px;
+}
+
+/* the little gold seal breathes so the choice still calls */
+.unfoldSeal {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 25%, #e0a93e 0%, #a87522 55%, #6a4510 100%);
+  box-shadow:
+    0 0 0 1.5px #f6d98a,
+    0 0 0 3px #4d360f;
+  animation: sealBreath 2.6s ease-in-out infinite;
+}
+
+@keyframes sealBreath {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1.5px #f6d98a,
+      0 0 0 3px #4d360f,
+      0 0 0 rgba(246, 217, 138, 0);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px #f6d98a,
+      0 0 0 3px #4d360f,
+      0 0 16px rgba(246, 217, 138, 0.85);
+  }
+}
+
 @media (max-height: 500px) {
   .root {
     width: clamp(330px, calc(100vw - 430px), 560px);
@@ -293,6 +424,9 @@
   .primary,
   .secondary,
   .smoke,
+  .foldBtn,
+  .root[data-folded],
+  .unfoldSeal,
   .paper::after {
     animation: none;
   }

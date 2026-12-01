@@ -9,6 +9,7 @@
 import {
   AI_REPLAN_MIN_DAYS,
   ARMY_FLAG,
+  MIN_ARMY_MEN,
   marchKmPerDay,
   simCellOf,
   type ArmyInfo,
@@ -30,6 +31,9 @@ const ATTACK_DAYS = 15;
 const SIEGE_DAYS = 20;
 /** Close enough to start a siege (km). */
 const AT_KM = 12;
+/** A host below this share of its raised strength, or this morale, regroups at home (no new battles). */
+const WEAK_SHARE = 0.35;
+const WEAK_MORALE = 0.35;
 
 const power = (a: ArmyInfo) => a.men * a.quality * a.morale;
 
@@ -97,6 +101,9 @@ export class Tactics {
     const owner = h.sh.ctx.field.owner;
     const me = a.polityId;
     const myPow = power(a);
+    // (0) a broken host (routed remnant, bled white, morale gone) does not seek battle: it goes home to
+    // the nearest own settlement, disbands there if it is a remnant, else holds in Defender.
+    if (a.men < MIN_ARMY_MEN || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
     // (1) defend own land.
     let threat: ArmyInfo | null = null;
     let threatKm = Infinity;
@@ -157,6 +164,35 @@ export class Tactics {
       if (this.send(ctl, { kind: "siege", polityId: me, armyId: a.id, settlementId: tgt }, day)) return true;
     }
     return this.moveTo(a, tgtLon, tgtLat, day, ctl);
+  }
+
+  /** Home to the nearest own settlement; disband a remnant there, else hold in Defender. */
+  private regroup(a: ArmyInfo, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
+    const h = this.host;
+    const b = h.sh.bridge;
+    if (!b) return false;
+    const me = a.polityId;
+    let best = 0;
+    let bestKm = Infinity;
+    let lon = 0;
+    let lat = 0;
+    for (const sid of b.settlementsOf(me)) {
+      const s = b.settlement(sid);
+      if (!s) continue;
+      const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
+      if (km < bestKm || (km === bestKm && sid < best)) {
+        best = sid;
+        bestKm = km;
+        lon = s.lon;
+        lat = s.lat;
+      }
+    }
+    if (!best) return false;
+    if (bestKm > AT_KM) return this.moveTo(a, lon, lat, day, ctl);
+    if (a.men < MIN_ARMY_MEN && h.sh.ctx.field.owner[simCellOf(a.lon, a.lat)] === me)
+      return this.send(ctl, { kind: "disband", polityId: me, armyId: a.id }, day);
+    if (a.posture !== "defender") return this.send(ctl, { kind: "setPosture", polityId: me, armyId: a.id, posture: "defender" }, day);
+    return false;
   }
 
   private moveTo(a: ArmyInfo, lon: number, lat: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {

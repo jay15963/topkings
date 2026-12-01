@@ -57,7 +57,8 @@ import { createSociety } from "./society";
 import { createWar } from "./war";
 import { createCrown, type CrownImpl } from "./crown";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
-import { CheckpointError, checkCheckpoint, readCheckpoint, writeCheckpoint, type CheckpointParts } from "./save/checkpoint";
+import { CheckpointError, checkCheckpoint, checkpointSteps, readCheckpoint, writeCheckpoint, type CheckpointParts } from "./save/checkpoint";
+import type { DevScenarioKind, DevScenarioOrder } from "./crown/devScenario";
 
 /** Month start days of the year (GDD calendar; mirrors src/game/time/calendar.ts MONTH_START_DAY). */
 const MONTH_START = new Uint8Array(DAYS_PER_YEAR);
@@ -126,6 +127,9 @@ export interface SimProfile {
   daysTimed: number;
   msTotal: number;
 }
+
+/** Cells per checksum slice of a stepped checkpoint (1/16 of the field). */
+const CHECKSUM_BLOCK_CELLS = 32768;
 
 export class Simulation {
   /** Last fully simulated day (−1 before day 0 ran). */
@@ -488,6 +492,79 @@ export class Simulation {
     );
   }
 
+  /**
+   * The checkpoint in steps (worker autosave, §2.12 "≤ 10 ms per step"): the state checksum first,
+   * then module by module (sliced codecs yield inside). `step(budgetMs)` runs chunks while the next
+   * one is expected to fit, and returns the checkpoint when done. The caller must NOT advance days or
+   * apply orders until it is done (the worker holds both).
+   */
+  beginCheckpoint(): { readonly day: number; step(budgetMs: number, now: () => number): SimCheckpoint | null } {
+    const day = this.day;
+    const field = this.field;
+    const society = this.society;
+    const war = this.war;
+    const crown = this.crown;
+    const parts = (checksum: number): CheckpointParts => ({
+      seed: this.seedText,
+      protocol: SIM_PROTOCOL_VERSION,
+      day,
+      checksum,
+      header: { lastChecksum: this.lastChecksum },
+      codecs: this.codecs(),
+    });
+    const log = this.crown.orderLog();
+    function* gen(): Generator<boolean | void, SimCheckpoint, void> {
+      // stateChecksum() as a sliced fold (the field alone is 512k cells, ~10 ms late in the run):
+      // the same value, yielding between cell blocks and modules so no step exceeds the budget.
+      let h = FNV_OFFSET;
+      for (let c = 0; c < SIM_CELLS; c += CHECKSUM_BLOCK_CELLS) {
+        h = field.checksumRange(h, c, c + CHECKSUM_BLOCK_CELLS);
+        yield;
+      }
+      h = society.checksum(h);
+      yield;
+      h = war.checksum(h);
+      yield;
+      const checksum = crown.checksum(h) >>> 0;
+      yield true;
+      return yield* checkpointSteps(parts(checksum), log);
+    }
+    const it = gen();
+    // Chunks are uneven (checksum blocks ~0.1 ms, society slices up to ~3 ms): the next chunk is
+    // assumed as big as the biggest one seen so far in this job, so a cheap chunk followed by an
+    // expensive one cannot push a step past the budget (critic: first step 11.9 ms). At a module
+    // boundary (`yield true`) the next chunk is unknown work (cold JIT on the first autosave of a
+    // session: 6.6 ms for one field slice): the step ends there unless it has done nothing yet.
+    let maxChunk = 0;
+    return {
+      day,
+      step(budgetMs, now) {
+        const t0 = now();
+        for (;;) {
+          const t = now();
+          const r = it.next();
+          const ms = now() - t;
+          if (ms > maxChunk) maxChunk = ms;
+          if (r.done) return r.value;
+          const used = now() - t0;
+          if (used + maxChunk > budgetMs || (r.value === true && used > budgetMs / 4)) return null;
+        }
+      },
+    };
+  }
+
+  /**
+   * DEV ONLY (worker drops it in production): force a rare dynasty moment (crown/devScenario.ts). It is
+   * a logged order record applied at this day boundary, so replays and resumes reproduce it.
+   */
+  devScenario(scenario: DevScenarioKind, opts: { targetId?: number; terms?: "white" | "cede" } = {}): OrderResult {
+    const order: DevScenarioOrder = { kind: "devScenario", polityId: this.crown.playerPolity, scenario, targetId: opts.targetId, terms: opts.terms };
+    const r = this.submitOrder({ seq: 2_000_000_000 + ++this.devSeq, order: order as unknown as OrderEnvelope["order"] });
+    this.urgent = true;
+    return r;
+  }
+  private devSeq = 0;
+
   /** Load a checkpoint into this freshly initialized sim (create({restore})). */
   private restore(cp: SimCheckpoint): void {
     const codecs = this.codecs();
@@ -509,6 +586,10 @@ export class Simulation {
     this.urgent = true;
     this.labelsDirty = true;
     this.fogDirty = true;
+    // View state: the resumed dynasty is followed from the first snapshot on (M2a-1 critic: follow 0).
+    const p = this.crown.playerPolity;
+    if (p) this.setFollow(p);
+    else if (this.crown.playerLineage) this.followLineage = this.crown.playerLineage;
   }
 
   setFollow(polityId: PolityId): void {

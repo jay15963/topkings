@@ -41,6 +41,8 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
   const [gone, setGone] = useState(false);
   /** "Só assistir": the M1 spectator flow (no dynasty). */
   const [watch, setWatch] = useState(false);
+  /** Folded into a small seal so the map can be explored first (mobile: the charter covers a lot). */
+  const [folded, setFolded] = useState(false);
   const [readyAt, setReadyAt] = useState(() => (sim.ready ? 1 : 0));
   // `?follow=auto` (screenshots, demos) never shows the charter: it would only flash and leave.
   const [auto] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("follow") === "auto");
@@ -80,6 +82,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
   const propose = useCallback(
     (p: Pick, fly: boolean) => {
       setPick(p);
+      setFolded(false);
       bus.emit("sfx", { name: "tick" });
       haptic(8);
       if (fly) bus.emit("flyTo", { lon: p.lon, lat: p.lat, widthKm: FLY_WIDTH_KM });
@@ -122,12 +125,52 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
     setWatch((w) => !w);
   }, [bus]);
 
+  const fold = useCallback(
+    (f: boolean) => {
+      bus.emit("sfx", { name: f ? "close" : "rustle" });
+      haptic(8);
+      setFolded(f);
+    },
+    [bus],
+  );
+
+  // Esc folds the charter away (desktop); the seal brings it back.
+  useEffect(() => {
+    if (!active || folded) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && fold(true);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, folded, fold]);
+
   if (!ready || gone || store.ended || auto) return null;
+
+  if (folded && !leaving)
+    return (
+      <div className={styles.root} data-folded role="dialog" aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"}>
+        <button type="button" className={styles.unfold} style={{ pointerEvents: "auto" }} onClick={() => fold(false)}>
+          <span className={styles.unfoldSeal} aria-hidden>
+            <svg viewBox="-12 -12 24 24" width="22" height="22">
+              <path d="M-8 7 L0 -7 L8 7 Z" fill="#f6d98a" stroke="#4d360f" strokeWidth={1} strokeLinejoin="round" />
+              <path d="M0 -7 L0 7 M-2.4 7 L0 2 L2.4 7" stroke="#4d360f" strokeWidth={0.9} fill="none" />
+            </svg>
+          </span>
+          <span>{watch ? "Escolher um bando" : "Escolha seu povo"}</span>
+          <svg viewBox="-12 -12 24 24" width="14" height="14" aria-hidden>
+            <path d="M-6 3 L0 -3 L6 3" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </div>
+    );
 
   return (
     <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"} data-watch={watch || undefined}>
       <div className={styles.banner} style={{ pointerEvents: "auto" }}>
         <span className={styles.paper} aria-hidden />
+        <button type="button" className={styles.foldBtn} onClick={() => fold(true)} aria-label="Recolher e explorar o mapa" title="Recolher (Esc)">
+          <svg viewBox="-12 -12 24 24" width="16" height="16" aria-hidden>
+            <path d="M-6 -3 L0 3 L6 -3" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <span className={styles.flourish} aria-hidden>
           <svg viewBox="-30 -10 60 20" width="90" height="30">
             <path d="M-28 0 C-18 -8 -8 8 0 0 C8 -8 18 8 28 0" fill="none" stroke="#8a6421" strokeWidth={1.2} />

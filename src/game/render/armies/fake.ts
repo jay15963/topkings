@@ -201,6 +201,18 @@ export class WarFake {
       d0,
     );
     this.movers.push({ info: army(8, 9004, "Hoste de Ilhar", 15800, 30.8, 37.4), route: r8, startDay: d0, rev: 1 });
+    // a routed enemy host running home east of the battle (dipped standard, dust, retreat trail)
+    const r9 = plan(
+      [
+        [35.3, 37.05],
+        [35.7, 37.25],
+        [36.1, 37.3],
+        [36.6, 37.5],
+      ],
+      9,
+      d0,
+    );
+    this.movers.push({ info: army(9, ENEMY, "Terceira Hoste de Vessa", 1710, 35.3, 37.05, { flags: 16 }), route: r9, startDay: d0, rev: 1 });
     this.battle = {
       id: 1,
       name: "Batalha do Vau Cinzento",

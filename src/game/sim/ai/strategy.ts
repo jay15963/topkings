@@ -10,8 +10,8 @@ import {
   MAX_ARMIES_BY_STAGE,
   MIN_ARMY_MEN,
   POLITY_STAGE_INDEX,
+  type ArmyInfo,
   type Order,
-  type PeaceTerms,
   type PolityId,
   type PolityInfo,
   type StateReader,
@@ -34,16 +34,21 @@ export interface WarIntent {
 /** Optional M1 gate hook (sim-war, SocietyBridge): exact M1 conquest gates + target, no RNG, no effects. */
 type ConquestTargetFn = (attacker: PolityId, day: number) => { target: PolityId; chance: number } | null;
 
+/** Headless bot (player's realm): years of peace between its wars, yearly war roll, minimum pop ratio. */
+const BOT_WAR_COOLDOWN_YEARS = 12;
+const BOT_WAR_CHANCE = 0.4;
+const BOT_POP_RATIO = 0.6;
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
-/** A real war the AI cannot win after this long: it offers a white peace. */
-const TIRED_DAYS = 5 * 365;
 /**
  * Age of the polity list the strategy may read. MUST stay 0: the list cache is not saved in
  * checkpoints, so any staleness would make a resumed run decide on different data (save/resume
  * determinism). society.polities() costs ~0.2 ms per month instead.
  */
 const POLITY_LIST_MAX_AGE = 0;
+
+/** Why the headless bot did not pick a war target (harness diagnostics only; never read by the sim). */
+export const botGateStats = { thinks: 0, stage: 0, cooldown: 0, roll: 0, noNeighbour: 0, tooStrong: 0, picked: 0, firstPickDay: -1, firstNeighbourDay: -1 };
 
 export class Strategy {
   readonly host: AiHost;
@@ -66,6 +71,9 @@ export class Strategy {
     const think: PolityInfo[] = [];
     for (const p of list) if (p.id % 12 === m || this.urgent.has(p.id)) think.push(p);
     think.sort((a, b) => a.id - b.id);
+    // Peace runs every month for every side of a real war (whatever the shard): a beaten realm must
+    // not wait up to a year to ask for terms (M2a-1 critic: "no AI peace offer in 700 days").
+    this.peacePass(day);
     for (const p of think) {
       const isPlayer = p.id === h.playerPolity;
       if (isPlayer && !h.bot) continue;
@@ -85,27 +93,69 @@ export class Strategy {
     return this.host.submit(order, day);
   }
 
+  /**
+   * Monthly peace logic of every real war (§2.8): each side's lead realm (AI, or the player's while
+   * the headless bot plays it) offers white/cede by score and weariness (Diplomacy.aiProposal).
+   * Offers to AI realms are answered in Diplomacy.monthly; offers to the player wait for the letter
+   * (the bot answers in crown.daily). Fixed order: wars by id, attackers then defenders.
+   */
+  private peacePass(day: number): void {
+    const h = this.host;
+    const dip = h.dip;
+    if (!dip.anyReal) return;
+    let armies: readonly ArmyInfo[] | null = null;
+    const wars = dip.wars.slice();
+    for (const w of wars) {
+      if (w.mode !== "real" || !dip.war(w.id)) continue;
+      for (const p of [w.attackers[0], w.defenders[0]]) {
+        const isPlayer = p === h.playerPolity;
+        if ((isPlayer && !h.bot) || !h.sh.isAlive(p)) continue;
+        if (dip.offers.some((o) => o.warId === w.id && (o.from === p || o.to === p))) continue;
+        const enemy = p === w.attackers[0] ? w.defenders[0] : w.attackers[0];
+        const terms = dip.aiProposal(
+          w,
+          p,
+          day,
+          (side) => {
+            if (!armies) armies = h.armiesToday(day);
+            return this.canTake(w, side, armies, day);
+          },
+          enemy === h.playerPolity,
+        );
+        if (terms) this.emit({ kind: "offerPeace", polityId: p, warId: w.id, terms }, day, isPlayer);
+      }
+    }
+  }
+
+  /** A host of `side` stands within its ZOC of a settlement of the other side (a cession would move it). */
+  private canTake(w: { attackers: PolityId[]; defenders: PolityId[] }, side: 0 | 1, armies: readonly ArmyInfo[], day: number): boolean {
+    void day;
+    const b = this.host.sh.bridge;
+    if (!b) return false;
+    const mine = side === 0 ? w.attackers : w.defenders;
+    const theirs = side === 0 ? w.defenders : w.attackers;
+    for (const a of armies) {
+      if (a.kind !== "army" || !mine.includes(a.polityId) || a.men < MIN_ARMY_MEN) continue;
+      for (const e of theirs)
+        for (const sid of b.settlementsOf(e)) {
+          const s = b.settlement(sid);
+          if (s && kmBetween(a.lon, a.lat, s.lon, s.lat) <= a.zocKm) return true;
+        }
+    }
+    return false;
+  }
+
   private think(p: PolityInfo, day: number, isPlayer: boolean): void {
     const h = this.host;
     const dip = h.dip;
     const sh = h.sh;
-    // ---- wars it is in: peace logic (real wars only; abstract wars resolve themselves) ----
+    // ---- wars it is in (real wars only; abstract wars resolve themselves; peace: peacePass) ----
     let inReal = false;
     for (const w of dip.wars) {
       const side = w.attackers.includes(p.id) ? 0 : w.defenders.includes(p.id) ? 1 : -1;
       if (side < 0) continue;
       if (w.mode !== "real") continue;
       inReal = true;
-      // Answer offers made to it (the bot answers for the player; AI realms answer in dip.monthly).
-      if (isPlayer)
-        for (const o of dip.offers)
-          if (o.to === p.id && o.warId === w.id) this.emit({ kind: "answerPeace", polityId: p.id, offerId: o.id, accept: dip.aiAccepts(o, day) }, day, true);
-      if (dip.offers.some((o) => o.warId === w.id && o.from === p.id)) continue;
-      const forMe = dip.scoreFor(w, p.id);
-      let terms: PeaceTerms | null = null;
-      if (forMe >= 40 || -forMe >= 40) terms = "cede";
-      else if ((dip.weariness(p.id) > 0.5 && Math.abs(w.score) < 25) || day - w.startDay > TIRED_DAYS) terms = "white";
-      if (terms) this.emit({ kind: "offerPeace", polityId: p.id, warId: w.id, terms }, day, isPlayer);
     }
     // ---- intents (≥ 365 days before the declaration) ----
     const it = this.intents.get(p.id);
@@ -116,7 +166,7 @@ export class Strategy {
         this.emit({ kind: "declareWar", polityId: p.id, targetId: it.target }, day, isPlayer);
       } else if (it.mode === "real") this.raise(p, day, isPlayer);
     } else if (!dip.warsOf(p.id)) {
-      const pick = this.pickTarget(p, day);
+      const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day);
       if (pick) {
         const mode = dip.lodMode(p.id, pick, h.playerPolity, day);
         this.intents.set(p.id, { target: pick, day, mode });
@@ -154,6 +204,48 @@ export class Strategy {
     const h = this.host;
     if (!h.sh.isAlive(target) || h.dip.atWar(p.id, target) || h.dip.hasTruce(p.id, target, day)) return false;
     return h.borders(day).has(pairKey(p.id, target));
+  }
+
+  /**
+   * The headless bot's own war choice (the player's realm, `--crown bot`): a human ruler makes war more
+   * often than the M1 crowns (and as a tribe: Decision 4 revised), so the 1000-year campaign test sees
+   * real wars, battles and cessions. Tribe+, BOT_WAR_COOLDOWN_YEARS after its last war, one seeded roll
+   * per think; target = a bordering realm (not a band) it can match (pop ≥ BOT_POP_RATIO × theirs),
+   * nearest/weakest first. Never folded: only reached through the logged bot path.
+   */
+  private pickBotTarget(q: PolityInfo, day: number): PolityId {
+    const h = this.host;
+    const sh = h.sh;
+    const dip = h.dip;
+    const st = botGateStats;
+    st.thinks++;
+    if (POLITY_STAGE_INDEX[q.stage] < 1 || !q.capitalId) return (st.stage++, 0);
+    const last = dip.lastWarEnd.get(q.id) ?? -1e9;
+    if ((day - last) / 365 < BOT_WAR_COOLDOWN_YEARS) return (st.cooldown++, 0);
+    if (!sh.rngFor("botIntent", q.id, day).chance(BOT_WAR_CHANCE)) return (st.roll++, 0);
+    const borders = h.borders(day);
+    let best = 0;
+    let bestScore = 0;
+    let neighbours = 0;
+    for (const p of sh.polities(day, POLITY_LIST_MAX_AGE)) {
+      if (p.id === q.id || !p.capitalId || p.stage === "band") continue;
+      if (!borders.has(pairKey(q.id, p.id)) || dip.atWar(q.id, p.id) || dip.hasTruce(q.id, p.id, day)) continue;
+      neighbours++;
+      if (q.pop < p.pop * BOT_POP_RATIO) continue;
+      const km = kmBetween(q.capitalLon, q.capitalLat, p.capitalLon, p.capitalLat);
+      const score = Math.min(4, q.pop / Math.max(1, p.pop)) / (1 + km / 300);
+      if (score > bestScore || (score === bestScore && p.id < best)) {
+        bestScore = score;
+        best = p.id;
+      }
+    }
+    if (best) {
+      st.picked++;
+      if (st.firstPickDay < 0) st.firstPickDay = day;
+    } else if (neighbours) st.tooStrong++;
+    if (neighbours && st.firstNeighbourDay < 0) st.firstNeighbourDay = day;
+    else st.noNeighbour++;
+    return best;
   }
 
   /**

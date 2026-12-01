@@ -27,6 +27,9 @@ export interface BattleCardProps {
   time: TimeController;
 }
 
+/** An ended card folds itself away once the clock has run this many days past the battle's end. */
+const ENDED_CARD_DAYS = 4;
+
 const ACT_LABEL = ["", "Abertura", "Choque", "Desfecho"] as const;
 const ACT_ROMAN = ["", "I", "II", "III"] as const;
 
@@ -199,6 +202,13 @@ export default function BattleCard({ bus, store, time }: BattleCardProps) {
     if (b.days > prevDays.current && b.state === "fighting") bus.emit("sfx", { name: "tick" });
     prevDays.current = b.days;
   }, [b, b?.days, bus]);
+
+  // Never let an ended card linger while the clock runs (it would hide peace letters and moments):
+  // once the battle is over and days keep passing, the card closes by itself. While paused it stays.
+  const endedFor = b && b.state === "ended" && openId === b.id ? store.data.day - (b.startDay + b.days) : -1;
+  useEffect(() => {
+    if (endedFor >= ENDED_CARD_DAYS) store.closeBattle();
+  }, [endedFor, store]);
 
   if (!shown || !b) return null;
 
