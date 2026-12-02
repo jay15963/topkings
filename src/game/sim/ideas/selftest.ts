@@ -37,7 +37,7 @@ function run(years: number, splitAt = -1) {
       ideas = createIdeas(deps);
       ideas.codec.load(new BufferReader(w.finish()));
     }
-    ideas.yearly(y * 365);
+    ideas.step(y * 365);
     events += ideas.drainEvents().length;
   }
   return { h: ideas.checksum(0x811c9dc5) >>> 0, ideas, events };

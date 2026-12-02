@@ -32,7 +32,7 @@ import { fnvWord } from "../world/math";
 import { kmBetween } from "../society/dmath";
 import { readJson, writeJson } from "../save/codec";
 import { CrownShared } from "./shared";
-import { Diplomacy, OFFER_FROM_PLAYER_ANSWER_DAYS, WEAR_LOSS, winnersOf, type WarRec } from "./diplomacy";
+import { Diplomacy, OFFER_FROM_PLAYER_ANSWER_DAYS, PLAYER_BREATH_YEARS, WEAR_LOSS, winnersOf, type WarRec } from "./diplomacy";
 import { Dynasty } from "./dynasty";
 import { MarchReach } from "./reach";
 import { isDevScenarioOrder, runDevScenario, type DevScenarioOrder } from "./devScenario";
@@ -107,6 +107,8 @@ export interface CrownImpl extends CrownApi {
   attachLume(l: CrownLumeView): void;
   /** M2b: Rei-Nume / Mandato / Juramento state. */
   readonly divine: Divine;
+  /** M3: AI letters to the player (snapshot `proposals` / `civilWar`; null = none ever sent). */
+  letters(day: number): ReturnType<Realms["view"]> | null;
 }
 
 export function createCrown(ctx: CrownContext): CrownImpl {
@@ -117,10 +119,34 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   const div = new Divine(sh);
   let lumeMod: CrownLumeView | null = null;
   const realms = new Realms(sh, dip);
+  /** One M1 conquest roll (abstract wars; allocated once, called from crown.daily). */
+  const abstractRoll = (a: PolityId, d: PolityId, dd: number): boolean => ctx.bridge?.abstractConquest?.(a, d, dd) ?? false;
   dyn.onCrowned = (p, day) => {
     div.onSuccession(p, day, true);
     // M3: a weak succession may be contested (Guerra de Sucessão).
-    if (ctx.bridge) realms.civilWar(p, day, dyn.polityId);
+    // The player's ruler hears the pretender first (ultimatum letter); a delegated realm fights at once.
+    // The headless bot takes the letter path too and answers it with a logged order: `bot` is not in the
+    // order log, so branching on it here would break replay (run C replays with the bot off).
+    if (ctx.bridge) {
+      if (p === dyn.polityId && !realmDelegated) realms.offerUltimatum(p, day);
+      else realms.civilWar(p, day, dyn.polityId);
+    }
+  };
+  // Letters to the player: the headless bot answers through the logged path; a delegated realm at once.
+  realms.onLetter = (id, kind, day) => {
+    const p = playerPolity();
+    if (!p) return;
+    if (!bot && !realmDelegated) {
+      dip.decisionPending = true;
+      return;
+    }
+    const yes = sh.rngFor("letterAnswer", p, id, day).chance(0.6);
+    const order: Order =
+      kind === "proposal"
+        ? { kind: "answerProposal", polityId: p, proposalId: id, accept: yes }
+        : { kind: "civilWar", polityId: p, civilWarId: id, choice: yes ? "concede" : "fight" };
+    if (bot) botQueue.push(order);
+    else applyAi(order, day, true);
   };
   let log: OrderRecord[] = [];
   let bot = false;
@@ -211,9 +237,11 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     realms.onWar(w.attackers[0], w.defenders[0], w.startDay, playerPolity());
   };
   // M3: rebels and league allies go to war without the Autoridade charge (still capped worldwide).
-  realms.declare = (att, def, day) => {
+  realms.declare = (att, def, day, rebel) => {
     if (!sh.isAlive(att) || !sh.isAlive(def) || dip.atWar(att, def) || dip.wars.length >= MAX_WARS_WORLD + 4) return null;
     const p0 = playerPolity();
+    // Truces hold for leagues too; a pretender's rising is the only war that ignores them.
+    if (!rebel && (dip.hasTruce(att, def, day) || (def === p0 && playerBreathing(day)))) return null;
     const w = dip.declare(att, def, day, dip.lodMode(att, def, p0, day), p0);
     sh.dirtyPolities();
     return w;
@@ -366,6 +394,16 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         const why = realms.formFederation(order.polityId, order.threatId, day);
         return why ? rej(why) : OK;
       }
+      case "answerProposal": {
+        const why = realms.answerProposal(order.polityId, order.proposalId, order.accept, day, playerPolity());
+        sh.dirtyPolities();
+        return why ? rej(why) : OK;
+      }
+      case "civilWar": {
+        const why = realms.answerUltimatum(order.polityId, order.civilWarId, order.choice, day, playerPolity());
+        sh.dirtyPolities();
+        return why ? rej(why) : OK;
+      }
       case "grantIndependence": {
         const neo = realms.independence(order.polityId, day, playerPolity(), true);
         return neo ? { ok: true, createdId: neo } : rej("invalid");
@@ -434,6 +472,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (dip.atWar(att, def)) return rej("alreadyAtWar");
     if (dip.hasTruce(att, def, day)) return rej("cooldown");
     if (realms.married(att, def)) return rej("cooldown");
+    // The dynasty's realm gets its breathing truce after every peace (M3 fix: no war right after a war).
+    if (!byPlayer && def === playerPolity() && playerBreathing(day, true)) return rej("cooldown");
     if (!byPlayer && dip.wars.length >= MAX_WARS_WORLD) return rej("limit");
     // Shared border: exact scan for the player (rare, the UI waits on it); the AI reads the rolling
     // adjacency (≤ 1 year old, same for every run: deterministic) to keep declarations cheap.
@@ -452,6 +492,15 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (a.cultureId === d.cultureId) ctx.bridge?.addLegitimacy(att, -5);
     sh.dirtyPolities();
     return { ok: true, createdId: w.id };
+  }
+
+  /** The dynasty's realm made peace less than PLAYER_BREATH_YEARS ago (AI realms leave it alone). */
+  function playerBreathing(day: number, oneFront = false): boolean {
+    const p = playerPolity();
+    if (!p) return false;
+    if (oneFront && dip.warsOf(p) > 0) return true;
+    const last = dip.lastWarEnd.get(p);
+    return last !== undefined && day - last < PLAYER_BREATH_YEARS * 365 && dip.warsOf(p) === 0;
   }
 
   function endWar(w: WarRec, cause: "white" | "cede", winners: readonly PolityId[], day: number, byPlayer: boolean): void {
@@ -666,6 +715,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     daily(day) {
       if (!dyn.rec) return;
       dyn.checkRealm(day);
+      if (dip.wars.length && ctx.bridge?.abstractConquest) dip.dailyAbstract(day, playerPolity(), abstractRoll);
       if (dip.offers.length) {
         const p = playerPolity();
         if (dip.offers.some((o) => o.from === p && o.to !== p && day - o.day >= OFFER_FROM_PLAYER_ANSWER_DAYS)) {
@@ -701,6 +751,10 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       }
       lodUpgrade(day);
       ai.monthly(day);
+      // M3 realm depth: the yearly scans run one phase a month (crown/realm.ts), letters expire monthly.
+      // Only a delegated realm (a logged order) acts for the player here: the headless bot is not in the
+      // order log, so letting it marry through this unlogged path broke replay (run C diverged at 3386 a.S.).
+      if (warsEnabled()) realms.monthly(day, playerPolity(), realmDelegated, host.borders(day));
       // A delegated realm answers its own letters: no fixed pause for them.
       if (realmDelegated && !bot) dip.decisionPending = false;
     },
@@ -714,9 +768,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       if (warsEnabled()) reach.refresh(p, day);
       div.yearly(day);
       if (warsEnabled()) aiLume(day);
-      if (warsEnabled()) realms.yearly(day, playerPolity(), bot || realmDelegated, host.borders(day));
     },
 
+    letters: (day: number) => (realms.nextLetter === 1 ? null : realms.view(day)),
     wars: () => dip.info(),
     peaceOffers: () => {
       const p = playerPolity();

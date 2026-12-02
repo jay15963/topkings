@@ -30,6 +30,7 @@ export const FAITH_FRAG =
 uniform mat4 uInvViewProj;
 uniform sampler2D tFaithCol;
 uniform float uFe;
+uniform float uSea;   // 0 = ground pass; 1 = the softened copy drawn over the cloud sea (unexplored land)
 uniform vec4 uHoly[${MAX_HOLY}];   // x, z, radius km, strength
 uniform int uHolyCount;
 uniform vec4 uAsh[${MAX_ASH}];     // x, z, radius km, age 0..1 (fresh → settled)
@@ -66,6 +67,9 @@ void main() {
   float kmpp = max(t * uPxAngle, 1e-4);
   float land = landMask(ll, max(kmpp * 1.5, 4.0));
   float time = uAnimTime;
+  // névoa: the ground pass is full strength where explored; the sea pass only paints under the bank
+  float fogC = gessoAt(ll);
+  if (uSea > 0.5 && fogC < 0.03) discard;
 
   // ---- painted wash ----
   vec2 uv = lonLatToUv(ll);
@@ -84,14 +88,14 @@ void main() {
   // a border is where neighbouring faiths disagree: the pigment pools there (luminous rim)
   float rim = clamp(length(c0.rgb - cs.rgb) * 3.2, 0.0, 1.0) * cs.a;
   float grain = worldFbm(xz, 1.0, 431);
-  float a = cs.a * (0.52 + 0.22 * grain) + rim * 0.22;
+  float a = cs.a * (0.66 + 0.22 * grain) + rim * 0.3;
   vec3 wash = col * (0.9 + 0.35 * grain) + col * rim * 0.9 + vec3(1.0, 0.92, 0.7) * rim * 0.08;
   // luminous: a slow shimmer through the wash
   float shimmer = worldNoise(xz + vec2(time * 6.0, -time * 3.0), 0.25, 523);
   wash *= 0.94 + 0.12 * shimmer;
   a *= land;
   vec3 rgb = wash * a;
-  float alpha = a * 0.78;
+  float alpha = a * 0.86;
 
   // ---- holy Nascentes: breathing halo + an outgoing ring ----
   for (int i = 0; i < ${MAX_HOLY}; i++) {
@@ -166,7 +170,16 @@ void main() {
     alpha = max(alpha, clamp((line * 0.9 + glow * flash * 0.4) * fade, 0.0, 1.0));
   }
 
-  float k = uFe * mix(0.75, 1.0, daylightAt(ll));
-  gl_FragColor = vec4(rgb * k, clamp(alpha, 0.0, 1.0) * uFe);
+  float k = uFe * mix(0.8, 1.0, daylightAt(ll));
+  float ak = uFe;
+  if (uSea > 0.5) {
+    // over the cloud sea: a softened, breathing veil of the same pigments (the mode never looks empty)
+    float veil = smoothstep(0.03, 0.5, fogC) * (0.72 + 0.08 * sin(time * 0.6 + grain * 6.0));
+    // deepen the pigment so it holds against the bright cream bank (a watercolour stain on the clouds)
+    rgb = max(mix(vec3(tkLuma(rgb)), rgb, 1.35), 0.0) * 0.92;
+    k *= veil;
+    ak *= veil;
+  }
+  gl_FragColor = vec4(rgb * k, clamp(alpha, 0.0, 1.0) * ak);
 }
 `;

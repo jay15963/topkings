@@ -16,6 +16,7 @@ import type { FrameInfo, LayerContext, RenderLayer } from "../core/contract";
 import { project, RENDER_ORDER, unproject } from "../core/contract";
 import { SIM_H, SIM_W, type NumeInfo, type SimSnapshot } from "../../sim/types";
 import type { FaithSnapshot } from "../../sim/faith/types";
+import { IdeaFronts } from "./ideas";
 import { CRACK_SECONDS, FAITH_FRAG, FAITH_VERT, MAX_ASH, MAX_CRACKS, MAX_HOLY } from "./glsl";
 
 /** Luminous pigment set (sRGB): gold, azure, rose, jade, violet, coral, teal, amber, lilac, sea-green… */
@@ -67,6 +68,10 @@ class FaithLayer implements RenderLayer {
   private tex: THREE.DataTexture;
   private mat: THREE.ShaderMaterial;
   private mesh: THREE.Mesh;
+  /** Softened copy of the wash drawn just above the cloud sea (unexplored land): same uniforms, uSea = 1. */
+  private seaMat: THREE.ShaderMaterial;
+  private seaMesh: THREE.Mesh;
+  private ideas: IdeaFronts;
   private vp = new THREE.Matrix4();
   private numes = new Map<number, NumeInfo>();
   private lastVersion = -1;
@@ -100,6 +105,7 @@ class FaithLayer implements RenderLayer {
         uInvViewProj: { value: new THREE.Matrix4() },
         tFaithCol: { value: this.tex },
         uFe: { value: 0 },
+        uSea: { value: 0 },
         uHoly: { value: Array.from({ length: MAX_HOLY }, () => new THREE.Vector4()) },
         uHolyCount: { value: 0 },
         uAsh: { value: Array.from({ length: MAX_ASH }, () => new THREE.Vector4()) },
@@ -129,6 +135,28 @@ class FaithLayer implements RenderLayer {
       (this.mat.uniforms.uInvViewProj.value as THREE.Matrix4).copy(this.vp).invert();
     };
     this.object.add(this.mesh);
+    this.seaMat = new THREE.ShaderMaterial({
+      uniforms: { ...this.mat.uniforms, uSea: { value: 1 } },
+      vertexShader: FAITH_VERT,
+      fragmentShader: FAITH_FRAG,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    });
+    this.seaMesh = new THREE.Mesh(g, this.seaMat);
+    this.seaMesh.frustumCulled = false;
+    // just above the cloud sea (fog/index.ts CLOUD_SEA_ORDER = politicalFx + 2), below army pins and labels
+    this.seaMesh.renderOrder = RENDER_ORDER.politicalFx + 3;
+    this.seaMesh.visible = false;
+    this.seaMesh.onBeforeRender = this.mesh.onBeforeRender;
+    this.object.add(this.seaMesh);
+    this.ideas = new IdeaFronts(ctx);
+    this.object.add(this.ideas.object);
     try {
       this.fake = new URLSearchParams(window.location.search).get("fefake") === "1";
     } catch {
@@ -148,6 +176,8 @@ class FaithLayer implements RenderLayer {
     uFe.value += (want - uFe.value) * (1 - Math.exp(-f.dt * 3.2));
     if (Math.abs(uFe.value - want) < 0.003) uFe.value = want;
     this.mesh.visible = uFe.value > 0;
+    this.seaMesh.visible = uFe.value > 0 && this.ctx.uniforms.uGesso.value > 0;
+    this.ideas.update(f);
 
     if (snap && sim.version !== this.lastVersion) {
       this.lastVersion = sim.version;
@@ -346,7 +376,9 @@ class FaithLayer implements RenderLayer {
   dispose(): void {
     this.tex.dispose();
     this.mat.dispose();
+    this.seaMat.dispose();
     this.mesh.geometry.dispose();
+    this.ideas.dispose();
     const w = window as unknown as { __topkingsFaith?: unknown };
     delete w.__topkingsFaith;
   }

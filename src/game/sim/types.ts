@@ -888,6 +888,10 @@ export interface SimSnapshot {
   faith?: import("./faith").FaithSnapshot | null;
   /** M3 sim-ideas: player's adopted Ideas + glowing fronts / per-realm masks (fronts/realms null = unchanged). */
   ideas?: import("./ideas").IdeasSnapshot | null;
+  /** M3 sim-crown: AI letters waiting for the player's `answerProposal` (HUD m3View ProposalView). */
+  proposals?: { id: number; kind: "marriage" | "federation"; fromName: string; terms: string; expiresDay: number }[];
+  /** M3 sim-crown: a pretender's ultimatum waiting for the player's `civilWar` order (null = none). */
+  civilWar?: { id: number; pretender: string; support: number; expiresDay: number } | null;
 }
 
 /** Static world info sent once with "ready". */

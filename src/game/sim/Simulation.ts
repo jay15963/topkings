@@ -400,6 +400,7 @@ export class Simulation {
       const t2 = prof ? this.now() : 0;
       this.crown.monthly(d);
       this.faith.monthly(d); // M3 sim-faith: Fé field
+      this.ideas.monthly(d); // M3 perf: the ideas year step runs in month 6
       if (prof) {
         const t3 = this.now();
         prof.monthly.push(t3 - t0);
@@ -912,6 +913,8 @@ export class Simulation {
       faith: this.faith.drainSnapshot(),
       era: this.eras.view(this.day),
       ideas: this.ideas.snapshot(player),
+      // M3 sim-crown: AI letters to the player (marriage / federation) and a pretender's ultimatum.
+      ...(player ? (crown.letters(this.day) ?? { proposals: [], civilWar: null }) : {}),
     };
   }
 

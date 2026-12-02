@@ -8,14 +8,37 @@ Arquivos: `capacitor.config.json` (appId `io.github.jay15963.topkings`, `webDir:
 `android:*` em `package.json`. A pasta `android/` é gerada pelo `android:setup` e deve ser commitada
 depois de gerada (ícones/splash podem ser ajustados lá).
 
-## Pré-requisitos (uma vez)
+## Baixar o APK pronto (sem instalar nada no PC)
+
+O APK de debug é gerado no GitHub Actions a cada push na `main` (workflow
+`.github/workflows/android.yml`, "Android APK"; também dá para rodar à mão em Actions → Android APK →
+Run workflow). Ele usa Node 20 + JDK 21 + o Android SDK do runner, faz o export estático **sem base
+path**, gera a pasta `android/` com `npx cap add android` (se ela não estiver commitada, já em
+paisagem), roda `cap sync` e `./gradlew assembleDebug`.
+
+Onde baixar:
+
+1. **Link fixo (último build da `main`):**
+   <https://github.com/jay15963/topkings/releases/download/android-latest/topkings-debug.apk>
+   (página: Releases → "TopKings Android (debug, último build)", tag `android-latest`, recriada a cada build).
+2. **Artefato do workflow:** Actions → Android APK → o run desejado → Artifacts → `topkings-debug-apk`
+   (zip com o `topkings-debug.apk`, guardado 30 dias).
+
+Instalar: abra o `.apk` no celular e permita "instalar apps de fontes desconhecidas" para o navegador /
+gerenciador de arquivos. É um build de **debug** (assinado com a chave de debug do runner): para
+atualizar, às vezes é preciso desinstalar o anterior; os saves ficam no app e somem ao desinstalar.
+O deploy do GitHub Pages (`deploy.yml`) não muda e continua independente.
+
+## Build local (opcional)
+
+### Pré-requisitos (uma vez)
 
 1. **JDK 21** (o Capacitor 9 / AGP 8.x não roda com Java 8). Defina `JAVA_HOME` para ele.
 2. **Android Studio** (ou só as command-line tools) com Android SDK Platform 35 e Build-Tools 35.
    Defina `ANDROID_HOME` (Windows: `%LOCALAPPDATA%\Android\Sdk`).
 3. Node 20+ (já usado pelo projeto).
 
-## Passos exatos
+### Passos exatos
 
 ```bash
 # 1. Instala @capacitor/cli, core e android e gera a pasta android/ (uma vez)
@@ -38,7 +61,7 @@ Instalar no aparelho conectado por USB (depuração USB ligada):
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Ajustes depois do `android:setup`
+### Ajustes depois do `android:setup`
 
 - `android/app/src/main/AndroidManifest.xml`, na `<activity>`: `android:screenOrientation="sensorLandscape"`
   (o jogo é paisagem; retrato pausa e salva) e `android:configChanges` já vem do template.

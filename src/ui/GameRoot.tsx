@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bus } from "@/game/core/bus";
 import { AudioEngine } from "@/game/audio/AudioEngine";
+import { m3SfxForEvent } from "@/game/audio/m3Events";
 import { startClockFromQuery, TimeController } from "@/game/time/TimeController";
 import { SPEED_DAYS_PER_SECOND, type Speed } from "@/game/core/types";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
@@ -400,8 +401,11 @@ export default function GameRoot() {
             bus.emit("chronicleEvent", e);
             if (recentEvents.push(e) > 2 * SAVE_CHRONICLE_MAX) recentEvents.splice(0, SAVE_CHRONICLE_MAX);
             if (BIRTH_EVENT_TYPES.includes(e.type)) bus.emit("civBorn", e);
-            const sfx = sfxForEvent(e, followCtx);
-            if (sfx && sfxGate.allow(nowS, e, followCtx)) audio.play(sfx);
+            const m3x = m3SfxForEvent(e, followCtx.lineage);
+            const sfx = m3x ? null : sfxForEvent(e, followCtx);
+            if (m3x) {
+              if (sfxGate.allow(nowS, e, followCtx)) audio.playExtra(m3x);
+            } else if (sfx && sfxGate.allow(nowS, e, followCtx)) audio.play(sfx);
             else if (!sfx) {
               const extra = arrivalSfx(e, followCtx);
               if (extra) audio.playExtra(extra);

@@ -50,6 +50,8 @@ import {
   simLonOf,
   zocKm,
   type ArmyInfo,
+  type ArmySeason,
+  type ArmySupply,
   type ArmyRoute,
   type BattleInfo,
   type BattleOutcome,
@@ -89,10 +91,16 @@ import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
-import { RASCUNHO_ACTS, RASCUNHO_EVENT_CHANCE, RASCUNHO_REACH_KM, seasonAt, seasonAttrition, seasonMarch, SUPPLY_EVERY_DAYS, SUPPLY_FOOD_PER_DAY, SUPPLY_KM, UNSUPPLIED_LOSS_PER_DAY } from "./depth";
+import { RASCUNHO_ACTS, RASCUNHO_EVENT_CHANCE, RASCUNHO_REACH_KM, SEASON, seasonAt, seasonAttrition, seasonMarch, SUPPLY_EVERY_DAYS, SUPPLY_FOOD_PER_DAY, SUPPLY_KM, UNSUPPLIED_LOSS_PER_DAY } from "./depth";
 
 /** Daily loss share of a host on mountain / glacier cells outside its realm (PROPOSED). */
 const MOUNTAIN_LOSS_PER_DAY = 0.004;
+/** SEASON code → snapshot name. */
+const SEASON_NAMES: ArmySeason[] = [];
+SEASON_NAMES[SEASON.none] = "none";
+SEASON_NAMES[SEASON.winter] = "winter";
+SEASON_NAMES[SEASON.monsoon] = "monsoon";
+SEASON_NAMES[SEASON.harshWinter] = "harshWinter";
 
 type Result = { ok: boolean; reason?: OrderRejectReason; createdId?: number };
 
@@ -3695,9 +3703,33 @@ export class WarEngine {
         raisedDay: S.raised[s],
         homeSettlementId: S.home[s],
         seen: this.seenBy(s, viewer),
+        ...this.supplyView(s, day),
       });
     }
     return out;
+  }
+
+  /**
+   * M3 supply / season / attrition for the UI (read-only: the cached supply verdict, never a fresh
+   * evaluation, so building a snapshot cannot change sim state). Mirrors upkeepDay's loss rules.
+   */
+  private supplyView(s: number, day: number): { supply: ArmySupply; season: ArmySeason; attritionDay: number } {
+    const S = this.S;
+    const own = this.ctx.field.owner[S.cell[s]] === S.polity[s];
+    const supplied = !own && !!S.supplyOk && S.supplyOk[s] === 1;
+    const se = seasonAt(S.lat[s], day);
+    let loss = 0;
+    if (!own && !S.battle[s]) {
+      loss = seasonAttrition(se, supplied) + (supplied || S.kind[s] !== 0 ? 0 : UNSUPPLIED_LOSS_PER_DAY);
+      const tr = this.ctx.world.grid.terrain[S.cell[s]];
+      if (tr === TERRAIN.mountain || tr === TERRAIN.glacier) loss += MOUNTAIN_LOSS_PER_DAY;
+      if (!supplied && S.food[s] <= 0) loss += STARVING_LOSS_PER_DAY;
+    }
+    return {
+      supply: own ? "home" : supplied ? "supplied" : "cut",
+      season: SEASON_NAMES[se] ?? "none",
+      attritionDay: Math.round(loss * 1e5) / 1e5,
+    };
   }
 
   drainRoutes(all: boolean): ArmyRoute[] {

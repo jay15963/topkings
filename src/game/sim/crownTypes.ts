@@ -231,7 +231,19 @@ export interface ArmyInfo {
    * stored in the worker's SoA and never folded into any checksum.
    */
   seen: boolean;
+  /**
+   * M3 supply (view only, from the last cached evaluation): "home" on its own realm's land,
+   * "supplied" abroad within reach of a friendly settlement / occupied land, "cut" out of supply.
+   */
+  supply?: ArmySupply;
+  /** M3 season where the host stands today. */
+  season?: ArmySeason;
+  /** M3 expected share of men lost per day out here (season + cut supply + bare pass + hunger), e.g. 0.0035. */
+  attritionDay?: number;
 }
+
+export type ArmySupply = "home" | "supplied" | "cut";
+export type ArmySeason = "none" | "winter" | "harshWinter" | "monsoon";
 
 /** Route segment kinds (GDD §7 preview: "atrito vermelho, embarque azul, travessia de rio âmbar"). */
 export type RouteSegmentKind = "march" | "attrition" | "embark" | "sea" | "ford" | "enemyZoc";
@@ -589,7 +601,11 @@ export type Order =
   /** Gather the small realms of your culture within 1500 km of `threatId` (>= 2.5x your people) into a league. */
   | { kind: "formFederation"; polityId: PolityId; threatId: PolityId }
   /** Grant freedom to the realm's distant colonies (>= 1600 km from the capital): a new realm + 20-year truce. */
-  | { kind: "grantIndependence"; polityId: PolityId };
+  | { kind: "grantIndependence"; polityId: PolityId }
+  /** Answer an AI realm's letter (snapshot `proposals`: marriage / federation). */
+  | { kind: "answerProposal"; polityId: PolityId; proposalId: number; accept: boolean }
+  /** Answer a pretender's ultimatum (snapshot `civilWar`): fight now or cede the far provinces. */
+  | { kind: "civilWar"; polityId: PolityId; civilWarId: number; choice: "fight" | "concede" };
 
 export type OrderKind = Order["kind"];
 

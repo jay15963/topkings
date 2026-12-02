@@ -318,9 +318,14 @@
 .tlCanvas {
   width: 100%;
   height: auto;
+  /* Never taller than the open book: the whole map + caption stay visible (mobile landscape too). */
+  max-height: calc(94vh - 4.2rem);
+  object-fit: contain;
   display: block;
+  margin: 0 auto;
   border-radius: 3px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  /* drop-shadow follows the drawn map, not the letterboxed element box (mobile landscape). */
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35));
 }
 .scrub {
   width: 100%;
@@ -335,6 +340,12 @@
   .pageL,
   .pageR {
     padding: 0.5rem 0.7rem;
+  }
+  .tlCanvas {
+    max-height: calc(94vh - 3rem);
+  }
+  .scrub {
+    margin-top: 0.2rem;
   }
   .bookText {
     font-size: 0.78rem;

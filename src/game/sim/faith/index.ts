@@ -439,40 +439,60 @@ export function createFaith(deps: FaithDeps): FaithApi {
   }
 
   // ------------------------------------------------------------------ monthly: the Fé field
-  const cnt = new Map<number, number>();
+  // Perf (M3): dense polity → pantheon lookup and a 16-slot tally per faith cell (no Maps in the
+  // 8192 × 16 sample loop). Same result as the Map version: max count, ties to the smaller id.
+  let pidOf = new Int32Array(4096);
+  const tallyId = new Int32Array(16);
+  const tallyN = new Int32Array(16);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for the module API
   function monthly(_day: number): void {
     if (!pantheons.size) return;
     rebuildPolityMap();
+    let maxPol = 0;
+    for (const k of polityP.keys()) if (k > maxPol) maxPol = k;
+    if (maxPol >= pidOf.length) pidOf = new Int32Array(Math.max(maxPol + 1, pidOf.length * 2));
+    for (const [k, v] of polityP) pidOf[k] = v;
+    const pidLen = pidOf.length;
     const owner = field.owner;
     let changed = false;
     for (const p of pantheons.values()) p.cells = 0;
+    // Dead pantheons' faith passes to their absorber (resolved once per month, not per cell).
+    const deadTo = new Map<number, number>();
+    for (const q of pantheons.values()) {
+      if (q.state === "vivo") continue;
+      let to = 0;
+      for (const p of pantheons.values()) if (p.state === "vivo" && p.merged.includes(q.id)) { to = p.id; break; }
+      deadTo.set(q.id, to);
+    }
     for (let fy = 0; fy < FAITH_H; fy++) {
       for (let fx = 0; fx < FAITH_W; fx++) {
         const fc = fy * FAITH_W + fx;
-        cnt.clear();
         let best = 0;
         let bestN = 0;
+        let nt = 0;
         for (let sy = 1; sy < FAITH_SCALE; sy += 2) {
           const row = (fy * FAITH_SCALE + sy) * SIM_W + fx * FAITH_SCALE;
           for (let sx = 1; sx < FAITH_SCALE; sx += 2) {
             const o = owner[row + sx];
-            if (!o) continue;
-            const pid = polityP.get(o);
+            if (!o || o >= pidLen) continue;
+            const pid = pidOf[o];
             if (!pid) continue;
-            const n = (cnt.get(pid) ?? 0) + 1;
-            cnt.set(pid, n);
+            let t = 0;
+            while (t < nt && tallyId[t] !== pid) t++;
+            if (t === nt) { tallyId[nt] = pid; tallyN[nt++] = 0; }
+            const n = ++tallyN[t];
             if (n > bestN || (n === bestN && pid < best)) { best = pid; bestN = n; }
           }
         }
-        const target = Math.min(255, bestN * 16);
         const d0 = dom[fc];
+        if (!best && !d0 && !inten[fc]) continue; // no faith here and none arriving: unchanged
+        const target = Math.min(255, bestN * 16);
         const i0 = inten[fc];
         let d1 = d0;
         let i1 = i0;
         if (d0 && pantheons.get(d0)?.state !== "vivo") {
           // A merged pantheon's faith passes to its absorber; a dark one fades.
-          let to = 0;
-          for (const p of pantheons.values()) if (p.state === "vivo" && p.merged.includes(d0)) { to = p.id; break; }
+          const to = deadTo.get(d0) ?? 0;
           d1 = to;
           if (!to) i1 = i0 >> 1;
         }
@@ -513,6 +533,7 @@ export function createFaith(deps: FaithDeps): FaithApi {
         }
       }
     }
+    for (const k of polityP.keys()) pidOf[k] = 0;
     if (changed) rev++;
   }
 

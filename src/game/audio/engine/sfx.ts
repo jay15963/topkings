@@ -13,6 +13,7 @@ import { ChoirSection, hornSwell, playBuffer } from "./voices";
 import { kBiquad } from "./nodes";
 import { Moments } from "./moments";
 import { CrownSounds } from "./crown";
+import { M3_MIN_GAP, M3_SFX, M3Sounds, type M3SfxName } from "./m3sounds";
 
 /** Minimum seconds between two plays of the same sound (anti-spam, protects the mix). */
 const MIN_GAP: Record<SfxName, number> = {
@@ -63,8 +64,13 @@ const MIN_GAP: Record<SfxName, number> = {
 };
 
 /** Extra one-shots outside SfxName (arrivals are frequent: long gaps keep them a texture, not a din). */
-export type ExtraSfxName = "arrive" | "settle";
-const EXTRA_MIN_GAP: Record<ExtraSfxName, number> = { arrive: 6, settle: 4 };
+export type ExtraSfxName = "arrive" | "settle" | M3SfxName;
+const EXTRA_MIN_GAP: Record<ExtraSfxName, number> = { arrive: 6, settle: 4, ...M3_MIN_GAP };
+
+/** True for the extra (non-SfxName) one-shots, so the bus "sfx" channel can carry them too. */
+export function isExtraSfx(name: string): name is ExtraSfxName {
+  return name === "arrive" || name === "settle" || (M3_SFX as readonly string[]).includes(name);
+}
 
 /** Per-sound loudness trims (tuned by measurement in /lab/audio). */
 const LEVEL: Record<SfxName, number> = {
@@ -129,6 +135,7 @@ export class Sfx {
   private awakenAt = -Infinity;
   private readonly moments: Moments;
   private readonly crown: CrownSounds;
+  private readonly m3: M3Sounds;
 
   constructor(
     private readonly ctx: BaseAudioContext,
@@ -142,6 +149,7 @@ export class Sfx {
     this.hall = mixer.layer("sfx", 0.75, 1);
     this.moments = new Moments(ctx, this, bank, rng.fork());
     this.crown = new CrownSounds(ctx, this, bank, rng.fork());
+    this.m3 = new M3Sounds(ctx, this, bank, rng.fork());
   }
 
   /** Returns false when rate-limited or not ready. */
@@ -259,7 +267,8 @@ export class Sfx {
     this.lastExtra.set(name, t);
     const key = this.music.key;
     if (name === "arrive") this.moments.arrive(t, key, 1);
-    else this.moments.settle(t, key, 1);
+    else if (name === "settle") this.moments.settle(t, key, 1);
+    else this.m3.play(name, t, key);
     return true;
   }
 

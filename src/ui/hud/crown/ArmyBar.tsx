@@ -348,7 +348,7 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
             <span className={styles.nameShort}>{shortHostName(a.name)}</span>
           </span>
           <span className={styles.state}>{stateText(a)}</span>
-          <SupplyLine bus={bus} armyId={a.id} />
+          <SupplyLine bus={bus} army={a} />
         </div>
         <span className={styles.plate} key={Math.round(a.men / 50)}>
           {fmtK(a.men)}

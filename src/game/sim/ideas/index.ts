@@ -8,7 +8,7 @@
  * Mãos Nuas carries it twice as fast. A realm ADOPTS an Idea once a third of its settlements hold it
  * and then gets its small effect (growth, loyalty applied here; quality / Lume / march exported).
  *
- * Deterministic (§2.13): yearly only, iteration by ascending settlement id, every roll from a
+ * Deterministic (§2.13): once a year (month 6, see `monthly`), iteration by ascending settlement id, every roll from a
  * stateless stream derived from the world seed + year (nothing to save but the state below).
  */
 import { createRng, mixSeed } from "../../core/names";
@@ -70,8 +70,15 @@ export interface IdeasSnapshot {
 }
 
 export interface IdeasApi {
-  /** Call once a year (doy 0), after the society's yearly step. */
+  /**
+   * Called once a year (doy 0). Perf (M3): a no-op now; the year's step runs in `monthly` at month
+   * slot 6 (doy 183) so it stays off the year boundary. Kept so the fixed call order is unchanged.
+   */
   yearly(day: number): void;
+  /** Call at each month start (after the society's monthly step): runs the year's step in month 6. */
+  monthly(day: number): void;
+  /** The year's full step right now (tests / tools); guarded to once per year. */
+  step(day: number): void;
   adopted(polity: PolityId): number;
   /** Summed effect of the realm's adopted Ideas (sim-war: quality / march; economy: lume). */
   effects(polity: PolityId): IdeaEffect;
@@ -458,8 +465,13 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
 
   const isEmpty = () => s.lastYear < 0;
 
+  const IDEAS_MONTH_DOY = 183; // month slot 6
   const api: IdeasApi = {
-    yearly,
+    yearly: () => {},
+    monthly: (day) => {
+      if (day % DAYS_PER_YEAR === IDEAS_MONTH_DOY) yearly(day);
+    },
+    step: yearly,
     adopted: (p) => adoptedMap.get(p) ?? 0,
     effects: (p) => sumEffects(adoptedMap.get(p) ?? 0),
     lean: (p) => leanMap.get(p) ?? 0,

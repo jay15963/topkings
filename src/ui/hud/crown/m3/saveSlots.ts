@@ -5,6 +5,7 @@
  * resumes that path), so no new glue is needed.
  */
 import {
+  keepAsPrevious,
   currentAutosaver,
   readSave,
   saveDb,
@@ -84,12 +85,17 @@ export async function loadNamed(key: string): Promise<boolean> {
   const rec: SaveRecord | null = await readSave(key as SaveSlot);
   if (!rec) return false;
   currentAutosaver()?.dispose();
+  // The game being replaced goes to "previous" (never silently lost).
+  const cur = await readSave("autosave");
+  if (cur) await keepAsPrevious(cur);
   const ok = await writeSave({ ...rec, slot: "autosave", name: undefined });
   if (!ok) return false;
   const url = new URL(window.location.href);
   url.searchParams.set("skip", "1");
   url.searchParams.set("resume", "1");
   url.searchParams.delete("day");
+  // The world is built from the seed before the checkpoint is applied: keep them the same world.
+  if (rec.summary?.seed) url.searchParams.set("seed", rec.summary.seed);
   window.location.assign(url.toString());
   return true;
 }

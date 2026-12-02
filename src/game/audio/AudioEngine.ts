@@ -19,6 +19,7 @@ import { DEFAULT_VOLUMES, clamp01, type AudioScene, type AudioVolumes } from "./
 
 export type { AudioScene, AudioVolumes } from "./engine/types";
 export type { ExtraSfxName } from "./engine/sfx";
+import { isExtraSfx } from "./engine/sfx";
 
 const STORAGE_KEY = "topkings.audio.v1";
 /** Most devices run at 48 kHz; buffers at another rate are resampled by the browser on playback. */
@@ -163,6 +164,8 @@ export class AudioEngine {
 
   play(name: SfxName, opts?: { speed?: number; amount?: number }): void {
     this.claimDevHandle();
+    // M3 one-shots ride the same bus "sfx" channel (see src/ui/hud/crown/m3/m3Sfx.ts).
+    if (isExtraSfx(name)) return this.playExtra(name);
     const gate = this.gate();
     if (gate) return this.log(name, gate);
     try {

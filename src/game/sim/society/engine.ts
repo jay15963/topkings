@@ -1285,6 +1285,12 @@ export class SocietyEngine {
     if (anyLow || this.unrestCells.length) this.unrestDirty = true;
     this.lumeMonth(day);
     this.arrivalsMonth(day);
+    // Perf (M3): the yearly arrivals roll + its whole-world front scan, amortised into month 4.
+    if (MONTH_SLOT[day % DAYS_PER_YEAR] === 4 && day % DAYS_PER_YEAR !== 0) {
+      this.arrivalsYear(day, yearOf(day));
+      this.emitDirty = true;
+      this.refreshAlive();
+    }
   }
 
   private cultDist(a: number, b: number): number {
@@ -1462,7 +1468,7 @@ export class SocietyEngine {
     this.birthsSecession(day, year, rng);
     this.birthsCollapse(day, year, rng);
     this.birthsColony(day, year, rng);
-    this.arrivalsYear(day, year);
+    // arrivalsYear runs in month slot 4 (see monthly): its world scan stays off the year boundary.
     this.identity(day, year, rng);
     this.numesYear(day, year, rng);
     this.timeline(day, year);
@@ -2175,7 +2181,14 @@ export class SocietyEngine {
       if (used.has(D.id) || D.died) continue;
       const dc = D.capital!;
       const members = tribes.filter(
-        (t) => t !== D && !used.has(t.id) && !t.died && this.cultDist(t.culture, D.culture) <= 0.4 && kmBetween(dc.lon, dc.lat, t.capital!.lon, t.capital!.lat) <= T.UNION_KM,
+        (t) =>
+          t !== D &&
+          !used.has(t.id) &&
+          !t.died &&
+          // Exact prefilter: the latitude gap alone already exceeds the union reach.
+          Math.abs(t.capital!.lat - dc.lat) * KM_PER_DEG <= T.UNION_KM &&
+          this.cultDist(t.culture, D.culture) <= 0.4 &&
+          kmBetween(dc.lon, dc.lat, t.capital!.lon, t.capital!.lat) <= T.UNION_KM,
       );
       if (members.length + 1 < T.UNION_MIN_TRIBES) continue;
       members.sort((a, b) => b.pop - a.pop || a.id - b.id);
@@ -2184,7 +2197,8 @@ export class SocietyEngine {
       const dominant = D.pop >= mean * 1.25;
       let threat: Polity | null = null;
       for (const q of this.alive) {
-        if (q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < 2 || this.cultDist(q.culture, D.culture) <= 0.4) continue;
+        if (q.died || !q.capital || POLITY_STAGE_INDEX[q.stage] < 2 || q.pop < D.pop || Math.abs(q.capital.lat - dc.lat) * KM_PER_DEG > T.UNION_THREAT_KM) continue;
+        if (this.cultDist(q.culture, D.culture) <= 0.4) continue;
         if (q.pop >= D.pop && kmBetween(dc.lon, dc.lat, q.capital.lon, q.capital.lat) <= T.UNION_THREAT_KM) {
           threat = q;
           break;

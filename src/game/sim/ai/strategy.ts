@@ -83,6 +83,8 @@ const NEAR_GATES: WarGates = { minStage: 1, cooldownYears: 12, minAgeYears: 10, 
 const FAR_GATES: WarGates = { minStage: 2, cooldownYears: 20, minAgeYears: 15, legitimacy: 30, chance: [0, 0, 0.02, 0.04, 0.04], ratio: 1.4, opportunistRatio: 1.0, km: 800 };
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
+/** Share a defending last-stand realm commits (every hand). */
+const LAST_STAND_SHARE = 1;
 /**
  * Age of the polity list the strategy may read. MUST stay 0: the list cache is not saved in
  * checkpoints, so any staleness would make a resumed run decide on different data (save/resume
@@ -299,15 +301,25 @@ export class Strategy {
     const b = h.sh.bridge;
     const eco = h.sh.ctx.war.economy(p.id);
     if (!b || !eco) return;
-    const limit = MAX_ARMIES_BY_STAGE[p.stage];
+    // Levy of the last stand: the dynasty's realm (or any 1–2 town realm) defending its land calls
+    // every hand and one more host (M3 fix: the line died in its first defensive war).
+    const lastStand = this.defending(p, isPlayer);
+    const limit = MAX_ARMIES_BY_STAGE[p.stage] + (lastStand ? 1 : 0);
     let have = 0;
     for (const a of h.armiesToday(day)) if (a.polityId === p.id && a.kind === "army") have++;
     if (have >= limit) return;
-    const men = Math.floor((eco.maoDeObra * RAISE_SHARE) / (limit - have));
+    const men = Math.floor((eco.maoDeObra * (lastStand ? LAST_STAND_SHARE : RAISE_SHARE)) / (limit - have));
     if (men < MIN_ARMY_MEN) return;
     const cap = b.capitalOf(p.id);
     if (!cap) return;
     this.emit({ kind: "raiseArmy", polityId: p.id, settlementId: cap, men }, day, isPlayer);
+  }
+
+  /** `p` defends a real war and is the dynasty's realm or a small one (≤ 2 settlements). */
+  private defending(p: PolityInfo, isPlayer: boolean): boolean {
+    if (!isPlayer && p.settlements > 2) return false;
+    for (const w of this.host.dip.wars) if (w.mode === "real" && w.defenders.includes(p.id)) return true;
+    return false;
   }
 
   private validTarget(p: PolityInfo, target: PolityId, day: number): boolean {

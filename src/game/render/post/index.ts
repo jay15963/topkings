@@ -44,10 +44,22 @@ class Post implements PostPipeline {
   private tiltDiv = 2;
   private tilt = 0;
   private bloomGain = 0.7;
+  /** M3 Elipse: the sim's era flag (SimSnapshot.era.eclipse), eased; dev `__topkingsPost.eclipse(s)` forces it. */
+  private readonly sim: LayerContext["sim"];
+  private eclipse = 0;
+  private eclipseFor = 0;
+  private eclipseForced = 0;
 
   constructor(ctx: LayerContext) {
     this.renderer = ctx.three.renderer;
     this.shared = ctx.uniforms;
+    this.sim = ctx.sim;
+    (window as unknown as { __topkingsPost?: unknown }).__topkingsPost = {
+      eclipse: (seconds = 12) => {
+        this.eclipseForced = seconds;
+      },
+      state: () => ({ eclipse: this.eclipse }),
+    };
     this.quality = ctx.quality;
     const r = this.renderer;
     const ext = r.extensions;
@@ -146,6 +158,9 @@ class Post implements PostPipeline {
         uSepia: this.shared.uSepia,
         uSepiaFront: this.shared.uSepiaFront,
         uSilence: this.shared.uSilence,
+        uEclipse: { value: 0 },
+        uRealTime: this.shared.uRealTime,
+        uAspect: { value: 16 / 9 },
       },
       defines,
     );
@@ -163,6 +178,17 @@ class Post implements PostPipeline {
     cu.uBloom.value = this.bloomGain;
     // A touch more vignette at the Atlas (frames the globe-map), lighter up close.
     cu.uVignette.value = 0.16 + 0.06 * Math.min(1, Math.max(0, 1 - u.uZoom.value * 1.6));
+    // M3 Elipse: the moon slides over the sun (~3 s), the deep dark holds a few seconds, then the light
+    // relaxes to a lingering dimness for the rest of the "ano sem colheita" and fades back after it.
+    const era = this.sim.snapshot?.era;
+    if (this.eclipseForced > 0) this.eclipseForced = Math.max(0, this.eclipseForced - f.dt);
+    const on = !!era?.eclipse || this.eclipseForced > 0;
+    this.eclipseFor = on ? this.eclipseFor + f.dt : 0;
+    const target = on ? (this.eclipseFor < 9 ? 1 : 0.45) : 0;
+    const rate = target > this.eclipse ? 0.75 : 0.45;
+    this.eclipse += (target - this.eclipse) * (1 - Math.exp(-f.dt * rate));
+    if (Math.abs(target - this.eclipse) < 0.002) this.eclipse = target;
+    cu.uEclipse.value = this.eclipse;
   }
 
   /**
@@ -305,6 +331,7 @@ class Post implements PostPipeline {
   resize(width: number, height: number, dpr: number): void {
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
+    this.compMat.uniforms.uAspect.value = w / h;
     this.sceneRT.setSize(w, h);
     let mw = Math.max(1, Math.floor(w / this.bloomDiv));
     let mh = Math.max(1, Math.floor(h / this.bloomDiv));
@@ -335,6 +362,7 @@ class Post implements PostPipeline {
     this.downMat.dispose();
     this.upMat.dispose();
     this.compMat.dispose();
+    delete (window as unknown as { __topkingsPost?: unknown }).__topkingsPost;
     const gl = this.gl2();
     if (gl) for (const q of [...this.timerFree, ...this.timerBusy]) gl.deleteQuery(q);
     this.timerFree = [];

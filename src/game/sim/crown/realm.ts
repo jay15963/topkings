@@ -13,7 +13,7 @@ import { fnvWord } from "../world/math";
 import { kmBetween } from "../society/dmath";
 import { createRng, mixSeed } from "../../core/names";
 import type { PolityId, PolityInfo, SettlementId, OrderRejectReason } from "../types";
-import { yearPhrase, type CrownShared } from "./shared";
+import { monthOf, yearPhrase, type CrownShared } from "./shared";
 import type { Diplomacy } from "./diplomacy";
 
 export interface MarriageRec {
@@ -28,6 +28,34 @@ export interface FederationRec {
   threat: PolityId;
   day: number;
 }
+/** A letter from an AI realm to the player (answered with the `answerProposal` order). */
+export interface ProposalRec {
+  id: number;
+  kind: "marriage" | "federation";
+  from: PolityId;
+  /** Federation: the giant the league stands against (0 for a marriage). */
+  threat: PolityId;
+  day: number;
+  expiresDay: number;
+}
+/** A pretender's ultimatum to the player (answered with the `civilWar` order). */
+export interface UltimatumRec {
+  id: number;
+  polity: PolityId;
+  /** 0..1 share of the realm behind the pretender. */
+  support: number;
+  day: number;
+  expiresDay: number;
+}
+/** Days a letter waits for the player's answer. */
+export const LETTER_DAYS = 90;
+/** Days a pretender waits before rising anyway. */
+export const ULTIMATUM_DAYS = 60;
+/** At most one letter of a kind per this many years. */
+const LETTER_EVERY_YEARS = 10;
+/** Yearly chance a bordering house sends a marriage letter (once the rate limit allows). */
+const LETTER_MARRIAGE_CHANCE = 0.25;
+
 export interface RealmStats {
   civilWars: number;
   marriages: number;
@@ -58,8 +86,18 @@ export class Realms {
   feds: FederationRec[] = [];
   nextFed = 1;
   stats: RealmStats = { civilWars: 0, marriages: 0, unions: 0, federations: 0, independences: 0 };
+  /** Letters to the player, oldest first. */
+  proposals: ProposalRec[] = [];
+  nextLetter = 1;
+  /** Day of the last letter by kind ("marriage" | "federation" | "civilWar"). */
+  lastLetter: Record<string, number> = {};
+  ultimatum: UltimatumRec | null = null;
+  /** Letters sent / accepted (harness). */
+  letters = { sent: 0, accepted: 0, refused: 0, expired: 0 };
+  /** Set by the crown: the headless bot / delegated realm answers a fresh letter (seeded). */
+  onLetter: ((id: number, kind: "proposal" | "ultimatum", day: number) => void) | null = null;
   /** Set by the crown: declares a war without the Autoridade charge (rebels, federation allies). */
-  declare: ((att: PolityId, def: PolityId, day: number) => { name: string } | null) | null = null;
+  declare: ((att: PolityId, def: PolityId, day: number, rebel?: boolean) => { name: string } | null) | null = null;
 
   readonly sh: CrownShared;
   readonly dip: Diplomacy;
@@ -70,7 +108,7 @@ export class Realms {
   }
 
   get empty(): boolean {
-    return !this.marriages.length && !this.feds.length && this.nextFed === 1;
+    return !this.marriages.length && !this.feds.length && this.nextFed === 1 && this.nextLetter === 1;
   }
 
   married(a: PolityId, b: PolityId): boolean {
@@ -215,7 +253,7 @@ export class Realms {
       p === player ? "Um pretendente reclama o seu trono" : `Guerra de Sucessão em ${pn}`,
       `${yearPhrase(day)}, um pretendente ao trono de ${sh.fullName(p, day)} ergueu as províncias distantes e fundou ${sh.fullName(rebel, day)}.`,
     );
-    const w = this.declare?.(rebel, p, day);
+    const w = this.declare?.(rebel, p, day, true);
     if (w) w.name = `Guerra de Sucessão de ${pn}`;
     return true;
   }
@@ -362,71 +400,311 @@ export class Realms {
     }
   }
 
-  // ---- yearly ----
+  // ---- yearly work, spread over the months (one phase per month: crown.monthly stays cheap) ----
 
-  yearly(day: number, player: PolityId, aiPlaysPlayer: boolean, borders: ReadonlySet<number>): void {
+  monthly(day: number, player: PolityId, aiPlaysPlayer: boolean, borders: ReadonlySet<number>): void {
     const sh = this.sh;
-    // Cleanup: the dead leave marriages and leagues.
-    this.marriages = this.marriages.filter((m) => sh.isAlive(m.a) && sh.isAlive(m.b));
-    for (const f of this.feds) f.members = f.members.filter((q) => sh.isAlive(q));
-    this.feds = this.feds.filter((f) => f.members.length >= 2 && sh.isAlive(f.threat));
-    // Personal unions (one a year at most).
-    for (const m of this.marriages.slice()) {
-      if (!sh.rngFor("union", m.a, m.b, day).chance(UNION_CHANCE)) continue;
-      if (this.union(m, day, player)) {
-        this.marriages.splice(this.marriages.indexOf(m), 1);
-        break;
-      }
-    }
-    const list = sh.polities(day, 90).slice().sort((a, b) => a.id - b.id);
-    const aiOf = (p: PolityId) => p !== player || aiPlaysPlayer;
-    // AI civil wars (one a year).
-    for (const p of list) {
-      if (!aiOf(p.id) || p.id === player || p.stage === "band" || p.settlements < 4 || p.legitimacy >= WEAK_LEGITIMACY - 10) continue;
-      if (!sh.rngFor("aiCivil", p.id, day).chance(AI_CIVIL_CHANCE)) continue;
-      if (this.civilWar(p.id, day, player, true)) break;
-    }
-    // Colonial independence (one a year; the player's colonies too — it may grant them first).
-    for (const p of list) {
-      if (p.stage === "band" || p.settlements < 3 || !sh.rngFor("indep", p.id, day).chance(INDEPENDENCE_CHANCE)) continue;
-      if (this.independence(p.id, day, player, false)) break;
-    }
-    // AI marriages: bordering houses of other lineages (at most 2 a year).
-    let wed = 0;
-    for (const p of list) {
-      if (wed >= 2) break;
-      if (!aiOf(p.id) || p.stage === "band" || this.spouses(p.id).length >= MAX_MARRIAGES_PER_REALM) continue;
-      if (!sh.rngFor("aiMarry", p.id, day).chance(AI_MARRIAGE_CHANCE)) continue;
-      let pick = 0;
-      for (const q of list) {
-        if (q.id === p.id || q.id === player || q.stage === "band" || q.lineageId === p.lineageId) continue;
-        if (!borders.has(p.id < q.id ? p.id * 65536 + q.id : q.id * 65536 + p.id)) continue;
-        if (!this.dip.atWar(p.id, q.id) && !this.married(p.id, q.id)) {
-          pick = q.id;
+    this.letterTick(day, player);
+    const m = monthOf(day);
+    if (m === 0) {
+      // Cleanup: the dead leave marriages and leagues.
+      if (this.marriages.some((x) => !sh.isAlive(x.a) || !sh.isAlive(x.b))) this.marriages = this.marriages.filter((x) => sh.isAlive(x.a) && sh.isAlive(x.b));
+      for (const f of this.feds) if (f.members.some((q) => !sh.isAlive(q))) f.members = f.members.filter((q) => sh.isAlive(q));
+      if (this.feds.some((f) => f.members.length < 2 || !sh.isAlive(f.threat))) this.feds = this.feds.filter((f) => f.members.length >= 2 && sh.isAlive(f.threat));
+      // Personal unions (one a year at most).
+      for (const x of this.marriages.slice()) {
+        if (!sh.rngFor("union", x.a, x.b, day).chance(UNION_CHANCE)) continue;
+        if (this.union(x, day, player)) {
+          this.marriages.splice(this.marriages.indexOf(x), 1);
           break;
         }
       }
-      if (pick && !this.proposeMarriage(p.id, pick, day, player)) wed++;
+      return;
     }
-    // AI federations: around the largest kingdom/empire, small realms of one culture league (one a year).
-    if (this.feds.length < MAX_FEDERATIONS) {
-      let big: PolityInfo | null = null;
-      for (const p of list) if ((p.stage === "kingdom" || p.stage === "empire") && (!big || p.pop > big.pop)) big = p;
-      if (big && !this.feds.some((f) => f.threat === big!.id)) {
-        for (const p of list) {
-          if (!aiOf(p.id) || p.id === player || p.stage === "band" || p.pop * 2.5 > big.pop) continue;
-          if (kmBetween(p.capitalLon, p.capitalLat, big.capitalLon, big.capitalLat) > FED_RADIUS_KM) continue;
-          if (!sh.rngFor("aiFed", p.id, day).chance(0.25)) continue;
-          if (!this.formFederation(p.id, big.id, day)) break;
+    if (m !== 2 && m !== 4 && m !== 5 && m !== 7 && m !== 8 && m !== 10) return;
+    // The society's list (≤ 90 days old: the crown cache); already in ascending id order is not part
+    // of the contract, so sort once per phase (no per-month allocation otherwise).
+    const list = sh.polities(day, 90).slice().sort((a, b) => a.id - b.id);
+    const aiOf = (p: PolityId) => p !== player || aiPlaysPlayer;
+    if (m === 2) {
+      // AI civil wars (one a year).
+      for (const p of list) {
+        if (!aiOf(p.id) || p.id === player || p.stage === "band" || p.settlements < 4 || p.legitimacy >= WEAK_LEGITIMACY - 10) continue;
+        if (!sh.rngFor("aiCivil", p.id, day).chance(AI_CIVIL_CHANCE)) continue;
+        if (this.civilWar(p.id, day, player, true)) break;
+      }
+    } else if (m === 5) {
+      // Colonial independence (one a year; the player's colonies too — it may grant them first).
+      for (const p of list) {
+        if (p.stage === "band" || p.settlements < 3 || !sh.rngFor("indep", p.id, day).chance(INDEPENDENCE_CHANCE)) continue;
+        if (this.independence(p.id, day, player, false)) break;
+      }
+    } else if (m === 8) {
+      // AI marriages: bordering houses of other lineages (at most 2 a year).
+      let wed = 0;
+      for (const p of list) {
+        if (wed >= 2) break;
+        if (!aiOf(p.id) || p.stage === "band" || this.spouses(p.id).length >= MAX_MARRIAGES_PER_REALM) continue;
+        if (!sh.rngFor("aiMarry", p.id, day).chance(AI_MARRIAGE_CHANCE)) continue;
+        let pick = 0;
+        for (const q of list) {
+          if (q.id === p.id || q.id === player || q.stage === "band" || q.lineageId === p.lineageId) continue;
+          if (!borders.has(p.id < q.id ? p.id * 65536 + q.id : q.id * 65536 + p.id)) continue;
+          if (!this.dip.atWar(p.id, q.id) && !this.married(p.id, q.id)) {
+            pick = q.id;
+            break;
+          }
+        }
+        if (pick && !this.proposeMarriage(p.id, pick, day, player)) wed++;
+      }
+    } else if (m === 10) {
+      // AI federations: around the largest kingdom/empire, small realms of one culture league (one a year).
+      if (this.feds.length < MAX_FEDERATIONS) {
+        let big: PolityInfo | null = null;
+        for (const p of list) if ((p.stage === "kingdom" || p.stage === "empire") && (!big || p.pop > big.pop)) big = p;
+        if (big && !this.feds.some((f) => f.threat === big!.id)) {
+          for (const p of list) {
+            if (!aiOf(p.id) || p.id === player || p.stage === "band" || p.pop * 2.5 > big.pop) continue;
+            if (kmBetween(p.capitalLon, p.capitalLat, big.capitalLon, big.capitalLat) > FED_RADIUS_KM) continue;
+            if (!sh.rngFor("aiFed", p.id, day).chance(0.25)) continue;
+            if (!this.formFederation(p.id, big.id, day)) break;
+          }
         }
       }
+    } else if (m === 4) this.marriageLetter(day, player, list, borders);
+    else if (m === 7) this.federationLetter(day, player, list);
+  }
+
+  // ---- letters to the player (M3: AI realms propose; `answerProposal` / `civilWar` orders) ----
+
+  private canWrite(kind: string, day: number): boolean {
+    const last = this.lastLetter[kind];
+    return last === undefined || day - last >= LETTER_EVERY_YEARS * 365;
+  }
+
+  private send(kind: ProposalRec["kind"], from: PolityId, threat: PolityId, day: number, player: PolityId): void {
+    const sh = this.sh;
+    const rec: ProposalRec = { id: this.nextLetter++, kind, from, threat, day, expiresDay: day + LETTER_DAYS };
+    this.proposals.push(rec);
+    this.lastLetter[kind] = day;
+    this.letters.sent++;
+    const fn = sh.fullName(from, day);
+    sh.emit(
+      day,
+      kind === "marriage" ? "marriage" : "federation",
+      3,
+      "succession",
+      [from, player],
+      sh.placeOf(from, day),
+      [{ kind: "treaty", text: "por carta selada", weight: 1 }],
+      kind === "marriage" ? `${sh.shortName(from, day)} propõe casamento` : `${sh.shortName(from, day)} propõe uma liga`,
+      kind === "marriage"
+        ? `${yearPhrase(day)}, chegou a carta de ${fn}: a casa propõe unir-se à sua em casamento.`
+        : `${yearPhrase(day)}, ${fn} escreveu: diante de ${sh.fullName(threat, day)}, que os reinos pequenos jurem defender uns aos outros.`,
+    );
+    this.onLetter?.(rec.id, "proposal", day);
+  }
+
+  /** A bordering house of another lineage asks the player's house in marriage (rate-limited, seeded). */
+  private marriageLetter(day: number, player: PolityId, list: readonly PolityInfo[], borders: ReadonlySet<number>): void {
+    const sh = this.sh;
+    if (!player || !this.canWrite("marriage", day) || this.proposals.some((x) => x.kind === "marriage")) return;
+    const me = sh.polity(player, day);
+    if (!me || me.stage === "band" || this.spouses(player).length >= MAX_MARRIAGES_PER_REALM) return;
+    if (!sh.rngFor("letterMarriage", player, day).chance(LETTER_MARRIAGE_CHANCE)) return;
+    let pick = 0;
+    let best = -1;
+    for (const q of list) {
+      if (q.id === player || q.stage === "band" || q.lineageId === me.lineageId) continue;
+      if (!borders.has(player < q.id ? player * 65536 + q.id : q.id * 65536 + player)) continue;
+      if (this.dip.atWar(player, q.id) || this.married(player, q.id) || this.spouses(q.id).length >= MAX_MARRIAGES_PER_REALM) continue;
+      if (q.pop > best) {
+        best = q.pop;
+        pick = q.id;
+      }
     }
+    if (pick) this.send("marriage", pick, 0, day, player);
+  }
+
+  /** A giant looms within FED_RADIUS_KM of the player's capital: a small neighbour asks for a league. */
+  private federationLetter(day: number, player: PolityId, list: readonly PolityInfo[]): void {
+    const sh = this.sh;
+    if (!player || !this.canWrite("federation", day) || this.federationOf(player) || this.feds.length >= MAX_FEDERATIONS) return;
+    if (this.proposals.some((x) => x.kind === "federation")) return;
+    const me = sh.polity(player, day);
+    if (!me || me.stage === "band") return;
+    let big: PolityInfo | null = null;
+    for (const q of list) {
+      if (q.id === player || q.pop < me.pop * 2.5 || (q.stage !== "kingdom" && q.stage !== "empire" && q.stage !== "chiefdom")) continue;
+      if (kmBetween(q.capitalLon, q.capitalLat, me.capitalLon, me.capitalLat) > FED_RADIUS_KM) continue;
+      if (!big || q.pop > big.pop) big = q;
+    }
+    if (!big || this.married(player, big.id)) return;
+    let from: PolityInfo | null = null;
+    let fromKm = 1e9;
+    for (const q of list) {
+      if (q.id === player || q.id === big.id || q.stage === "band" || q.pop * 2.5 > big.pop || this.federationOf(q.id)) continue;
+      if (this.dip.atWar(q.id, player) || this.dip.atWar(q.id, big.id)) continue;
+      const km = kmBetween(q.capitalLon, q.capitalLat, me.capitalLon, me.capitalLat) + (q.cultureId === me.cultureId ? 0 : 400);
+      if (km < fromKm && km < FED_RADIUS_KM) {
+        fromKm = km;
+        from = q;
+      }
+    }
+    if (from) this.send("federation", from.id, big.id, day, player);
+  }
+
+  /** A weak succession in the player's realm: the pretender writes first (fight or cede the far half). */
+  offerUltimatum(p: PolityId, day: number): boolean {
+    const sh = this.sh;
+    const info = sh.polity(p, day);
+    if (this.ultimatum || !info || info.stage === "band" || info.settlements < 3 || info.legitimacy >= WEAK_LEGITIMACY) return false;
+    if (!this.canWrite("civilWar", day) || !sh.rngFor("pretender", p, day).chance(0.5)) return false;
+    const support = Math.min(0.7, Math.max(0.2, (WEAK_LEGITIMACY - info.legitimacy) / 60 + 0.2));
+    this.ultimatum = { id: this.nextLetter++, polity: p, support: Math.round(support * 100) / 100, day, expiresDay: day + ULTIMATUM_DAYS };
+    this.lastLetter.civilWar = day;
+    this.letters.sent++;
+    sh.emit(
+      day,
+      "civilWar",
+      3,
+      "revolt",
+      [p],
+      sh.placeOf(p, day),
+      [{ kind: "succession", text: "por uma sucessão sem legitimidade", weight: 1 }],
+      "Um pretendente reclama o seu trono",
+      `${yearPhrase(day)}, um pretendente ao trono de ${sh.fullName(p, day)} exige as províncias distantes. Ceda-as, ou ele as erguerá em armas.`,
+    );
+    this.onLetter?.(this.ultimatum.id, "ultimatum", day);
+    return true;
+  }
+
+  /** `answerProposal` order: validation + effects. Null = applied. */
+  answerProposal(polityId: PolityId, id: number, accept: boolean, day: number, player: PolityId): OrderRejectReason | null {
+    if (polityId !== player) return "notYours";
+    const rec = this.proposals.find((x) => x.id === id);
+    if (!rec) return "ended";
+    if (typeof accept !== "boolean") return "invalid";
+    this.proposals.splice(this.proposals.indexOf(rec), 1);
+    if (!accept || !this.sh.isAlive(rec.from)) {
+      this.letters.refused++;
+      // A refused house remembers: a little legitimacy lost abroad, nothing more.
+      if (!accept && rec.kind === "marriage") this.sh.bridge?.addLegitimacy(player, -1);
+      return accept ? "ended" : null;
+    }
+    if (rec.kind === "marriage") {
+      const why = this.proposeMarriage(rec.from, player, day, player);
+      if (why) return why;
+    } else {
+      const sh = this.sh;
+      if (this.federationOf(player) || this.feds.length >= MAX_FEDERATIONS || !sh.isAlive(rec.threat)) return "busy";
+      const old = this.federationOf(rec.from);
+      if (old) return "busy";
+      const t = sh.polity(rec.threat, day);
+      const members = [player, rec.from];
+      if (t)
+        for (const q of sh.polities(day, 90)) {
+          if (members.length >= 5) break;
+          if (members.includes(q.id) || q.id === rec.threat || q.stage === "band" || q.pop * 2.5 > t.pop || this.federationOf(q.id)) continue;
+          if (this.dip.atWar(q.id, player) || this.dip.atWar(q.id, rec.from)) continue;
+          if (kmBetween(q.capitalLon, q.capitalLat, t.capitalLon, t.capitalLat) > FED_RADIUS_KM * 0.6) continue;
+          members.push(q.id);
+        }
+      this.found(members, rec.threat, day, rec.from);
+    }
+    this.letters.accepted++;
+    return null;
+  }
+
+  /** `civilWar` order: fight (the pretender rises now) or concede (the far half leaves in peace + truce). */
+  answerUltimatum(polityId: PolityId, id: number, choice: string, day: number, player: PolityId): OrderRejectReason | null {
+    const u = this.ultimatum;
+    if (polityId !== player) return "notYours";
+    if (!u || u.id !== id) return "ended";
+    if (choice !== "fight" && choice !== "concede") return "invalid";
+    this.ultimatum = null;
+    this.resolveUltimatum(u, choice === "concede", day, player);
+    return null;
+  }
+
+  private resolveUltimatum(u: UltimatumRec, concede: boolean, day: number, player: PolityId): void {
+    if (!this.sh.isAlive(u.polity)) return;
+    if (!concede) {
+      this.civilWar(u.polity, day, player, true);
+      return;
+    }
+    const eng = this.engine();
+    const m = eng?.livePolity(u.polity);
+    if (!m || !m.capital) return;
+    const cap = m.capital;
+    const rest = m.settlements.filter((s) => s !== cap && !s.mobile);
+    rest.sort((x, y) => kmBetween(y.lon, y.lat, cap.lon, cap.lat) - kmBetween(x.lon, x.lat, cap.lon, cap.lat) || x.id - y.id);
+    const grp = rest.slice(0, Math.max(1, Math.floor(rest.length * u.support))).map((s) => s.id);
+    const neo = this.secede(u.polity, grp, day, "pretenderPeace");
+    if (!neo) return;
+    this.stats.civilWars++;
+    this.dip.addTruce(u.polity, neo, day + 20 * 365);
+    this.sh.bridge?.addLegitimacy(u.polity, 10);
+    const sh = this.sh;
+    sh.emit(
+      day,
+      "civilWar",
+      3,
+      "succession",
+      [neo, u.polity],
+      sh.placeOf(neo, day),
+      [{ kind: "succession", text: "pela paz com o pretendente", weight: 1 }],
+      "O pretendente leva as províncias distantes",
+      `${yearPhrase(day)}, para poupar o reino de uma guerra de sucessão, ${sh.fullName(u.polity, day)} cedeu as terras distantes ao pretendente, que fundou ${sh.fullName(neo, day)}.`,
+    );
+  }
+
+  /** Expiry (monthly): an unanswered letter lapses; an unanswered pretender rises. */
+  private letterTick(day: number, player: PolityId): void {
+    if (this.proposals.length && this.proposals[0].expiresDay <= day) {
+      const before = this.proposals.length;
+      this.proposals = this.proposals.filter((x) => x.expiresDay > day && this.sh.isAlive(x.from));
+      this.letters.expired += before - this.proposals.length;
+    }
+    const u = this.ultimatum;
+    if (u && (u.expiresDay <= day || u.polity !== player)) {
+      this.ultimatum = null;
+      if (u.polity === player) this.resolveUltimatum(u, false, day, player);
+    }
+  }
+
+  /** Snapshot view (pt-BR terms; HUD shape of ui/hud/crown/m3/m3View.ts). */
+  view(day: number): {
+    proposals: { id: number; kind: "marriage" | "federation"; fromName: string; terms: string; expiresDay: number }[];
+    civilWar: { id: number; pretender: string; support: number; expiresDay: number } | null;
+  } {
+    const sh = this.sh;
+    return {
+      proposals: this.proposals.map((x) => ({
+        id: x.id,
+        kind: x.kind,
+        fromName: sh.fullName(x.from, day),
+        terms:
+          x.kind === "marriage"
+            ? "a herdeira da casa para o seu herdeiro; enquanto durar, não haverá guerra entre vocês"
+            : `uma liga contra ${sh.shortName(x.threat, day)}: se ele atacar um, todos marcham`,
+        expiresDay: x.expiresDay,
+      })),
+      civilWar: this.ultimatum
+        ? { id: this.ultimatum.id, pretender: `Um pretendente de ${sh.shortName(this.ultimatum.polity, day)}`, support: this.ultimatum.support, expiresDay: this.ultimatum.expiresDay }
+        : null,
+    };
   }
 
   // ---- view / determinism / save ----
 
   checksum(h: number): number {
     h = fnvWord(h, this.nextFed);
+    if (this.nextLetter !== 1) {
+      h = fnvWord(h, this.nextLetter);
+      for (const x of this.proposals) h = fnvWord(fnvWord(fnvWord(fnvWord(h, x.id), x.from), x.threat), x.expiresDay);
+      if (this.ultimatum) h = fnvWord(fnvWord(h, this.ultimatum.id), this.ultimatum.expiresDay);
+    }
     for (const m of this.marriages) h = fnvWord(fnvWord(fnvWord(h, m.a), m.b), m.day);
     for (const f of this.feds) {
       h = fnvWord(fnvWord(h, f.id), f.threat);
@@ -434,13 +712,31 @@ export class Realms {
     }
     return h;
   }
-  save(): { marriages: MarriageRec[]; feds: FederationRec[]; nextFed: number; stats: RealmStats } {
-    return { marriages: this.marriages, feds: this.feds, nextFed: this.nextFed, stats: this.stats };
+  save(): {
+    marriages: MarriageRec[];
+    feds: FederationRec[];
+    nextFed: number;
+    stats: RealmStats;
+    letters?: { proposals: ProposalRec[]; nextLetter: number; lastLetter: Record<string, number>; ultimatum: UltimatumRec | null; counts: Realms["letters"] };
+  } {
+    return {
+      marriages: this.marriages,
+      feds: this.feds,
+      nextFed: this.nextFed,
+      stats: this.stats,
+      letters: this.nextLetter === 1 ? undefined : { proposals: this.proposals, nextLetter: this.nextLetter, lastLetter: this.lastLetter, ultimatum: this.ultimatum, counts: this.letters },
+    };
   }
   load(s: ReturnType<Realms["save"]> | undefined): void {
     this.marriages = s?.marriages ?? [];
     this.feds = s?.feds ?? [];
     this.nextFed = s?.nextFed ?? 1;
     this.stats = s?.stats ?? { civilWars: 0, marriages: 0, unions: 0, federations: 0, independences: 0 };
+    const l = s?.letters;
+    this.proposals = l?.proposals ?? [];
+    this.nextLetter = l?.nextLetter ?? 1;
+    this.lastLetter = l?.lastLetter ?? {};
+    this.ultimatum = l?.ultimatum ?? null;
+    this.letters = l?.counts ?? { sent: 0, accepted: 0, refused: 0, expired: 0 };
   }
 }

@@ -24,6 +24,10 @@ import { CrownShared, pairKey, yearASOf, yearPhrase } from "./shared";
 
 /** Truce after any peace (PROPOSED, approved Decision 6). */
 export const TRUCE_YEARS = 10;
+/** A realm this small keeps its capital at the peace table (cession of the rest only). */
+export const SMALL_REALM_SETTLEMENTS = 2;
+/** AI realms leave the dynasty's realm alone this long after any of its peaces (its breathing truce). */
+export const PLAYER_BREATH_YEARS = 10;
 /** Player answers AI offers within this many days (§2.8). */
 export const OFFER_PLAYER_DAYS = 60;
 /** AI answers within the next month. */
@@ -55,6 +59,8 @@ export const EXHAUSTED_WEAR = 0.8;
  * gets a tired peace). The longest an abstract war lasts.
  */
 export const ABSTRACT_MAX_DAYS = 6 * 365;
+/** Days between two M1 conquest rolls of one abstract war. */
+export const ABSTRACT_ROLL_DAYS = 30;
 /** Weariness per month at war / recovery per month at peace (§2.8). */
 export const WEAR_PER_MONTH = 0.01;
 export const WEAR_RECOVERY = 0.02;
@@ -349,7 +355,33 @@ export class Diplomacy {
     const losers = winners.length ? (winners.includes(w.attackers[0]) ? w.defenders : w.attackers) : [];
     const before: [number, PolityId][] = [];
     if (terms === "cede" && b && cause !== "conquest") for (const p of losers) for (const sid of b.settlementsOf(p)) before.push([sid, p]);
-    if (w.mode === "real" && cause !== "conquest") sh.ctx.war.endWar(w.id, terms, winners, day);
+    // A small realm (1–2 settlements) capitulates by cession but keeps its capital: never annihilated
+    // at the table (M3 fix: the dynasty's last realm died in one peace).
+    const small = terms === "cede" && b && cause !== "conquest" && w.mode === "real" && losers.length === 1 && winners.length > 0 && b.settlementsOf(losers[0]).length <= SMALL_REALM_SETTLEMENTS;
+    if (small && b) {
+      const L = losers[0];
+      const cap = b.capitalOf(L);
+      const occ = sh.ctx.war.occupation;
+      let give = 0;
+      let giveTo = winners[0];
+      for (const sid of b.settlementsOf(L)) {
+        if (sid === cap) continue;
+        const st = b.settlement(sid);
+        if (!st) continue;
+        give = sid;
+        const o = occ[st.cell];
+        if (o && winners.includes(o)) giveTo = o;
+      }
+      sh.ctx.war.endWar(w.id, "white", winners, day);
+      if (give && sh.isAlive(L)) {
+        const st = b.settlement(give);
+        if (st) {
+          b.transferSettlement(give, giveTo, day, "peace", true);
+          b.pushTransfer({ kind: "stamp", day, polityId: giveTo, fromIds: [L], lon: st.lon, lat: st.lat, radiusKm: 90, eventId: 0 });
+        }
+      }
+      b.addLegitimacy(L, -8);
+    } else if (w.mode === "real" && cause !== "conquest") sh.ctx.war.endWar(w.id, terms, winners, day);
     let moved = 0;
     for (const [sid, p] of before) {
       const st = b?.settlement(sid);
@@ -636,17 +668,9 @@ export class Diplomacy {
           continue;
         }
       } else {
-        // Abstract (§2.14): the decisive M1 conquest roll, once a month; else a tired peace.
-        if (abstractConquest) {
-          w.tries++;
-          sh.dirtyPolities();
-          if (abstractConquest(att, def, day)) {
-            w.score = 100;
-            sh.dirtyPolities();
-            this.end(w, "conquest", [att], day, player, false);
-            continue;
-          }
-        }
+        // Abstract (§2.14): the decisive M1 conquest roll runs once a month per war, on the war's own
+        // day of the month (dailyAbstract: spread over the days, so crown.monthly stays light).
+        void abstractConquest;
         if (day - w.startDay >= ABSTRACT_MAX_DAYS) {
           this.end(w, "exhausted", [], day, player, false);
           continue;
@@ -670,6 +694,30 @@ export class Diplomacy {
     }
     // Truces.
     if (this.truces.some((t) => t.until <= day)) this.truces = this.truces.filter((t) => t.until > day);
+  }
+
+  /**
+   * Abstract wars (§2.14): each war rolls the M1 conquest once every 30 days, phased by its start day
+   * (same odds as the old monthly roll; the cost is spread over the month). Called from crown.daily.
+   */
+  dailyAbstract(day: number, player: PolityId, abstractConquest: ((att: PolityId, def: PolityId, day: number) => boolean) | null): void {
+    if (!abstractConquest || !this.wars.length) return;
+    const sh = this.sh;
+    for (let i = 0; i < this.wars.length; i++) {
+      const w = this.wars[i];
+      if (w.mode !== "abstract" || day <= w.startDay || (day - w.startDay) % ABSTRACT_ROLL_DAYS !== 0) continue;
+      const att = w.attackers[0];
+      const def = w.defenders[0];
+      if (!sh.isAlive(att) || !sh.isAlive(def)) continue;
+      w.tries++;
+      sh.dirtyPolities();
+      if (abstractConquest(att, def, day)) {
+        w.score = 100;
+        sh.dirtyPolities();
+        this.end(w, "conquest", [att], day, player, false);
+        i--;
+      }
+    }
   }
 
   /** War intents need this long before a declaration (exported for the AI). */

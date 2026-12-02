@@ -15,11 +15,76 @@
     warn 1.6s ease-in-out infinite alternate;
 }
 .sack {
+  flex: none;
   width: 8px;
   height: 9px;
   border-radius: 3px 3px 4px 4px;
   background: linear-gradient(180deg, #d9bf86, #8a6a2e);
   box-shadow: 0 0 0 0.8px #4d360f;
+}
+.sack[data-tone="home"] {
+  background: linear-gradient(180deg, #a8d98a, #3d6b2a);
+}
+.sack[data-tone="supplied"] {
+  background: linear-gradient(180deg, #f6d98a, #a8781e);
+}
+.sack[data-tone="cut"] {
+  background: linear-gradient(180deg, #f08a6a, #8e2410);
+  box-shadow:
+    0 0 0 0.8px #4d0e04,
+    0 0 6px rgba(217, 80, 47, 0.8);
+}
+.supply[data-tone="supplied"] .supplyText {
+  color: #7a5410;
+}
+.season {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 5px;
+  margin-left: 1px;
+  border-left: 1px solid rgba(92, 63, 18, 0.3);
+  color: #4d360f;
+}
+.season[data-glyph="snow"],
+.season[data-glyph="storm"] {
+  color: #2a4a7a;
+}
+.season[data-glyph="rain"] {
+  color: #2a5a7a;
+}
+.seasonIcon {
+  flex: none;
+  animation: seasonIn 0.6s cubic-bezier(0.3, 1.6, 0.5, 1) both;
+}
+.season[data-glyph="snow"] .seasonIcon,
+.season[data-glyph="storm"] .seasonIcon {
+  animation:
+    seasonIn 0.6s cubic-bezier(0.3, 1.6, 0.5, 1) both,
+    snowSpin 6s linear 0.6s infinite;
+}
+@keyframes seasonIn {
+  from {
+    opacity: 0;
+    transform: scale(0.3) rotate(-40deg);
+  }
+}
+@keyframes snowSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.loss {
+  padding-left: 5px;
+  border-left: 1px solid rgba(92, 63, 18, 0.3);
+  color: #8e2410;
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+  .seasonIcon,
+  .supply[data-bad] {
+    animation: none !important;
+  }
 }
 .faith dt {
   display: inline-flex;

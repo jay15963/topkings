@@ -6,7 +6,8 @@
  * pessoal, federação), the civil-war / pretender decision, colonial independence notices, and the
  * Salvar / Carregar menu (named slots). Mounted once by CrownHud. Mobile 844×390, touch ≥ 44 px.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { m3Sfx } from "./m3Sfx";
 import type { Bus } from "@/game/core/bus";
 import type { Order } from "@/game/sim/types";
 import type { TimeController } from "@/game/time/TimeController";
@@ -95,24 +96,54 @@ export default function DepthHud({ bus, store, time }: Props) {
 
 /* ------------------------------------------------------------------ era banner */
 
+const ERA_SEEN_KEY = "topkings.eraSeen";
+
 function EraBanner({ bus, m3 }: { bus: Bus; m3: M3Store }) {
   const kind = m3.data.era?.kind;
+  const hud = attachSimHud(bus);
+  // The era banner never shares the screen with the follow onboarding: it waits until that closes.
+  const onboarding = useSyncExternalStore(hud.subscribeState, () => hud.onboarding, () => false);
   const [shown, setShown] = useState<EraKind | null>(null);
-  const seen = useRef<EraKind | null | undefined>(undefined);
+  const seen = useRef<EraKind | null>(null);
+  const eraKey = kind ? `${kind}:${m3.data.era?.startDay ?? 0}` : "";
   useEffect(() => {
-    if (seen.current === undefined) {
-      // First read: an era already under way is announced too (a resumed game).
-      seen.current = null;
+    if (!kind || kind === seen.current || onboarding) return;
+    // Loading a saved game reloads the page: an era already announced in this tab stays quiet.
+    let announced = false;
+    try {
+      announced = window.sessionStorage.getItem(ERA_SEEN_KEY) === eraKey;
+    } catch {
+      /* storage blocked: announce */
     }
-    if (!kind || kind === seen.current) return;
+    if (announced) {
+      seen.current = kind;
+      return;
+    }
+    // Let the onboarding charter finish folding away before the banner unfurls.
+    const delay = seen.current === null ? 900 : 0;
+    const before = seen.current;
     seen.current = kind;
-    setShown(kind);
-    bus.emit("sfx", { name: "numeBorn" });
-    window.setTimeout(() => bus.emit("sfx", { name: "seal" }), 900);
-    const t = window.setTimeout(() => setShown(null), 7000);
-    return () => window.clearTimeout(t);
-  }, [kind, bus]);
-  if (!shown) return null;
+    let hide = 0;
+    let fired = false;
+    const show = window.setTimeout(() => {
+      fired = true;
+      try {
+        window.sessionStorage.setItem(ERA_SEEN_KEY, eraKey);
+      } catch {
+        /* storage blocked */
+      }
+      setShown(kind);
+      m3Sfx(bus, kind === "elipse" ? "elipse" : "era");
+      hide = window.setTimeout(() => setShown(null), 7000);
+    }, delay);
+    return () => {
+      window.clearTimeout(show);
+      window.clearTimeout(hide);
+      if (!fired) seen.current = before;
+    };
+  }, [kind, eraKey, bus, onboarding]);
+  // Never drawn over the onboarding sheet (it may reopen while a banner is up).
+  if (!shown || onboarding) return null;
   const e = ERA_TEXT[shown];
   return (
     <div
@@ -259,7 +290,9 @@ function DiplomacyLetters({
   const key = p ? `p${p.id}` : cw ? `c${cw.id}` : "";
   useEffect(() => {
     if (!key) return;
-    bus.emit("sfx", { name: key.startsWith("c") ? "warDeclared" : "seal" });
+    if (key.startsWith("c")) bus.emit("sfx", { name: "warDeclared" });
+    else m3Sfx(bus, "letter");
+    haptic([8, 40, 12]);
   }, [key, bus]);
   if (!p && !cw) return null;
   const send = (
@@ -283,9 +316,17 @@ function DiplomacyLetters({
       <section
         className={styles.letter}
         data-tone="war"
+        data-proposal
         aria-label="Guerra civil"
+        role="alertdialog"
       >
         <span className={styles.paper} aria-hidden />
+        <span className={styles.illum} aria-hidden />
+        <span className={styles.waxSeal} aria-hidden>
+          <span className={styles.waxHalfL} />
+          <span className={styles.waxHalfR} />
+          <b>{cw.pretender[0]}</b>
+        </span>
         <span className={styles.ribbon}>Guerra civil</span>
         <h3 className={styles.letterTitle}>{cw.pretender} reclama a coroa</h3>
         <p>
@@ -328,45 +369,66 @@ function DiplomacyLetters({
     );
   }
   const t = PROPOSAL_TEXT[p!.kind];
+  const sender =
+    p!.fromName ||
+    (p!.fromPolity ? attachSimHud(bus).polity(p!.fromPolity)?.name : "") ||
+    "Um reino vizinho";
+  // Ultimatum: "yes" = concede (no war), "no" = fight; every other letter: yes = accept.
+  const war = p!.kind === "civilWarUltimatum";
   return (
-    <section className={styles.letter} aria-label={t.title}>
+    <section
+      key={p!.id}
+      className={styles.letter}
+      data-proposal
+      data-tone={t.tone}
+      aria-label={t.title}
+      role="alertdialog"
+    >
       <span className={styles.paper} aria-hidden />
+      <span className={styles.illum} aria-hidden />
+      <span className={styles.waxSeal} aria-hidden>
+        <span className={styles.waxHalfL} />
+        <span className={styles.waxHalfR} />
+        <b>{sender.replace(/^(Reino|Império|Povo|Liga|Casa|Tribo) (de |do |da |dos |das )?/i, "")[0] ?? "✦"}</b>
+      </span>
       <span className={styles.ribbon}>{t.ribbon}</span>
       <h3 className={styles.letterTitle}>{t.title}</h3>
-      <p>
-        <b>{p!.fromName}</b>
-        {p!.terms ? ` · ${p!.terms}` : ""}
+      <p className={styles.letterBody}>
+        <span className={styles.dropCap}>{sender[0]}</span>
+        <b>{sender.slice(1)}</b> {t.ask}
       </p>
-      <small className={styles.expire}>
-        A carta espera {days(p!.expiresDay)} dias.
-      </small>
+      {p!.terms && <p className={styles.terms}>“{p!.terms}”</p>}
+      {p!.expiresDay > 0 && (
+        <small className={styles.expire}>A carta espera {days(p!.expiresDay)} dias.</small>
+      )}
       <div className={styles.actions}>
         <button
           type="button"
-          data-kind="ok"
+          data-kind={war ? undefined : "ok"}
           onClick={() =>
             send(
               { kind: "answerProposal", proposalId: p!.id, accept: true },
               `p${p!.id}`,
-              `${t.title}: aceito.`,
-              "peace",
+              t.okSay,
+              war ? "close" : "peace",
             )
           }
         >
-          Aceitar
+          {t.yes}
         </button>
         <button
           type="button"
+          data-kind={war ? "war" : undefined}
           onClick={() =>
             send(
               { kind: "answerProposal", proposalId: p!.id, accept: false },
               `p${p!.id}`,
-              "A carta volta sem selo.",
-              "close",
+              t.noSay,
+              war ? "warDeclared" : "close",
             )
           }
         >
-          Recusar
+          {t.no}
         </button>
       </div>
     </section>

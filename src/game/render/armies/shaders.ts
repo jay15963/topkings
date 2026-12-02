@@ -281,6 +281,12 @@ void main() {
   }
   // routed: road dust powders the figures and the dipped standard
   if (armyBit(bits, 64.0) > 0.5 && part > 1.5) col = mix(col, armyC(176., 158., 128.), 0.22);
+  // M3 supply: a starving host's standard and robes go grey and threadbare (hunger reads at a glance)
+  if (armyBit(bits, 32.0) > 0.5 && part > 1.5) {
+    float gl = dot(col, vec3(0.299, 0.587, 0.114));
+    float k = (part > 7.5 && part < 8.5) ? 0.72 : 0.38;
+    col = mix(col, vec3(gl) * vec3(0.92, 0.9, 0.88), k) * (0.82 + 0.06 * sin(uAnimTime * 1.3 + seed * 9.0));
+  }
   float day;
   vec3 L = armyLight(N, vLL, day);
   // painted sheen on metal (gold leaf glints with the device tilt like the HUD)
@@ -987,6 +993,11 @@ void main() {
     vec3 fc = flagPaint(clamp(vec2(f.x / fw, f.y / fh), 0.0, 1.0), vC, 0.04, metal);
     fc *= 0.9 + 0.2 * (1.0 - f.y / fh);
     if (rout) fc = mix(fc, armyC(176., 160., 134.), 0.3);
+    if (armyBit(vE.z, 8.0) > 0.5) {
+      // M3 supply: starving → the pennant fades to a grey rag, a slow sickly flicker
+      float gl = dot(fc, vec3(0.299, 0.587, 0.114));
+      fc = mix(fc, vec3(gl) * vec3(0.9, 0.88, 0.86), 0.7) * (0.8 + 0.08 * sin(uRealTime * 1.7));
+    }
     vec3 c = flag < min(pole, foot) ? fc : (own ? gold : armyC(150., 140., 130.));
     rgb = mix(ink, c, m);
     a = outline;

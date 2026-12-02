@@ -345,6 +345,8 @@ class ArmiesLayer implements RenderLayer {
   private previewMarks: { km: number; kind: number }[] = [];
   private declutterAt = -NEVER;
   private fxHead = 0;
+  /** M3 supply: smoke accumulator per starving host (thin grey wisps of a cold, foodless camp). */
+  private hungerSmoke = new Map<number, number>();
   private fxDirtyLo = FX_CAP;
   private fxDirtyHi = -1;
   private rng = 0x2545f491;
@@ -864,6 +866,7 @@ class ArmiesLayer implements RenderLayer {
       if (Math.abs(target - r.alpha) < 0.002) r.alpha = target;
       if (r.dying && r.alpha <= 0.002) {
         this.units.delete(id);
+        this.hungerSmoke.delete(id);
         r.inBattle = false;
         continue;
       }
@@ -980,6 +983,19 @@ class ArmiesLayer implements RenderLayer {
           this.heroPlates.place(id, hero.name, hero.epithet, r.col, sxn, r.y + vm * 1.4 + kpp * 4, sz, kpp, want, f.dt);
         }
       }
+      // M3 supply: a host cut off from its supply line (starving) trails a thin, grey hunger smoke
+      if ((a.flags & ARMY_FLAG.starving) !== 0 && animDt > 0 && r.visible && r.footPx > 3 && rise > 0.3) {
+        let acc = (this.hungerSmoke.get(id) ?? 0) + animDt * 1.4;
+        const now = u.uAnimTime.value;
+        const wind = u.uWind.value;
+        while (acc >= 1) {
+          acc -= 1;
+          const ang = this.rand() * Math.PI * 2;
+          const d = footKm * (0.08 + 0.22 * this.rand());
+          this.spawn(r.x + Math.cos(ang) * d, r.z + Math.sin(ang) * d, 0.02, wind.x * footKm * 0.12, wind.y * footKm * 0.12, 0.03 + this.rand() * 0.02, 3.5 + this.rand() * 2, footKm * 0.05, footKm * 0.32, FX.smoke, now);
+        }
+        this.hungerSmoke.set(id, acc);
+      } else if (this.hungerSmoke.size && this.hungerSmoke.has(id)) this.hungerSmoke.delete(id);
       if (rise > 0.002 && r.footPx > 0.8 && (tamedKind === undefined || boat)) {
         const b = r.footPx < LOD_FAR_PX ? this.far : this.near;
         const o = b.next();

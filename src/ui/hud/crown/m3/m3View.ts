@@ -42,11 +42,13 @@ export interface EraView {
   endDay?: number;
 }
 
-export type ProposalKind = "marriage" | "personalUnion" | "federation";
+export type ProposalKind = "marriage" | "personalUnion" | "federation" | "civilWarUltimatum" | "independence";
 export interface ProposalView {
   id: number;
   kind: ProposalKind;
   fromName: string;
+  /** Sender polity (the HUD resolves its live name / colour when fromName is empty). */
+  fromPolity?: number;
   /** Short pt-BR terms line from the sim ("Aela, filha do rei, para o seu herdeiro"). */
   terms?: string;
   expiresDay: number;
@@ -115,7 +117,7 @@ export const ERA_TEXT: Record<
 };
 
 export const FRONT_TEXT: Record<string, string> = {
-  comuns: "Ideias",
+  comuns: "Saberes comuns",
   escolas: "Escolas",
   engenho: "Engenho",
   maos: "Mãos Nuas",
@@ -123,17 +125,114 @@ export const FRONT_TEXT: Record<string, string> = {
 
 export const PROPOSAL_TEXT: Record<
   ProposalKind,
-  { title: string; ribbon: string }
+  { title: string; ribbon: string; ask: string; yes: string; no: string; okSay: string; noSay: string; tone: "gold" | "war" | "sea" }
 > = {
-  marriage: { title: "Proposta de casamento", ribbon: "Aliança de sangue" },
-  personalUnion: { title: "União pessoal", ribbon: "Duas coroas, uma cabeça" },
-  federation: { title: "Federação", ribbon: "Pacto entre povos" },
+  marriage: {
+    title: "Proposta de casamento",
+    ribbon: "Aliança de sangue",
+    ask: "oferece unir as casas pelo casamento. Enquanto durar, não haverá guerra entre vocês.",
+    yes: "Aceitar",
+    no: "Recusar",
+    okSay: "Os sinos tocam: as casas estão unidas.",
+    noSay: "A carta volta sem selo.",
+    tone: "gold",
+  },
+  personalUnion: {
+    title: "União pessoal",
+    ribbon: "Duas coroas, uma cabeça",
+    ask: "propõe que uma só cabeça use as duas coroas.",
+    yes: "Aceitar",
+    no: "Recusar",
+    okSay: "Duas coroas, uma cabeça.",
+    noSay: "A carta volta sem selo.",
+    tone: "gold",
+  },
+  federation: {
+    title: "Federação",
+    ribbon: "Pacto entre povos",
+    ask: "chama o reino para uma federação contra o gigante vizinho.",
+    yes: "Entrar no pacto",
+    no: "Recusar",
+    okSay: "O pacto foi selado.",
+    noSay: "O reino segue sozinho.",
+    tone: "sea",
+  },
+  civilWarUltimatum: {
+    title: "Ultimato do pretendente",
+    ribbon: "Guerra civil",
+    ask: "exige parte do reino. Ceder evita a guerra; recusar ergue as bandeiras.",
+    yes: "Ceder terras",
+    no: "Esmagar",
+    okSay: "Terras entregues ao pretendente.",
+    noSay: "Os leais erguem as bandeiras.",
+    tone: "war",
+  },
+  independence: {
+    title: "Pedido de independência",
+    ribbon: "Colônias distantes",
+    ask: "pede para governar a si mesma. Conceder mantém a amizade; negar pode custar uma guerra.",
+    yes: "Conceder",
+    no: "Negar",
+    okSay: "Uma nova bandeira nasce em paz.",
+    noSay: "A colônia segue sob a coroa.",
+    tone: "sea",
+  },
 };
+
+const PROPOSAL_KIND_OF: Record<string, ProposalKind | undefined> = {
+  marriage: "marriage",
+  casamento: "marriage",
+  personalUnion: "personalUnion",
+  union: "personalUnion",
+  federation: "federation",
+  federacao: "federation",
+  civilWar: "civilWarUltimatum",
+  civilWarUltimatum: "civilWarUltimatum",
+  ultimatum: "civilWarUltimatum",
+  pretender: "civilWarUltimatum",
+  independence: "independence",
+  independenceRequest: "independence",
+};
+
+/** Adapt the sim's proposal records (loosely shaped) to ProposalView; unknown kinds are dropped. */
+export function normalizeProposals(raw: unknown): ProposalView[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProposalView[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r || typeof r !== "object") continue;
+    const kind = PROPOSAL_KIND_OF[String(r.kind ?? r.type ?? "")];
+    const id = Number(r.id ?? r.proposalId);
+    if (!kind || !Number.isFinite(id)) continue;
+    const num = (...ks: string[]) => {
+      for (const k of ks) if (typeof r[k] === "number") return r[k] as number;
+      return undefined;
+    };
+    const str = (...ks: string[]) => {
+      for (const k of ks) if (typeof r[k] === "string" && r[k]) return r[k] as string;
+      return "";
+    };
+    out.push({
+      id,
+      kind,
+      fromName: str("fromName", "from", "senderName", "polityName", "pretender", "colony"),
+      fromPolity: num("fromPolity", "from", "fromPolityId", "sender", "polityId"),
+      terms: str("terms", "text", "line") || undefined,
+      expiresDay: num("expiresDay", "expires", "deadlineDay", "untilDay") ?? 0,
+    });
+  }
+  return out;
+}
 
 function fakeRequested(): boolean {
   if (typeof window === "undefined" || process.env.NODE_ENV === "production") return false;
   const v = new URLSearchParams(window.location.search).get("m3fake");
   return v !== null && v !== "0";
+}
+
+/** `?m3fake=independence` (etc.) stages that letter kind; any other value stages a marriage. */
+function fakeProposalKind(): ProposalKind {
+  const v = new URLSearchParams(window.location.search).get("m3fake") ?? "";
+  return (PROPOSAL_KIND_OF[v] ?? "marriage") as ProposalKind;
 }
 
 function fake(day: number): M3Snapshot {
@@ -190,9 +289,9 @@ function fake(day: number): M3Snapshot {
     proposals: [
       {
         id: 1,
-        kind: "marriage",
+        kind: fakeProposalKind(),
         fromName: "Reino de Ossaru",
-        terms: "Uma filha da casa para o seu herdeiro",
+        terms: fakeProposalKind() === "marriage" ? "Uma filha da casa para o seu herdeiro" : undefined,
         expiresDay: day + 60,
       },
     ],
@@ -242,6 +341,7 @@ export function readM3(s: SimSnapshot, prev: M3Snapshot): M3Snapshot | null {
       hit = true;
     }
   }
+  if (any.proposals !== undefined) out.proposals = normalizeProposals(any.proposals);
   // sim-ideas IdeasSnapshot { realm: { adopted, held, maosNuas, effects } } -> IdeaView[].
   const ideasRaw = any.ideas as
     | { realm?: { adopted: number; held: number; maosNuas: number } | null }

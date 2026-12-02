@@ -13,9 +13,11 @@ import { TL_H, TL_W, type TimelapseFrame } from "./timelapse";
 import styles from "./Silence.module.css";
 
 const CW = 768;
-const CH = 432;
 const MAP_Y = 40;
 const MAP_H = CW / 2;
+/** Caption band under the map (title band above): the canvas is tall enough to hold both whole. */
+const CAP_H = 40;
+const CH = MAP_Y + MAP_H + CAP_H;
 const FRAME_MS = 650;
 
 export interface SilenceBookProps {
@@ -84,9 +86,19 @@ function drawFrame(ctx: CanvasRenderingContext2D, f: TimelapseFrame, prev: Timel
   ctx.textAlign = "right";
   ctx.fillText(fmtYear(f.yearAS), CW - 14, MAP_Y / 2);
   ctx.textAlign = "left";
-  ctx.font = "italic 15px Georgia, serif";
+  // Caption band: a gold rule, the line centred in its own band (never clipped by the canvas edge).
+  const capY = MAP_Y + MAP_H + CAP_H / 2;
+  const rule = ctx.createLinearGradient(0, 0, CW, 0);
+  rule.addColorStop(0, "rgba(201,160,74,0)");
+  rule.addColorStop(0.5, "rgba(201,160,74,0.9)");
+  rule.addColorStop(1, "rgba(201,160,74,0)");
+  ctx.fillStyle = rule;
+  ctx.fillRect(40, MAP_Y + MAP_H + 5, CW - 80, 1);
+  ctx.font = "italic 16px Georgia, serif";
   ctx.fillStyle = "#e8d3a0";
-  ctx.fillText(house ? `${house} · 4000 anos de fronteiras` : "4000 anos de fronteiras", 14, MAP_Y + MAP_H + 4 + (CH - MAP_Y - MAP_H) / 2 - 2);
+  ctx.textAlign = "center";
+  ctx.fillText(house ? `${house} · 4000 anos de fronteiras` : "4000 anos de fronteiras", CW / 2, capY + 2);
+  ctx.textAlign = "left";
 }
 
 export default function SilenceBook({ bus, sim, houseName, onClose }: SilenceBookProps) {
@@ -179,7 +191,7 @@ export default function SilenceBook({ bus, sim, houseName, onClose }: SilenceBoo
           <h2 className={styles.bookTitle}>{houseName || "O mundo"}</h2>
           <p className={styles.bookText}>
             Antes de calar, o mundo escreveu suas fronteiras a cada século. Este livro as guarda: de{" "}
-            {first !== undefined ? fmtYear(first) : "4000 a.S."} a {last !== undefined ? fmtYear(last) : "Ano 0"}.
+            {first !== undefined ? fmtYear(first) : "4000 a.S."} a {last !== undefined ? fmtYear(last).replace(/\.$/, "") : "Ano 0"}.
           </p>
           <p className={styles.bookText}>{frames ? `${frames.length} séculos registrados.` : "Abrindo o livro…"}</p>
           <div className={styles.bookActions}>

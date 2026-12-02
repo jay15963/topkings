@@ -1,0 +1,127 @@
+# Builds the Android debug APK (Capacitor WebView around the static export) in CI, so no local
+# Android SDK / JDK 21 is needed. Independent of the Pages deploy (deploy.yml): its own concurrency
+# group, and the export here is built WITHOUT a base path (the WebView serves the app at the root).
+#
+# Output:
+#   - workflow artifact "topkings-debug-apk" (Actions → this run → Artifacts), kept 30 days;
+#   - on main, the GitHub Release "android-latest" (pre-release) is replaced with the new APK
+#     (topkings-debug.apk), a stable download link: releases/download/android-latest/topkings-debug.apk
+#
+# The android/ folder is generated here when it is not committed (npx cap add android). If it is
+# committed later (custom icons/splash), CI uses it as is and only runs `cap sync`.
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the "android-latest" release
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Capacitor major used when android/ and the @capacitor packages are not in the repo.
+      CAP_VERSION: "^9"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check baked data is committed
+        run: |
+          if [ ! -f public/data/manifest.json ]; then
+            echo "::error::public/data/manifest.json is missing. Run 'npm run bake' locally and commit public/data."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Capacitor (not saved to package.json)
+        run: |
+          if [ -d node_modules/@capacitor/android ] && [ -d node_modules/@capacitor/cli ]; then
+            echo "Capacitor already in devDependencies."
+          else
+            npm i --no-save --no-audit --no-fund "@capacitor/cli@$CAP_VERSION" "@capacitor/core@$CAP_VERSION" "@capacitor/android@$CAP_VERSION" \
+              || { echo "::warning::Capacitor $CAP_VERSION not available, using latest"; npm i --no-save --no-audit --no-fund @capacitor/cli@latest @capacitor/core@latest @capacitor/android@latest; }
+          fi
+          npx cap --version
+
+      - name: Build static export (no base path)
+        env:
+          NEXT_PUBLIC_BASE_PATH: ""
+        run: |
+          npm run build
+          test -f out/index.html
+
+      - name: Generate android/ (when not committed)
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+            # The game is landscape-only (portrait pauses and saves).
+            MANIFEST=android/app/src/main/AndroidManifest.xml
+            sed -i '0,/<activity/s//<activity android:screenOrientation="sensorLandscape"/' "$MANIFEST"
+            grep -q 'sensorLandscape' "$MANIFEST" || echo "::warning::could not set landscape orientation"
+          else
+            echo "Using the committed android/ project."
+          fi
+
+      - name: Capacitor sync
+        run: npx cap sync android
+
+      - name: Gradle assembleDebug
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Collect APK
+        id: apk
+        run: |
+          SRC=android/app/build/outputs/apk/debug/app-debug.apk
+          test -f "$SRC"
+          mkdir -p dist
+          cp "$SRC" dist/topkings-debug.apk
+          ls -l dist
+          echo "path=dist/topkings-debug.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: topkings-debug-apk
+          path: dist/topkings-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release "android-latest"
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create android-latest dist/topkings-debug.apk \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "TopKings Android (debug, último build)" \
+            --notes "APK de debug gerado automaticamente do commit ${GITHUB_SHA::7}. Instale permitindo 'fontes desconhecidas'. Veja docs/ANDROID.md."

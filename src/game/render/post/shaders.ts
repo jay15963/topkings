@@ -100,6 +100,9 @@ uniform float uFocusY;      // focus band centre (screen uv y)
 uniform float uVignette;
 uniform float uGrade;       // 0..1 grade amount
 uniform float uPause;       // 0 running → 1 paused (eased, shared)
+uniform float uEclipse;     // M3 Elipse 0..1 (eased in the pipeline)
+uniform float uAspect;      // canvas width / height
+uniform float uRealTime;
 varying vec2 vUv;
 
 float lumaP(vec3 c) { return dot(clamp(c, 0.0, 1.0), vec3(0.299, 0.587, 0.114)); }
@@ -190,11 +193,43 @@ void main() {
   // ---- M1: Year-0 colour drain (render-world2/sky's chunk; no-op while uSepia = 0) ----
   c = year0Post(c, uv);
 
+  // ---- M3 Elipse: the light dims to an eerie violet dusk, a corona burns around the moon's disc ----
+  if (uEclipse > 0.001) {
+    float e = uEclipse;
+    float le = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec3 eerie = mix(vec3(le), c, 0.5) * vec3(0.74, 0.8, 1.0) + vec3(0.018, 0.0, 0.04);
+    c = mix(c, eerie * 0.58, e * 0.88);
+    vec2 sunC = vec2(0.82, 0.8);
+    vec2 q = (uv - sunC) * vec2(uAspect, 1.0);
+    float R = 0.05;
+    float r = length(q);
+    // the moon slides in from the east as e rises
+    vec2 mq = q - vec2((1.0 - smoothstep(0.0, 0.85, e)) * R * 2.3, 0.0);
+    float mr = length(mq);
+    float total = smoothstep(0.55, 1.0, e);
+    float ang = atan(q.y, q.x);
+    float rays = 0.55 + 0.45 * sin(ang * 9.0 + uRealTime * 0.35) * sin(ang * 5.0 - uRealTime * 0.23);
+    float rays2 = 0.5 + 0.5 * sin(ang * 23.0 - uRealTime * 0.6);
+    float out_ = max(r - R, 0.0);
+    float corona = exp(-out_ / (0.022 + 0.04 * rays)) * (0.75 + 0.25 * rays2) * step(R * 0.96, r);
+    float ring = exp(-pow((r - R) / 0.0035, 2.0));
+    float halo = exp(-out_ * 7.0);
+    vec3 sunCol = vec3(1.0, 0.95, 0.84);
+    float sunDisc = 1.0 - smoothstep(R * 0.97, R, r);
+    c += sunCol * sunDisc * (1.0 - total) * e * 0.9;                       // the sun before totality
+    c += (sunCol * (corona * 0.7 + ring * 1.1) * total + vec3(0.55, 0.5, 0.95) * halo * 0.3) * e;
+    // diamond-ring glint on the rim as totality arrives
+    float glint = exp(-length(q - vec2(-R * 0.75, R * 0.66)) * 90.0) * (1.0 - abs(total - 0.5) * 2.0);
+    c += sunCol * glint * 1.6 * e;
+    float moon = 1.0 - smoothstep(R * 0.99, R * 1.02, mr);
+    c = mix(c, vec3(0.012, 0.01, 0.022), moon * e);
+  }
+
   // ---- soft vignette (darker while paused) ----
   vec2 p = (uv - 0.5) * vec2(1.84, 2.0);
   float d = length(p) * 0.7071;
   float v = smoothstep(0.42, 1.08, d);
-  c *= 1.0 - v * (uVignette + 0.16 * uPause);
+  c *= 1.0 - v * (uVignette + 0.16 * uPause + 0.22 * uEclipse);
 
   // ±0.5/255 ordered-ish dither against banding in the sea gradients
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
