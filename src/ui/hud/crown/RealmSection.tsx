@@ -24,14 +24,18 @@ import {
   SETTLEMENT_STAGE_LABEL,
   type PeaceTerms,
   type PolityDetail,
+  type PolityId,
   type PolityInfo,
   type SettlementFocus,
   type SettlementId,
 } from "@/game/sim/types";
+import Flag from "../flags/Flag";
 import { haptic } from "../hudStore";
-import { fmtPeople } from "../simHud";
+import { attachSimHud, fmtPeople, useSimWorld } from "../simHud";
 import { attachCrown, useCrownData, useCrownView } from "./crownStore";
 import { ageYears, fmtDelta, fmtK, rulerTitle } from "./format";
+import { Envoy } from "./PeaceAnswer";
+import { MAX_LISTED, marchNeighbours, marchText, reachDays } from "./marchNeighbours";
 import styles from "./RealmSection.module.css";
 
 export interface RealmSectionProps {
@@ -140,6 +144,8 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
         </ul>
       )}
 
+      <Neighbours bus={bus} />
+
       {cities.length > 0 && (
         <>
           <h4 className={styles.h}>Cidades</h4>
@@ -202,6 +208,92 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
   );
 }
 
+/**
+ * "Ao alcance da guerra" (docs/M2-SPEC.md §12, option b): the tribe-or-larger realms a host of ours can
+ * reach within the war reach, nearest first, as 44 px rows — standard, name, stage, "a N dias de
+ * marcha" over a little road whose length is the share of the reach. Tap = open that realm's card
+ * (where "Declarar guerra" lives) and fly there.
+ */
+function Neighbours({ bus }: { bus: Bus }) {
+  const store = useMemo(() => attachCrown(bus), [bus]);
+  const hud = useMemo(() => attachSimHud(bus), [bus]);
+  useSimWorld(hud);
+  const pid = store.player;
+  const enemies: PolityId[] = [];
+  for (const w of store.data.wars) {
+    if (w.attackers.includes(pid)) enemies.push(...w.defenders);
+    else if (w.defenders.includes(pid)) enemies.push(...w.attackers);
+  }
+  const all = marchNeighbours(hud, store.data.realm, pid, enemies);
+  const reach = reachDays(store.data.realm);
+  const shown = all.slice(0, MAX_LISTED);
+  const me = hud.polity(pid);
+  const isBand = me?.stage === "band";
+  return (
+    <>
+      <h4 className={styles.h}>
+        Ao alcance da guerra <small>{`até ${reach} dias de marcha`}</small>
+      </h4>
+      {isBand ? (
+        <p className={styles.empty}>Um bando não declara guerras.</p>
+      ) : shown.length === 0 ? (
+        <p className={styles.empty}>Nenhum reino a menos de {reach} dias de marcha. Bandos não se atacam.</p>
+      ) : (
+        <ul className={styles.list} aria-label="Reinos ao alcance da guerra">
+          {shown.map((n, i) => {
+            const p = hud.polity(n.polityId);
+            if (!p) return null;
+            const war = enemies.includes(n.polityId);
+            const share = n.days < 0 ? 1 : Math.min(1, n.days / reach);
+            return (
+              <li key={n.polityId} style={{ animationDelay: `${0.08 * i}s` }} className={styles.nbItem}>
+                <button
+                  type="button"
+                  className={styles.nbRow}
+                  data-war={war || undefined}
+                  aria-label={`${p.name}, ${marchText(n)}${war ? ", em guerra" : ""}`}
+                  onClick={() => {
+                    haptic(8);
+                    bus.emit("sfx", { name: "flyTo" });
+                    bus.emit("flyTo", { lon: p.capitalLon, lat: p.capitalLat, widthKm: 1400 });
+                    bus.emit("civSelect", { polityId: p.id });
+                  }}
+                >
+                  <span className={styles.nbFlag}>
+                    <Flag spec={p.flag} size={22} />
+                  </span>
+                  <span className={styles.nbText}>
+                    <span className={styles.nbName}>{p.shortName}</span>
+                    <span className={styles.nbMeta}>
+                      {POLITY_STAGE_LABEL[p.stage]} · {marchText(n)}
+                    </span>
+                    <span className={styles.nbRoad} aria-hidden>
+                      <span className={styles.nbRoadInk} style={{ width: `${(share * 100).toFixed(1)}%` }} />
+                    </span>
+                  </span>
+                  {war ? (
+                    <span className={styles.nbWar}>Em guerra</span>
+                  ) : (
+                    <svg className={styles.nbChevron} viewBox="-6 -6 12 12" width="12" height="12" aria-hidden>
+                      <path d="M-2 -4 L2 0 L-2 4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {all.length > shown.length && <p className={styles.empty}>e mais {all.length - shown.length} mais longe.</p>}
+    </>
+  );
+}
+
+function daysAgo(d: number): string {
+  const n = Math.max(0, Math.floor(d));
+  return n === 0 ? "hoje" : n === 1 ? "há 1 dia" : `há ${n} dias`;
+}
+
 function RaiseGlyph() {
   return <path d="M-5 9 L-5 -9 L7 -6 L1 -3 L7 0 L-5 1" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />;
 }
@@ -213,6 +305,7 @@ function RaiseGlyph() {
  */
 export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
   const store = useMemo(() => attachCrown(bus), [bus]);
+  const hud = useMemo(() => attachSimHud(bus), [bus]);
   useCrownData(store);
   useCrownView(store);
   const [armedWar, setArmedWar] = useState(false);
@@ -224,7 +317,22 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
 
   if (polity.id !== pid) {
     const war = store.warWith(polity.id);
+    const pending = war ? store.data.peaceOffers.find((o) => o.warId === war.id && o.from === pid) : undefined;
+    const enemies = war ? [polity.id] : [];
+    const near = marchNeighbours(hud, store.data.realm, pid, enemies).find((n) => n.polityId === polity.id);
+    const reach = reachDays(store.data.realm);
+    const isBand = polity.stage === "band";
+    const meBand = hud.polity(pid)?.stage === "band";
+    // Out of reach is only certain with the sim's own list; an estimate leaves the judgement to the sim.
+    const exactList = !!(store.data.realm as { marchNeighbours?: unknown } | null)?.marchNeighbours;
+    const outOfReach = !near && exactList;
+    const blockWhy = isBand ? "Bandos não podem ser atacados." : meBand ? "Um bando não declara guerras." : outOfReach ? `Longe demais: mais de ${reach} dias de marcha.` : "";
     const declare = () => {
+      if (blockWhy) {
+        bus.emit("sfx", { name: "orderRejected" });
+        store.say(blockWhy, "vermilion");
+        return;
+      }
       if (!armedWar) {
         setArmedWar(true);
         bus.emit("sfx", { name: "tick" });
@@ -238,8 +346,10 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
     const offer = (terms: PeaceTerms) => {
       if (!war) return;
       setPeaceOpen(false);
+      haptic([10, 30, 16]);
+      // The envoy rides out: the seal is pressed now, the answer letter comes with its own sound.
       void store.submit({ kind: "offerPeace", polityId: pid, warId: war.id, terms }, "seal").then((r) => {
-        if (r.ok) store.say("A proposta foi enviada. A resposta vem no próximo mês.", "gold", 3600);
+        if (r.ok) store.notePeaceSent(war.id, polity.id, terms);
       });
     };
     return (
@@ -249,12 +359,28 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
             <>
               <strong>Em guerra</strong> · {war.name}
             </>
+          ) : isBand ? (
+            <>Um bando errante · não pode ser atacado</>
+          ) : near ? (
+            <>
+              Em paz · <span className={styles.march}>{marchText(near)}</span>
+            </>
           ) : (
-            <>Em paz com a {dy.houseName}</>
+            <>Em paz · fora do alcance da guerra ({`mais de ${reach} dias de marcha`})</>
           )}
         </p>
         {war ? (
-          peaceOpen ? (
+          pending ? (
+            <div className={styles.awaiting} role="status" aria-live="polite">
+              <Envoy />
+              <span className={styles.awaitText}>
+                <b>Aguardando resposta</b>
+                <small>
+                  {PEACE_TERMS_LABEL[pending.terms]} · enviada {daysAgo(store.data.day - pending.day)}
+                </small>
+              </span>
+            </div>
+          ) : peaceOpen ? (
             <div className={styles.row} data-fill>
               {(["white", "cede"] as PeaceTerms[]).map((t) => (
                 <button key={t} type="button" className={styles.btn} onClick={() => offer(t)}>
@@ -278,12 +404,20 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
             </button>
           )
         ) : (
-          <button type="button" className={styles.war} data-armed={armedWar || undefined} onClick={declare}>
+          <button
+            type="button"
+            className={styles.war}
+            data-armed={armedWar || undefined}
+            data-blocked={blockWhy ? true : undefined}
+            aria-disabled={blockWhy ? true : undefined}
+            title={blockWhy || undefined}
+            onClick={declare}
+          >
             <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
               <path d="M-8 8 L6 -6 M3 -8 L8 -3 M-8 -8 L6 6 M3 8 L8 3" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
             </svg>
             {armedWar ? "Confirmar a guerra" : "Declarar guerra"}
-            <small>{ORDER_COST.declareWarAutoridade} de Autoridade</small>
+            <small>{blockWhy || `${ORDER_COST.declareWarAutoridade} de Autoridade`}</small>
           </button>
         )}
       </div>

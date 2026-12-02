@@ -29,6 +29,7 @@ import {
   type OrderResult,
   type PolityId,
   type PolityInfo,
+  type RealmEconomy,
   type SettlementBlock,
   type SimGrid,
   type SimQuery,
@@ -56,6 +57,7 @@ import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
 import { createWar } from "./war";
 import { createCrown, type CrownImpl } from "./crown";
+import { WAR_REACH_DAYS } from "./crown/reach";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
 import { CheckpointError, checkCheckpoint, checkpointSteps, readCheckpoint, writeCheckpoint, type CheckpointParts } from "./save/checkpoint";
 import type { DevScenarioKind, DevScenarioOrder } from "./crown/devScenario";
@@ -832,9 +834,24 @@ export class Simulation {
       alerts: this.pendingAlerts,
       peaceOffers: crown.peaceOffers(),
       occupation,
-      realm: player ? war.economy(player) : null,
+      realm: player ? this.realmView(player) : null,
       dynasty: crown.dynasty(),
     };
+  }
+
+  /**
+   * The player's economy + its march-neighbours (option (b), §12: crown/reach.ts, ≤ 1 year old) for the
+   * diplomacy list ("a N dias de marcha"). Additive view fields read by ui/hud/crown/marchNeighbours.ts;
+   * the lead adds them to RealmEconomy in crownTypes.
+   */
+  private realmView(player: number): RealmEconomy | null {
+    const eco = this.war.economy(player);
+    if (!eco) return null;
+    const r = this.crown.reach;
+    const list: { polityId: number; days: number }[] = [];
+    if (r.from === player) for (const [polityId, days] of r.days) list.push({ polityId, days });
+    const out: RealmEconomy & { marchNeighbours: { polityId: number; days: number }[]; warReachDays: number } = { ...eco, marchNeighbours: list, warReachDays: WAR_REACH_DAYS };
+    return out;
   }
 
   /** Settlements for queries (cached per day; never the transferred block). */

@@ -422,6 +422,9 @@ export const FOCUS_LABEL: Record<SettlementFocus, string> = { crescer: "Crescer"
 /** A realm's economy (every polity has one; snapshots carry the player's, queries any). Monthly. */
 export interface RealmEconomy {
   polityId: PolityId;
+  /** Round 3 (§12 option b): realms whose nearest settlement is within warReachDays of march (player realm only). */
+  marchNeighbours?: { polityId: PolityId; days: number }[];
+  warReachDays?: number;
   /** Coins. */
   riqueza: number;
   /** Net per month (income − upkeep). */
@@ -471,6 +474,8 @@ export type DynastyStatus = "choosing" | "ruling" | "exile" | "extinct";
 
 export interface DynastyInfo {
   lineageId: LineageId;
+  /** Round 3: march-neighbours of the dynasty's realm (same shape as RealmEconomy.marchNeighbours). */
+  marchNeighbours?: { polityId: PolityId; days: number }[];
   /** The realm the player governs now (0 while choosing/extinct). */
   polityId: PolityId;
   /** "Casa Vessar" (empty while choosing). */

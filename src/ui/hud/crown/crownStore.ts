@@ -64,6 +64,23 @@ export interface HeirChoice {
   expiresDay: number;
 }
 
+/**
+ * The answer to a peace the player offered (docs/M2-SPEC.md §9.8): the offer left the snapshot while
+ * the war goes on (refused / lapsed), or the war ended with it (accepted: the treaty sheet follows).
+ */
+export interface PeaceAnswer {
+  id: number;
+  warId: number;
+  warName: string;
+  /** The realm that answered. */
+  from: PolityId;
+  terms: PeaceOffer["terms"];
+  accepted: boolean;
+  /** Game day the answer arrived; days the envoy waited. */
+  day: number;
+  waited: number;
+}
+
 export interface InkNote {
   id: number;
   text: string;
@@ -179,6 +196,7 @@ export class CrownStore {
   ingest(next: CrownData): void {
     const prev = this.data;
     this.data = next;
+    if (prev.peaceOffers !== next.peaceOffers) this.watchEnvoys(prev, next);
     const dy = next.dynasty;
     const player = dy && dy.status === "ruling" ? dy.polityId : 0;
     if (player !== this.player) {
@@ -225,6 +243,48 @@ export class CrownStore {
       Math.floor(prev.day) !== Math.floor(next.day)
     )
       this.scheduleData();
+  }
+
+  /** The player's own offers that left the snapshot: refused (the war goes on) or accepted. */
+  private watchEnvoys(prev: CrownData, next: CrownData): void {
+    const p = this.player || (next.dynasty && next.dynasty.status === "ruling" ? next.dynasty.polityId : 0);
+    if (!p) return;
+    for (const o of prev.peaceOffers) {
+      if (o.from !== p || next.peaceOffers.some((x) => x.id === o.id)) continue;
+      const war = next.wars.find((w) => w.id === o.warId);
+      const before = prev.wars.find((w) => w.id === o.warId);
+      const a: PeaceAnswer = {
+        id: o.id,
+        warId: o.warId,
+        warName: (war ?? before)?.name ?? "",
+        from: o.to,
+        terms: o.terms,
+        accepted: !war,
+        day: next.day,
+        waited: Math.max(0, Math.round(next.day - o.day)),
+      };
+      this.answers.push(a);
+      if (a.accepted) this.accepted.set(o.to, next.day);
+      this.bumpView();
+    }
+  }
+
+  /** Answers to the player's peace offers, oldest first (PeaceAnswer shows and pops them). */
+  readonly answers: PeaceAnswer[] = [];
+  /** Realm → game day it accepted our offer (the treaty sheet says "Proposta aceita"). */
+  readonly accepted = new Map<PolityId, number>();
+
+  /** An offer just left (ink note until the snapshot carries it). */
+  notePeaceSent(warId: number, to: PolityId, terms: PeaceOffer["terms"]): void {
+    void warId;
+    void to;
+    this.say(terms === "white" ? "O mensageiro parte com a proposta de paz branca." : "O mensageiro parte: que cedam o que ocupamos.", "gold", 3000);
+  }
+
+  popAnswer(): void {
+    if (!this.answers.length) return;
+    this.answers.shift();
+    this.bumpView();
   }
 
   /** ArmyInfo.name is delta-only ("" = unchanged): keep our own cache and fill it back. */

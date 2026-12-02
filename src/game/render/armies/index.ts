@@ -26,6 +26,7 @@ import { MAX_LEAD_DAYS_CONTACT } from "../../sim/protocol";
 import { packFlag, type PackedFlag } from "./flags";
 import { buildDecalGrid, buildDome, buildQuad, buildUnitKit, buildUnitKitFar } from "./geometry";
 import { RouteCurve, type CurvePoint } from "./curve";
+import { LegSnapper } from "./legs";
 import { daysCodes, packCodes, PlateGlyphs, strengthCodes } from "./glyphs";
 import { FAKE_POLITIES, WarFake, warFakeMode } from "./fake";
 import { BATTLE_CLEAR_FRAC, UNIT_CLEAR_FOOT, UnitClearing } from "./clearing";
@@ -272,6 +273,8 @@ class ArmiesLayer implements RenderLayer {
   private routeInfo: THREE.Vector4[] = [];
   private routeHead: THREE.Vector4[] = [];
   private routeKey = 0;
+  /** Ford / embark legs re-centred on the drawn river / coastline. */
+  private legSnap: LegSnapper;
   /** Drawn route slots: unit id (0 = preview) per slot. */
   private routeSlots: number[] = [];
   private routeSlotCount = 0;
@@ -312,6 +315,7 @@ class ArmiesLayer implements RenderLayer {
     this.ctx = ctx;
     this.object.name = "armies";
     const fm = warFakeMode();
+    this.legSnap = new LegSnapper(ctx.assets);
     if (fm !== null) this.fake = new WarFake(fm, (lon, lat) => ctx.assets.isLand(lon, lat));
     this.glyphs = new PlateGlyphs();
     const base = { ...ctx.uniforms } as unknown as Record<string, THREE.IUniform>;
@@ -609,6 +613,8 @@ class ArmiesLayer implements RenderLayer {
     if (!feed) for (const r of this.units.values()) r.dying = true;
     const clockDay = feed ? feed.clockDay : this.lastClockDay;
     if (clockDay < this.lastClockDay - 1e-6) discontinuity = true; // exact-pause rewind
+    // game days per real second this frame (0 paused): a running host's dust is carried along with it
+    const dayRate = !(f.dt > 0) || !Number.isFinite(this.lastClockDay) ? 0 : Math.max(0, Math.min(40, (clockDay - this.lastClockDay) / f.dt));
     this.lastClockDay = clockDay;
     const snapDay = feed ? feed.day : 0;
     const player = feed?.playerPolity ?? 0;
@@ -623,7 +629,7 @@ class ArmiesLayer implements RenderLayer {
       this.previewCurve = preview && preview.ok && preview.points.length >= 2 ? new RouteCurve(preview) : null;
       this.previewAt = real;
       this.previewSerial++;
-      this.previewMarks = this.previewCurve && preview ? routeMarks(preview) : [];
+      this.previewMarks = this.previewCurve && preview ? routeMarks(preview, this.legSnap.legs(preview, this.previewCurve).marks) : [];
     }
 
     const view = f.view;
@@ -687,6 +693,9 @@ class ArmiesLayer implements RenderLayer {
       let th = r.heading;
       const route = this.routes.get(id);
       const moving = (a.flags & ARMY_FLAG.moving) !== 0 && a.speedKmDay > 0;
+      let onRoute: RouteCurve | null = null;
+      let rdx = 0;
+      let rdz = 0;
       if (r.inBattle && (a.flags & ARMY_FLAG.inBattle) !== 0) {
         tx = r.bx;
         tz = r.bz;
@@ -702,6 +711,9 @@ class ArmiesLayer implements RenderLayer {
         c.at(km, this.cp);
         tx = this.cp.x;
         tz = this.cp.z;
+        onRoute = c;
+        rdx = this.cp.dx;
+        rdz = this.cp.dz;
         if (moving) th = Math.atan2(this.cp.dx, -this.cp.dz);
       } else {
         project(a.lon, a.lat, this.xz);
@@ -729,6 +741,8 @@ class ArmiesLayer implements RenderLayer {
       r.offZ -= r.offZ * ease;
       r.x = tx + r.offX;
       r.z = tz + r.offZ;
+      // the trail starts under the toy as drawn (the eased correction shifts it along the route)
+      if (onRoute) r.km = Math.max(0, Math.min(onRoute.totalKm, r.km + r.offX * rdx + r.offZ * rdz));
       r.heading = angleLerp(r.heading, th, Math.min(1, f.dt * 5));
       // routed, or still homebound on the retreat route
       if (a.flags & ARMY_FLAG.retreating) r.routRev = a.routeRev;
@@ -792,25 +806,29 @@ class ArmiesLayer implements RenderLayer {
         // march dust (a routed host raises a thick, long-lived cloud: it is running)
         const rout = r.rout;
         if (animDt > 0 && r.march > 0.1 && r.footPx > (rout ? 2 : 3)) {
-          r.dust += animDt * (rout ? 13 : 5) * r.march;
-          const big = rout ? 1.45 : 1;
+          r.dust += animDt * (rout ? 18 : 5) * r.march;
+          const big = rout ? 1.6 : 1;
+          // a routed host's plume is floored in screen px, so the flight reads at the regional zoom too
+          const minKm = rout ? f.view.kmPerPixel : 0;
           while (r.dust >= 1) {
             r.dust -= 1;
             const fx = Math.sin(r.heading);
             const fz = -Math.cos(r.heading);
+            // a routed plume hugs the running host (carried at most of its ground speed, it trails a few km)
+            const carry = rout ? 0.85 * a.speedKmDay * dayRate * r.march : 0;
             const side = (this.rand() - 0.5) * footKm * (rout ? 1.2 : 0.9);
             const back = footKm * (0.3 + this.rand() * (rout ? 0.6 : 0.35));
             this.spawn(
               r.x - fx * back - fz * side,
               r.z - fz * back + fx * side,
               0.0,
-              -fx * footKm * (rout ? 0.2 : 0.12) + (this.rand() - 0.5) * footKm * 0.1,
-              -fz * footKm * (rout ? 0.2 : 0.12) + (this.rand() - 0.5) * footKm * 0.1,
+              fx * carry - fx * footKm * (rout ? 0.2 : 0.12) + (this.rand() - 0.5) * footKm * 0.1,
+              fz * carry - fz * footKm * (rout ? 0.2 : 0.12) + (this.rand() - 0.5) * footKm * 0.1,
               (0.012 + this.rand() * 0.02) * big,
               (1.1 + this.rand() * 0.6) * big,
-              footKm * 0.1,
-              footKm * (0.24 + this.rand() * 0.12) * big,
-              FX.dust,
+              Math.max(footKm * 0.1, minKm * 4),
+              Math.max(footKm * (0.24 + this.rand() * 0.12) * big, minKm * (9 + this.rand() * 5)),
+              rout ? FX.routDust : FX.dust,
               now,
             );
           }
@@ -1022,8 +1040,14 @@ class ArmiesLayer implements RenderLayer {
       for (const sg of plan.segments) kms.push(sg.fromKm, sg.toKm);
       for (let i = 0; i < curve.n; i++) kms.push(curve.km[i]);
       kms.sort((p, q) => p - q);
-      const segs = plan.segments;
+      // ford / embark legs as drawn: on the drawn river / coastline (legs.ts)
+      const legs = this.legSnap.legs(plan, curve);
+      for (const sg of legs.over) kms.push(sg.fromKm, sg.toKm);
+      kms.sort((p, q) => p - q);
+      const segs = legs.base;
+      const over = legs.over;
       const kindAt = (km: number) => {
+        for (const sg of over) if (km >= sg.fromKm && km <= sg.toKm) return KIND_CODE[sg.kind] ?? 0;
         for (const sg of segs) if (km >= sg.fromKm && km <= sg.toKm) return KIND_CODE[sg.kind] ?? 0;
         return 0;
       };
@@ -1253,12 +1277,12 @@ class ArmiesLayer implements RenderLayer {
  * the first attrition leg and of the first enemy-ZOC leg. These legs are short (a ford is one 12 km
  * step), so the colour alone would vanish at campaign zoom; the medallion keeps them legible.
  */
-function routeMarks(plan: RoutePlan): { km: number; kind: number }[] {
-  const out: { km: number; kind: number }[] = [];
+function routeMarks(plan: RoutePlan, legMarks: readonly { km: number; kind: RouteSegmentKind }[]): { km: number; kind: number }[] {
+  const out: { km: number; kind: number }[] = legMarks.map((m) => ({ km: m.km, kind: KIND_CODE[m.kind] }));
   let attr = false;
   let zoc = false;
   for (const sg of plan.segments) {
-    if (sg.kind === "ford" || sg.kind === "embark") out.push({ km: (sg.fromKm + sg.toKm) / 2, kind: KIND_CODE[sg.kind] });
+    if (sg.kind === "ford" || sg.kind === "embark") continue;
     else if (sg.kind === "attrition" && !attr) {
       attr = true;
       out.push({ km: sg.fromKm, kind: KIND_CODE.attrition });

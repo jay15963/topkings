@@ -37,9 +37,11 @@ for (let y = step; y <= years; y += step) {
     .map((p) => ({ p, km: kmBetween(mine.capitalLon, mine.capitalLat, p.capitalLon, p.capitalLat) }))
     .sort((a, b) => a.km - b.km)
     .slice(0, 5);
+  const rc = sim.crown.reach;
+  const reachTxt = [...rc.days].map(([id, d]) => `${pols.find((q) => q.id === id)?.shortName ?? id}:${d}d`).join(" ");
   const bandsNb = [...nb].map((id) => pols.find((p) => p.id === id)?.stage ?? "?");
   console.log(
-    `year ${y}: me ${mine.shortName} ${mine.stage} pop ${mine.pop} area ${mine.area} at ${mine.capitalLon.toFixed(1)},${mine.capitalLat.toFixed(1)} · touching [${bandsNb.join(",")}] · nearest tribe+: ${near.map((n) => `${n.p.shortName}(${n.p.stage},${Math.round(n.km)}km,pop ${n.p.pop}${nb.has(n.p.id) ? ",BORDER" : ""})`).join(" ")}`,
+    `year ${y}: me ${mine.shortName} ${mine.stage} pop ${mine.pop} area ${mine.area} at ${mine.capitalLon.toFixed(1)},${mine.capitalLat.toFixed(1)} · touching [${bandsNb.join(",")}] · nearest tribe+: ${near.map((n) => `${n.p.shortName}(${n.p.stage},${Math.round(n.km)}km,pop ${n.p.pop}${nb.has(n.p.id) ? ",BORDER" : ""})`).join(" ")} · reach(${rc.from === me ? "ok" : "stale"}, ${rc.lastVisited} cells) [${reachTxt}]`,
   );
 }
 process.exit(0);

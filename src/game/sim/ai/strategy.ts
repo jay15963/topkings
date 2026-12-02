@@ -38,6 +38,8 @@ type ConquestTargetFn = (attacker: PolityId, day: number) => { target: PolityId;
 const BOT_WAR_COOLDOWN_YEARS = 12;
 const BOT_WAR_CHANCE = 0.4;
 const BOT_POP_RATIO = 0.6;
+/** Yearly chance an AI march-neighbour of the player's realm picks it as its war target (PROPOSED). */
+const REACH_WAR_CHANCE = 0.06;
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
 /**
@@ -166,7 +168,7 @@ export class Strategy {
         this.emit({ kind: "declareWar", polityId: p.id, targetId: it.target }, day, isPlayer);
       } else if (it.mode === "real") this.raise(p, day, isPlayer);
     } else if (!dip.warsOf(p.id)) {
-      const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day);
+      const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day) || this.pickReachTarget(p, day);
       if (pick) {
         const mode = dip.lodMode(p.id, pick, h.playerPolity, day);
         this.intents.set(p.id, { target: pick, day, mode });
@@ -203,7 +205,37 @@ export class Strategy {
   private validTarget(p: PolityInfo, target: PolityId, day: number): boolean {
     const h = this.host;
     if (!h.sh.isAlive(target) || h.dip.atWar(p.id, target) || h.dip.hasTruce(p.id, target, day)) return false;
-    return h.borders(day).has(pairKey(p.id, target));
+    return h.borders(day).has(pairKey(p.id, target)) || this.marchNeighbours(p.id, target);
+  }
+
+  /** Option (b) (§12): one of the two is the player's realm and the other is within WAR_REACH_DAYS of march. */
+  private marchNeighbours(a: PolityId, b: PolityId): boolean {
+    const pl = this.host.playerPolity;
+    const r = this.host.reach;
+    return (a === pl && r.has(pl, b)) || (b === pl && r.has(pl, a));
+  }
+
+  /**
+   * An AI realm that is a march-neighbour of the player's realm (but does not border it) may choose it
+   * as a target when the M1 roll found none (option (b), §12): tribe+, M1 cooldown and age, one seeded
+   * roll per think (REACH_WAR_CHANCE), at least CONQUEST_RATIO of the player's people; never while the
+   * player is at war or another realm already holds an intent on it (a dense region has ~30 realms in reach).
+   */
+  private pickReachTarget(q: PolityInfo, day: number): PolityId {
+    const h = this.host;
+    const pl = h.playerPolity;
+    if (!pl || q.id === pl || !h.reach.has(pl, q.id) || POLITY_STAGE_INDEX[q.stage] < 1 || !q.capitalId) return 0;
+    const last = h.dip.lastWarEnd.get(q.id) ?? -1e9;
+    if ((day - last) / 365 < T.CONQUEST_COOLDOWN_YEARS) return 0;
+    if ((day - q.bornDay) / 365 < T.MIN_POLITY_YEARS) return 0;
+    const me = h.sh.polity(pl, day);
+    if (!me || me.stage === "band" || q.pop < me.pop * T.CONQUEST_RATIO) return 0;
+    if (h.borders(day).has(pairKey(q.id, pl))) return 0; // bordering: the M1 roll already decided
+    // One far-reaching enemy at a time: not while the player is at war or another realm already means to strike.
+    if (h.dip.warsOf(pl) > 0) return 0;
+    for (const it of this.intents.values()) if (it.target === pl) return 0;
+    if (!h.sh.rngFor("reachIntent", q.id, day).chance(REACH_WAR_CHANCE)) return 0;
+    return this.validTarget(q, pl, day) ? pl : 0;
   }
 
   /**
@@ -229,10 +261,13 @@ export class Strategy {
     let neighbours = 0;
     for (const p of sh.polities(day, POLITY_LIST_MAX_AGE)) {
       if (p.id === q.id || !p.capitalId || p.stage === "band") continue;
-      if (!borders.has(pairKey(q.id, p.id)) || dip.atWar(q.id, p.id) || dip.hasTruce(q.id, p.id, day)) continue;
+      const touch = borders.has(pairKey(q.id, p.id));
+      // Option (b) (§12): a realm within WAR_REACH_DAYS of march counts as a neighbour.
+      const march = touch ? 0 : h.reach.has(q.id, p.id) ? (h.reach.days.get(p.id) ?? 0) : -1;
+      if (march < 0 || dip.atWar(q.id, p.id) || dip.hasTruce(q.id, p.id, day)) continue;
       neighbours++;
       if (q.pop < p.pop * BOT_POP_RATIO) continue;
-      const km = kmBetween(q.capitalLon, q.capitalLat, p.capitalLon, p.capitalLat);
+      const km = touch ? kmBetween(q.capitalLon, q.capitalLat, p.capitalLon, p.capitalLat) : march * 20;
       const score = Math.min(4, q.pop / Math.max(1, p.pop)) / (1 + km / 300);
       if (score > bestScore || (score === bestScore && p.id < best)) {
         bestScore = score;
@@ -243,8 +278,8 @@ export class Strategy {
       st.picked++;
       if (st.firstPickDay < 0) st.firstPickDay = day;
     } else if (neighbours) st.tooStrong++;
-    if (neighbours && st.firstNeighbourDay < 0) st.firstNeighbourDay = day;
-    else st.noNeighbour++;
+    if (!neighbours) st.noNeighbour++;
+    else if (st.firstNeighbourDay < 0) st.firstNeighbourDay = day;
     return best;
   }
 

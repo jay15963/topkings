@@ -503,3 +503,205 @@
     animation: none;
   }
 }
+
+/* ------------------------------------------------------------------ "Ao alcance da guerra" (march-neighbours) */
+
+.nbItem {
+  animation: nbIn 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+@keyframes nbIn {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+
+.nbRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 3px 10px 3px 6px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--ink);
+  background: rgba(255, 248, 228, 0.7);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.5);
+  transition:
+    transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1),
+    box-shadow 0.25s ease;
+}
+
+.nbRow:hover {
+  box-shadow:
+    inset 0 0 0 1px rgba(138, 100, 33, 0.75),
+    0 0 10px rgba(246, 217, 138, 0.5);
+}
+
+.nbRow:active {
+  transform: scale(0.97);
+}
+
+.nbRow[data-war] {
+  background: rgba(255, 232, 220, 0.75);
+  box-shadow: inset 0 0 0 1.5px #c2381f;
+}
+
+.nbFlag {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+}
+
+.nbText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nbName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13.5px;
+  color: #1f3a8a;
+}
+
+.nbMeta {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+/* Narrow cards (phones): the distance is the point of the row, so it wraps instead of clipping. */
+@media (max-width: 900px) {
+  .nbMeta {
+    white-space: normal;
+    line-height: 1.2;
+  }
+}
+
+/* The road: a dashed track, an ink line drawn up to the share of the reach, a gold milestone at its end. */
+.nbRoad {
+  position: relative;
+  display: block;
+  height: 5px;
+  margin-top: 1px;
+  background: repeating-linear-gradient(90deg, rgba(138, 100, 33, 0.4) 0 3px, transparent 3px 6px) center / 100% 1px no-repeat;
+}
+
+.nbRoadInk {
+  position: absolute;
+  left: 0;
+  top: 1.5px;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, #8a6421, #b08a3e);
+  transform-origin: left center;
+  animation: roadDraw 0.9s ease-out 0.25s both;
+}
+
+.nbRoadInk::after {
+  content: "";
+  position: absolute;
+  right: -3.5px;
+  top: -2.5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff3c4, #d4a94a 60%, #8a6421);
+  box-shadow: 0 0 0 0.8px #4d360f;
+}
+
+.nbRow[data-war] .nbRoadInk {
+  background: linear-gradient(90deg, #8e2410, #d9502f);
+}
+
+@keyframes roadDraw {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.nbChevron {
+  flex: none;
+  color: #8a6421;
+}
+
+.nbWar {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff1d6;
+  background: linear-gradient(180deg, #d9502f, #8e2410);
+}
+
+/* "a 12 dias de marcha" in the foreign dock's relation line. */
+.march {
+  font-style: italic;
+  color: #5d4317;
+}
+
+/* Declaring war on someone out of reach (or a band): the button stays tappable and says why. */
+.war[data-blocked] {
+  filter: saturate(0.35);
+  opacity: 0.7;
+}
+
+/* "Aguardando resposta": the envoy rides while the enemy weighs the offer. */
+.awaiting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 2px 12px 2px 6px;
+  border-radius: 22px;
+  background: rgba(255, 248, 228, 0.85);
+  box-shadow:
+    inset 0 0 0 1.5px #d4a94a,
+    0 0 12px rgba(246, 217, 138, 0.35);
+  animation: ink 0.4s ease both;
+}
+
+.awaitText {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.awaitText b {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  color: #1f3a8a;
+}
+
+.awaitText small {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nbItem,
+  .nbRoadInk {
+    animation: none;
+  }
+}

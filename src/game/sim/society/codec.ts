@@ -426,6 +426,13 @@ export class GraphReader {
   private objs: unknown[] = [];
   private strs: string[] = [];
   private shapes: string[][] = [];
+  /**
+   * One FAST template object per shape (JSON.parse builds fast-mode objects). Every object of the
+   * shape is a spread clone of it, so all share one hidden class with in-object slots. Building them
+   * as `{}` + keyed stores put every object of > ~16 keys (polities, settlements, infos) in
+   * DICTIONARY mode: a restored world ran 2.3x slower (sim-crown probe, scripts/sim/probeResumePerf.ts).
+   */
+  private tpls: object[] = [];
   private r: Dec;
   constructor(r: StateReader) {
     this.r = new Dec(r);
@@ -465,15 +472,18 @@ export class GraphReader {
         return this.strs[r.i32()];
       case T_OBJ_NEW_SHAPE:
       case T_OBJ_SHAPE: {
-        let keys: string[];
-        if (t === T_OBJ_SHAPE) keys = this.shapes[r.i32()];
+        let si: number;
+        if (t === T_OBJ_SHAPE) si = r.i32();
         else {
           const n = r.i32();
-          keys = [];
-          for (let i = 0; i < n; i++) keys.push(r.str());
-          this.shapes.push(keys);
+          const ks: string[] = [];
+          for (let i = 0; i < n; i++) ks.push(r.str());
+          si = this.shapes.length;
+          this.shapes.push(ks);
+          this.tpls.push(JSON.parse(JSON.stringify(Object.fromEntries(ks.map((k) => [k, null])))) as object);
         }
-        const o: Record<string, unknown> = {};
+        const keys = this.shapes[si];
+        const o: Record<string, unknown> = { ...this.tpls[si] };
         this.objs.push(o);
         for (let i = 0; i < keys.length; i++) o[keys[i]] = this.value();
         return o;
@@ -490,9 +500,10 @@ export class GraphReader {
       }
       case T_ARR: {
         const n = r.i32();
-        const a: unknown[] = new Array(n);
+        // push, not `new Array(n)` + a[i]: PACKED elements (HOLEY arrays slow every engine loop).
+        const a: unknown[] = [];
         this.objs.push(a);
-        for (let i = 0; i < n; i++) a[i] = this.value();
+        for (let i = 0; i < n; i++) a.push(this.value());
         return a;
       }
       case T_MAP: {

@@ -529,6 +529,14 @@
   color: rgba(31, 58, 138, 0.88);
 }
 
+/* White peace: an olive-ink stamp (the sprig's green), no lands handed over. */
+.cedeStamp[data-white] {
+  border-color: rgba(74, 98, 30, 0.85);
+  color: rgba(66, 90, 24, 0.95);
+  background: rgba(236, 244, 214, 0.3);
+  rotate: -4deg;
+}
+
 
 .none {
   margin: 0;

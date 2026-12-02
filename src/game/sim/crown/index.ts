@@ -8,7 +8,9 @@
  * nothing is folded into the checksum, so the M1 history stays bit-identical.
  */
 import {
+  ARMY_FLAG,
   MAX_WARS_WORLD,
+  MIN_ARMY_MEN,
   SETTLEMENT_FLAG,
   SIM_CELLS,
   SIM_W,
@@ -16,6 +18,7 @@ import {
   type BattleInfo,
   type CrownApi,
   type CrownContext,
+  type DynastyInfo,
   type Order,
   type OrderEnvelope,
   type OrderRecord,
@@ -26,10 +29,12 @@ import {
 } from "../types";
 import { createWarAi, type AiHost, type WarAiApi } from "../ai";
 import { fnvWord } from "../world/math";
+import { kmBetween } from "../society/dmath";
 import { readJson, writeJson } from "../save/codec";
 import { CrownShared } from "./shared";
-import { Diplomacy, WEAR_LOSS, winnersOf, type WarRec } from "./diplomacy";
+import { Diplomacy, OFFER_FROM_PLAYER_ANSWER_DAYS, WEAR_LOSS, winnersOf, type WarRec } from "./diplomacy";
 import { Dynasty } from "./dynasty";
+import { MarchReach } from "./reach";
 import { isDevScenarioOrder, runDevScenario, type DevScenarioOrder } from "./devScenario";
 
 type Res = Omit<OrderResult, "seq" | "beforeDay">;
@@ -73,12 +78,15 @@ export interface CrownImpl extends CrownApi {
    */
   takeViewDeltas(): { names: Map<number, string>; ended: BattleInfo[] };
   stats(): CrownStats;
+  /** March-neighbours of the player's realm (option (b); harness + snapshot). */
+  readonly reach: MarchReach;
 }
 
 export function createCrown(ctx: CrownContext): CrownImpl {
   const sh = new CrownShared(ctx);
   const dip = new Diplomacy(sh);
   const dyn = new Dynasty(sh);
+  const reach = new MarchReach(sh);
   let log: OrderRecord[] = [];
   let bot = false;
   let botQueue: Order[] = [];
@@ -95,8 +103,6 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   let lastCamp = -1e9;
   /** Weariness from losses (§2.8): each army's men at the last monthly, [polity, men] by army id. */
   let lastMen = new Map<number, [number, number]>();
-  /** Day crown.monthly runs (Diplomacy.strength reads the army list of this day). */
-  let monthDay = -1;
   const stats: CrownStats = { warsReal: 0, warsAbstract: 0, peaces: {}, bandToTribeDay: -1 };
   const nbScratch = new Set<number>();
 
@@ -143,6 +149,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       // scan): never lazily here, so its schedule does not depend on who asks first.
       return borderSet;
     },
+    reach,
   };
   const ai = createWarAi(host);
   dip.onWarStarted = (w) => {
@@ -156,9 +163,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     stats.peaces[cause] = (stats.peaces[cause] ?? 0) + 1;
   };
   // War score field balance (§2.8 M2a-1): Σ men × quality × (½ + ½ morale) of each side's hosts today.
-  dip.strength = (w) => {
+  dip.strength = (w, day) => {
     const out: [number, number] = [0, 0];
-    for (const a of host.armiesToday(monthDay)) {
+    for (const a of host.armiesToday(day)) {
       if (a.kind !== "army") continue;
       // Morale weighs half: a winner marching hungry is still the winner.
       const pw = a.men * a.quality * (0.5 + 0.5 * a.morale);
@@ -168,12 +175,25 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     return out;
   };
 
+  // Capital held (peace answers): an enemy host of ≥ MIN_ARMY_MEN, not routed, inside its ZOC of p's capital.
+  dip.capitalHeld = (w, p, day) => {
+    const b = ctx.bridge;
+    const cap = b ? b.capitalOf(p) : 0;
+    const s = cap && b ? b.settlement(cap) : null;
+    if (!s) return false;
+    const foes = w.attackers.includes(p) ? w.defenders : w.attackers;
+    for (const a of host.armiesToday(day)) {
+      if (a.kind !== "army" || a.men < MIN_ARMY_MEN || !foes.includes(a.polityId) || (a.flags & (ARMY_FLAG.retreating | ARMY_FLAG.inBattle)) !== 0) continue;
+      if (kmBetween(a.lon, a.lat, s.lon, s.lat) <= a.zocKm) return true;
+    }
+    return false;
+  };
+
   /**
    * Monthly: refresh the army list once (the same moment in every run: bot, replay, resumed), then
    * weariness from the month's losses (+ WEAR_LOSS × men lost / manpower max, §2.8) for realms at war.
    */
   function monthArmies(day: number): void {
-    monthDay = day;
     if (!dip.anyReal && !lastMen.size) return;
     armiesDay = -1;
     const list = host.armiesToday(day);
@@ -316,8 +336,11 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (!byPlayer && dip.wars.length >= MAX_WARS_WORLD) return rej("limit");
     // Shared border: exact scan for the player (rare, the UI waits on it); the AI reads the rolling
     // adjacency (≤ 1 year old, same for every run: deterministic) to keep declarations cheap.
-    const borders = byPlayer ? sh.neighboursOf(att, nbScratch) : null;
-    if (borders ? !borders.has(def) : !host.borders(day).has(att < def ? att * 65536 + def : def * 65536 + att)) return rej("notNeighbour");
+    // Option (b) (§12): a march-neighbour of the player's realm (≤ WAR_REACH_DAYS) counts as a neighbour.
+    const p0 = playerPolity();
+    const byReach = (att === p0 && reach.has(p0, def)) || (def === p0 && reach.has(p0, att));
+    const borders = byPlayer && !byReach ? sh.neighboursOf(att, nbScratch) : null;
+    if (!byReach && (borders ? !borders.has(def) : !host.borders(day).has(att < def ? att * 65536 + def : def * 65536 + att))) return rej("notNeighbour");
     // Autoridade (economy is sim-war's): pre-check here, the war module charges it in applyOrder.
     const eco = ctx.war.economy(att);
     if (eco && eco.autoridade < 25) return rej("noAuthority");
@@ -447,6 +470,14 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     daily(day) {
       if (!dyn.rec) return;
       dyn.checkRealm(day);
+      if (dip.offers.length) {
+        const p = playerPolity();
+        if (dip.offers.some((o) => o.from === p && o.to !== p && day - o.day >= OFFER_FROM_PLAYER_ANSWER_DAYS)) {
+          // The player's offers are answered on a fresh field (§2.8): today's army list, after war.daily.
+          armiesDay = -1;
+          dip.answerPlayerOffers(day, p);
+        }
+      }
       const p = playerPolity();
       if (p && stats.bandToTribeDay < 0 && ctx.bridge && ctx.bridge.stageOf(p) !== "band" && ctx.bridge.stageOf(p) !== null)
         stats.bandToTribeDay = day;
@@ -462,7 +493,11 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       if (!dyn.rec) return;
       monthArmies(day);
       dip.monthly(day, playerPolity(), ctx.bridge?.abstractConquest ? (a, d, dd) => ctx.bridge?.abstractConquest?.(a, d, dd) ?? false : null);
-      if (warsEnabled()) borderMonth(day);
+      if (warsEnabled()) {
+        borderMonth(day);
+        const p = playerPolity();
+        if (reach.due(p)) reach.refresh(p, day);
+      }
       lodUpgrade(day);
       ai.monthly(day);
     },
@@ -472,6 +507,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       dyn.yearly(day);
       dyn.checkSplit(day);
       if (bot) botCamp(day);
+      const p = playerPolity();
+      if (warsEnabled()) reach.refresh(p, day);
       if (dyn.rec.status === "extinct" && ctx.bridge) ctx.bridge.setWarsEnabled(false);
     },
 
@@ -480,7 +517,16 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       const p = playerPolity();
       return p ? dip.offers.filter((o) => o.to === p || o.from === p).map((o) => ({ ...o })) : [];
     },
-    dynasty: () => dyn.info(),
+    dynasty: () => {
+      const info = dyn.info();
+      const p = playerPolity();
+      if (!info || !p || reach.from !== p || !reach.days.size) return info;
+      // Option (b) (§12): realms within WAR_REACH_DAYS of march, for the diplomacy list ("a N dias de
+      // marcha"). Additive view field (not in DynastyInfo yet: the lead adds it to crownTypes).
+      const out: DynastyInfo & { marchNeighbours: { polityId: number; days: number }[] } = { ...info, marchNeighbours: [] };
+      for (const [polityId, days] of reach.days) out.marchNeighbours.push({ polityId, days });
+      return out;
+    },
     orderLog: () => log,
 
     checksum(h) {
@@ -507,6 +553,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           botSeq,
           stats,
           lastMen: [...lastMen].sort((a, b) => a[0] - b[0]),
+          reach: reach.save(),
         });
       },
       load(r) {
@@ -522,6 +569,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           botSeq: number;
           stats: CrownStats;
           lastMen?: [number, [number, number]][];
+          reach?: { from: number; day: number; days: [number, number][] };
         }>(r);
         borderDay = s.borderDay;
         borderPart = s.borderPart;
@@ -531,6 +579,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         botSeq = s.botSeq;
         Object.assign(stats, s.stats);
         lastMen = new Map(s.lastMen ?? []);
+        reach.load(s.reach);
         armiesDay = -1;
         sh.dirtyPolities();
         botQueue = [];
@@ -565,6 +614,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       return out;
     },
     stats: () => stats,
+    reach,
   };
   return crown;
 }

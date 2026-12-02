@@ -20,7 +20,8 @@
  * Options (M2a, sim-crown):
  *   --crown bot          found a dynasty on the first follow candidate (or --dynasty ID) and let the war
  *                        AI play it (every order logged, like a human's)
- *   --dynasty ID         polity id for the dynasty (default: first follow candidate)
+ *   --dynasty ID         polity id for the dynasty (default: first follow candidate with ≥ 3 others within
+ *                        600 km; "first" = the plain first candidate)
  *   --orders FILE        replay an order log (OrderRecord[] JSON, e.g. exported from the game)
  *   --record FILE        write the run's order log (JSON) at the end
  *   --save-at YEAR       take a checkpoint at the end of the yearly day of YEAR a.S. (e.g. 3500)
@@ -45,6 +46,7 @@ import {
   type SimStats,
 } from "../../src/game/sim/types";
 import { fsDataSource } from "./fsSource";
+import { kmBetween } from "../../src/game/sim/society/dmath";
 import { createProbeSociety } from "./probeSociety";
 
 const args = process.argv.slice(2);
@@ -63,7 +65,12 @@ const follow = arg("follow", "");
 const printAll = flag("checksums");
 const outFile = arg("out", "");
 const crownMode = arg("crown", "");
-const dynastyArg = Number(arg("dynasty", "0"));
+const dynastyArgRaw = arg("dynasty", "");
+const dynastyArg = Number(dynastyArgRaw) || 0;
+/** Max km to the nearest other follow candidate for the bot's default people (not alone on a continent). */
+const BOT_NEIGHBOUR_KM = 600;
+/** …and at least this many of them (a cradle, not a lone pair on an empty coast). */
+const BOT_NEIGHBOURS = 3;
 const ordersFile = arg("orders", "");
 const recordFile = arg("record", "");
 const saveAtYear = Number(arg("save-at", "NaN"));
@@ -191,7 +198,13 @@ async function run(o: RunOpts): Promise<RunResult> {
   // The bot founds its dynasty before day 0 through the logged player path (a replay has it in its log).
   let dynastyPolity = 0;
   if (o.bot && !o.restore) {
-    dynastyPolity = dynastyArg || st.followCandidates[0]?.polityId || 0;
+    // Default people: the first follow candidate with BOT_NEIGHBOURS others within BOT_NEIGHBOUR_KM (a player who
+    // wants a war does not start alone in a continent: the first candidate is often the only people of
+    // Iomar's far south-east or west for 150+ years, where no rule short of attacking bands finds a war).
+    // "--dynasty first" keeps the plain first candidate; "--dynasty ID" picks one.
+    const cands = st.followCandidates;
+    const social = dynastyArgRaw === "first" ? null : cands.find((c) => cands.filter((d) => d !== c && kmBetween(c.lon, c.lat, d.lon, d.lat) <= BOT_NEIGHBOUR_KM).length >= BOT_NEIGHBOURS);
+    dynastyPolity = dynastyArg || social?.polityId || cands[0]?.polityId || 0;
     const r = sim.submitOrder({ seq: 1, order: { kind: "foundDynasty", polityId: dynastyPolity } });
     if (verbose) console.log(`   dynasty: foundDynasty ${dynastyPolity} → ${r.ok ? "ok" : `rejected (${r.reason})`}`);
     sim.setFollow(dynastyPolity);

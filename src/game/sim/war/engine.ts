@@ -82,6 +82,10 @@ import { yearPhrase } from "../society/naming";
 import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth, settlementIncome, upkeepOf, type EconRec } from "./economy";
 import { battleName, battlePlace, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
+import { placeCrossingLegs } from "./legs";
+
+/** Daily loss share of a host on mountain / glacier cells outside its realm (PROPOSED). */
+const MOUNTAIN_LOSS_PER_DAY = 0.004;
 
 type Result = { ok: boolean; reason?: OrderRejectReason; createdId?: number };
 
@@ -700,6 +704,7 @@ export class WarEngine {
     const m = this.mv;
     const ck = this.planner.ck;
     const owner = this.ctx.field.owner;
+    const terrain = this.ctx.world.grid.terrain;
     let used = 0;
     const S = this.S;
     const retreating = live && S.retreatUntil[s] > day;
@@ -773,7 +778,7 @@ export class WarEngine {
           flagKind = null;
         } else if (ck[nc] & CK_SEA) k = "sea";
         else if (this.inHostileZoc(polity, wrapLon(nlon), nlat, s, day)) k = "enemyZoc";
-        else if (m.food <= 0 && owner[nc] !== polity) k = "attrition";
+        else if (owner[nc] !== polity && (m.food <= 0 || terrain[nc] === TERRAIN.mountain || terrain[nc] === TERRAIN.glacier)) k = "attrition";
         pushSeg(k, fromKm, m.routeKm);
       }
       if (m.segKm >= len - 1e-9) {
@@ -803,8 +808,10 @@ export class WarEngine {
     m.days = 0;
     m.stoppedByZoc = false;
     m.arrived = false;
-    const segs: RouteSegment[] = [];
+    let segs: RouteSegment[] = [];
     this.integrate(s, r, 1e9, day, false, segs, polity, kind);
+    // Fords / embarks on the real river / coast crossing (view data; the waits stay the integrator's).
+    segs = placeCrossingLegs(segs, r.px, r.py, r.pkm, this.ctx.world.grid, this.planner.ck);
     const totalKm = r.pkm[r.pkm.length - 1];
     const eta = Math.ceil(m.days);
     const points: [number, number][] = [];
@@ -918,6 +925,7 @@ export class WarEngine {
       if (S.order[i] !== s) i--; // disbanded on arrival
     }
     this.rebuildHash();
+    this.markFoes();
     this.flagsNear(day);
     // 4. Contacts → battles; reinforcements; one battle day each.
     this.contacts(day);
@@ -934,11 +942,47 @@ export class WarEngine {
     }
   }
 
+  /**
+   * Today's foe marks: foe[p] = 1 when a host of a realm in a REAL war with p is in the field. Hosts
+   * of unmarked realms cannot be near a hostile host nor make contact, so flagsNear / contacts skip
+   * their spatial queries (most hosts belong to abstract wars). Pure skip of no-op work: same results.
+   */
+  private markFoes(): void {
+    const S = this.S;
+    const foe = this.foe;
+    const pols = this.foePols;
+    for (let i = 0; i < pols.length; i++) foe[pols[i]] = 0;
+    pols.length = 0;
+    // distinct realms with hosts, in id order of first appearance (seen = 2 marks "listed")
+    for (const s of S.order) {
+      if (S.kind[s] !== 0) continue;
+      const p = S.polity[s];
+      if (foe[p] === 2) continue;
+      foe[p] = 2;
+      pols.push(p);
+    }
+    for (let i = 0; i < pols.length; i++) foe[pols[i]] = 0;
+    for (let i = 0; i < pols.length; i++) {
+      const a = pols[i];
+      for (let j = i + 1; j < pols.length; j++) {
+        const b = pols[j];
+        if (this.hostile(a, b)) {
+          foe[a] = 1;
+          foe[b] = 1;
+        }
+      }
+    }
+  }
+
+  /** Foe marks per polity id (see markFoes) and the realms marked today. */
+  private foe = new Uint8Array(65536);
+  private foePols: number[] = [];
+
   private flagsNear(day: number): void {
     const S = this.S;
     for (const s of S.order) {
       S.flags[s] &= ~(ARMY_FLAG.nearHostile | ARMY_FLAG.inEnemyZoc);
-      if (S.kind[s] !== 0) continue;
+      if (S.kind[s] !== 0 || !this.foe[S.polity[s]]) continue;
       const pol = S.polity[s];
       const lon = S.lon[s];
       const lat = S.lat[s];
@@ -1032,6 +1076,9 @@ export class WarEngine {
       S.food[s] = Math.min(ARMY_FOOD_DAYS, S.food[s] + 5);
       S.flags[s] &= ~ARMY_FLAG.starving;
     } else if (S.food[s] > 0) S.food[s] = Math.max(0, S.food[s] - 1);
+    // Bare mountain / glacier passes outside the realm bleed the host a little (the red route leg).
+    const tr = this.ctx.world.grid.terrain[S.cell[s]];
+    if (!own && !S.battle[s] && (tr === TERRAIN.mountain || tr === TERRAIN.glacier)) S.men[s] -= S.men[s] * MOUNTAIN_LOSS_PER_DAY;
     else {
       S.men[s] -= S.men[s] * STARVING_LOSS_PER_DAY;
       S.morale[s] = Math.max(0, S.morale[s] - 0.01);
@@ -1109,7 +1156,7 @@ export class WarEngine {
         joined = true;
         break;
       }
-      if (joined) continue;
+      if (joined || !this.foe[pol]) continue;
       let foe = -1;
       let foeKm = 1e9;
       this.near(S.lon[s], S.lat[s], 120, (o) => {

@@ -8,15 +8,17 @@
  *   a candle that gutters, the dead ruler's name and reign — then a gold crown descends on the heir's
  *   name ("Viva …!") with a flash; the bell (GameRoot, `rulerDied`) and then the crowning (`follow`).
  * - **Peace** (`peace`): a treaty — the two standards slide in and meet, an olive sprig draws itself,
- *   the red wax seal is pressed (`seal`); with a cession, a vermilion "Terras cedidas" stamp thumps
- *   down (`stamp`) and the count of lands handed over (the map's stamp transfer fx shows where).
+ *   the red wax seal is pressed (`seal`); then a stamp thumps down (`stamp`): vermilion "Terras
+ *   cedidas" with the count of lands handed over (the map's stamp transfer fx shows where), or olive
+ *   "Paz branca" when no land changed hands — even if the terms were a cession (round 3: the title
+ *   then reads "Paz branca entre X e Y", never "X cede terras"). "Proposta aceita" when it answers ours.
  *   The bells are the event's own sound (GameRoot, `peace`).
  * - **Heir followed** (`heirFollowed`): "A casa segue para …" with the new realm's standard.
  *
  * One sheet at a time (queued), centre-right like the letters; it waits while the battle card or a
  * decision letter is open. Tap or ✕ closes it; it leaves on its own after a while.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { ChronicleEvent, PolityId } from "@/game/sim/types";
 import Flag from "../flags/Flag";
@@ -65,6 +67,8 @@ type Moment =
 /** How long a moment stays (ms of real time) before it leaves on its own. */
 const STAY_MS = 11000;
 const LEAVE_MS = 600;
+/** Game days after which a queued moment is dropped unseen (the Chronicle keeps it). */
+const STALE_DAYS = 90;
 /** When the crown lands on the heir / the seal is pressed / the cession stamp falls (ms). */
 const CROWN_AT = 2300;
 const SEAL_AT = 1150;
@@ -174,9 +178,17 @@ export default function CrownMoments({ bus, store }: CrownMomentsProps) {
     return () => offs.forEach((off) => off());
   }, [bus, store]);
 
+  // A moment that waited too long in the queue (fast-forward, a long battle) is old news: drop it
+  // instead of replaying a decade of treaties one sheet at a time over the map.
+  // (The sheet already on screen is never pulled away.) Stale entries are purged on the next close.
+  const showing = useRef("");
+  const keyOf = (m: Moment) => `${m.kind}:${m.id}`;
+  const fresh = (m: Moment) => keyOf(m) === showing.current || store.data.day - m.day <= STALE_DAYS;
+
   const pid = store.player;
   const blocked = !!store.battleOpen || !!store.heir || (pid !== 0 && store.data.peaceOffers.some((o) => o.to === pid)) || hud.ended;
-  const cur = blocked ? undefined : queue[0];
+  // eslint-disable-next-line react-hooks/refs -- the ref only names the sheet already on screen
+  const cur = blocked ? undefined : queue.find(fresh);
 
   const close = useCallback(() => {
     if (leaving) return;
@@ -184,24 +196,29 @@ export default function CrownMoments({ bus, store }: CrownMomentsProps) {
     window.setTimeout(
       () => {
         setLeaving(false);
-        setQueue((q) => q.slice(1));
+        const done = showing.current;
+        const day = store.data.day;
+        showing.current = "";
+        setQueue((q) => q.filter((m) => `${m.kind}:${m.id}` !== done && day - m.day <= STALE_DAYS));
       },
       prefersReducedMotion() ? 0 : LEAVE_MS,
     );
-  }, [leaving]);
+  }, [leaving, store]);
 
   // Timed beats of the current moment (sounds) + the auto close.
   const curKey = cur ? `${cur.kind}:${cur.id}` : "";
   const heirReady = cur?.kind === "succession" ? !!cur.heir : true;
   useEffect(() => {
     if (!cur) return;
+    showing.current = curKey;
     haptic([14, 50, 14]);
     const ts: number[] = [];
     if (cur.kind === "succession") {
       if (cur.heir) ts.push(window.setTimeout(() => (bus.emit("sfx", { name: "follow" }), haptic([10, 30, 30])), CROWN_AT));
     } else if (cur.kind === "peace") {
       ts.push(window.setTimeout(() => (bus.emit("sfx", { name: "seal" }), haptic(24)), SEAL_AT));
-      if (cur.cede) ts.push(window.setTimeout(() => (bus.emit("sfx", { name: "stamp" }), haptic([30, 20, 40])), CEDE_AT));
+      // The stamp falls on every treaty: "Terras cedidas" or "Paz branca".
+      ts.push(window.setTimeout(() => (bus.emit("sfx", { name: "stamp" }), haptic([30, 20, 40])), CEDE_AT));
     } else {
       bus.emit("sfx", { name: "rustle" });
     }
@@ -298,12 +315,20 @@ export default function CrownMoments({ bus, store }: CrownMomentsProps) {
     const [a, b] = cur.sides.map((id) => hud.polity(id));
     const to = cur.to ? hud.polity(cur.to) : undefined;
     const lands = cur.lands;
+    // No land changed hands: whatever the terms asked, this is a white peace (title, text and stamp).
+    const white = !cur.cede || lands === 0;
+    const title = white && cur.cede ? `Paz branca entre ${a?.shortName ?? "os dois"} e ${b?.shortName ?? "o inimigo"}` : cur.title;
+    const text = white && cur.cede && cur.text.includes(";") ? `${cur.text.split(";")[0]}, sem que nenhum dos dois cedesse terra.` : cur.text;
+    const ours = cur.sides.some((id) => {
+      const d = store.accepted.get(id);
+      return d !== undefined && Math.abs(d - cur.day) <= 5;
+    });
     return (
       <aside
         key={curKey}
         className={styles.root}
         data-kind="peace"
-        data-cede={cur.cede || undefined}
+        data-cede={!white || undefined}
         data-leaving={leaving || undefined}
         style={{ pointerEvents: "auto" }}
         aria-label="Paz selada"
@@ -311,7 +336,7 @@ export default function CrownMoments({ bus, store }: CrownMomentsProps) {
       >
         <span className={styles.paper} aria-hidden />
         <span className={styles.ribbon} data-tone="peace">
-          Paz selada
+          {ours ? "Proposta aceita" : "Paz selada"}
         </span>
         {closeBtn}
         <div className={styles.treaty}>
@@ -322,38 +347,41 @@ export default function CrownMoments({ bus, store }: CrownMomentsProps) {
           </span>
           <span className={styles.sideR}>{b && <Flag spec={b.flag} size={34} animated />}</span>
         </div>
-        <h3 className={styles.peaceTitle}>{cur.title}</h3>
-        <p className={styles.small}>{cur.text}</p>
-        {cur.cede && (
+        <h3 className={styles.peaceTitle}>{title}</h3>
+        <p className={styles.small}>{text}</p>
+        {white ? (
           <>
-            <span className={styles.cedeStamp} data-empty={lands === 0 || undefined} aria-hidden>
-              {lands > 0 ? "Terras cedidas" : "Selado"}
+            <span className={styles.cedeStamp} data-white aria-hidden>
+              Paz branca
             </span>
-            {lands === 0 ? (
-              <p className={styles.none}>Nenhuma terra estava ocupada: as fronteiras ficam como estão.</p>
-            ) : (
-              <button
-                type="button"
-                className={styles.lands}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  bus.emit("sfx", { name: "flyTo" });
-                  fly(cur.to || cur.sides[0]);
-                }}
-              >
-                {`${lands} ${lands === 1 ? "terra passa" : "terras passam"} a ${to?.shortName ?? "quem as ocupava"}`}
-                <svg viewBox="-12 -12 24 24" width="12" height="12" aria-hidden>
-                  <path
-                    d="M-9 7 C-4 6 2 1 8 -8 M3 -8 L8 -8 L8 -3"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2.2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-            )}
+            {cur.cede && <p className={styles.none}>Nenhuma terra estava ocupada: as fronteiras ficam como estão.</p>}
+          </>
+        ) : (
+          <>
+            <span className={styles.cedeStamp} aria-hidden>
+              Terras cedidas
+            </span>
+            <button
+              type="button"
+              className={styles.lands}
+              onClick={(e) => {
+                e.stopPropagation();
+                bus.emit("sfx", { name: "flyTo" });
+                fly(cur.to || cur.sides[0]);
+              }}
+            >
+              {`${lands} ${lands === 1 ? "terra passa" : "terras passam"} a ${to?.shortName ?? "quem as ocupava"}`}
+              <svg viewBox="-12 -12 24 24" width="12" height="12" aria-hidden>
+                <path
+                  d="M-9 7 C-4 6 2 1 8 -8 M3 -8 L8 -8 L8 -3"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
           </>
         )}
         <span className={styles.timer} style={{ animationDuration: `${STAY_MS}ms` }} aria-hidden />

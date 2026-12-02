@@ -9,6 +9,7 @@ import type { ArmyInfo, BattleInfo, Order, OrderResult, PolityId } from "../type
 import type { CrownShared } from "../crown/shared";
 import type { Diplomacy } from "../crown/diplomacy";
 import type { Dynasty } from "../crown/dynasty";
+import type { MarchReach } from "../crown/reach";
 
 export type AiResult = Omit<OrderResult, "seq" | "beforeDay">;
 
@@ -30,5 +31,7 @@ export interface AiHost {
   battles(): readonly BattleInfo[];
   /** Adjacency (pairKey set; ≤ 1 year old, rolling scan) while wars are enabled. */
   borders(day: number): ReadonlySet<number>;
+  /** March-neighbours of the player's realm (option (b), §12): realm → days of march, ≤ 1 year old. */
+  readonly reach: MarchReach;
   readonly playerPolity: PolityId;
 }

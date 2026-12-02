@@ -477,7 +477,9 @@ void main() {
   vec2 nrm = vec2(-aDir.y, aDir.x);
   vec2 xz = c + nrm * aSide * halfKm;
   vec3 world = vec3(xz.x, max(groundY(xz), 0.0) + 0.015 * uExaggeration, xz.y);
-  world = armyPull(world, 10.0);
+  // pulled toward the eye (a pure depth bias): up close the forest canopy may cover the ink a little,
+  // from the regional zoom out the trail draws over the canopy so it never vanishes in a forest
+  world = armyPull(world, mix(10.0, 30.0, smoothstep(0.04, 0.12, kmpp)));
   vAlong = aAlong;
   vSide = aSide;
   vKmpp = kmpp;
@@ -614,7 +616,7 @@ void main() {
 // is raised
 // ---------------------------------------------------------------------------------------------
 
-export const FX = { dust: 0, spark: 1, smoke: 2, ring: 3, battleDust: 4 } as const;
+export const FX = { dust: 0, spark: 1, smoke: 2, ring: 3, battleDust: 4, routDust: 5 } as const;
 
 export const FX_VERT = LUME_GLSL + ARMY_GLSL + /* glsl */ `
 attribute vec4 iA;   // x, z, lift (km), birth (uAnimTime s)
@@ -639,7 +641,8 @@ void main() {
   float y = max(groundY(xz), 0.0) + (iA.z + iB.z * drag) * uExaggeration;
   float size = mix(iC.x, iC.y, sqrt(life));
   float a;
-  if (type < 0.5 || type > 3.5) a = smoothstep(0.0, 0.12, life) * pow(1.0 - life, 1.3) * (type > 3.5 ? 0.38 : 0.6);
+  // routed: a thick, pale plume of road dust that reads from the regional zoom (floored in px on the CPU)
+  if (type < 0.5 || type > 3.5) a = smoothstep(0.0, 0.12, life) * pow(1.0 - life, 1.3) * (type > 4.5 ? 0.72 : type > 3.5 ? 0.38 : 0.6);
   else if (type < 1.5) a = (1.0 - life) * (0.7 + 0.3 * sin(uAnimTime * 40.0 + iC.w * 50.0));
   else if (type < 2.5) a = smoothstep(0.0, 0.1, life) * (1.0 - life) * 0.6;
   else a = (1.0 - life);
@@ -677,8 +680,8 @@ void main() {
     // a soft round puff, denser in the middle, lit from the key light side
     float m = pow(1.0 - smoothstep(0.0, 1.0, r), 1.6);
     float lit = 0.8 + 0.25 * dot(normalize(vec2(-0.6, 0.6)), vQ);
-    vec3 c = vType < 0.5 ? armyC(150., 116., 82.) : vType > 3.5 ? armyC(138., 112., 88.) : armyC(70., 64., 68.);
-    if (vType > 3.5) c = mix(c, armyC(220., 170., 110.), 0.15 * (1.0 - vLife)); // battle dust is lit by the fight
+    vec3 c = vType < 0.5 ? armyC(150., 116., 82.) : vType > 4.5 ? armyC(178., 148., 112.) : vType > 3.5 ? armyC(138., 112., 88.) : armyC(70., 64., 68.);
+    if (vType > 3.5 && vType < 4.5) c = mix(c, armyC(220., 170., 110.), 0.15 * (1.0 - vLife)); // battle dust is lit by the fight
     float a = m * vAlpha;
     o = vec4(c * lit * lightK * a, a);
   } else if (vType < 1.5) {
@@ -905,6 +908,11 @@ void main() {
     float m = 1.0 - smoothstep(-aa, aa, body);
     float border = 1.0 - smoothstep(-aa, aa, body + 1.1);
     vec3 c = mix(own ? gold : ink, cream, border);
+    // routed: an ash-vermilion edge that flickers, the parchment smudged with road dust
+    if (armyBit(vE.z, 16.0) > 0.5) {
+      vec3 ash = armyC(196., 58., 40.) * (0.85 + 0.15 * sin(uRealTime * 7.0));
+      c = mix(mix(own ? gold : ink, ash, 0.8), mix(cream, armyC(226., 206., 172.), 0.6), border);
+    }
     float tab = step(p.x, -hs.x + 4.0) * border;
     c = mix(c, civ, tab);
     // numerals (digits 0.6 em, the comma 0.32 em), centred

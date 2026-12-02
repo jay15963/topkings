@@ -29,6 +29,15 @@ export const TRUCE_YEARS = 10;
 export const OFFER_PLAYER_DAYS = 60;
 /** AI answers within the next month. */
 export const OFFER_AI_DAYS = 31;
+/**
+ * An AI realm answers an offer FROM THE PLAYER (or the bot playing the player's realm) this many days
+ * after the day it was made (0 = at the end of that very day, after war.daily), judged on that day's
+ * field (fresh score, hosts at its towns): a "Ceder o ocupado" offered with a host at the enemy
+ * capital must not wait a month while the host leaves, starves or is drawn into a new battle.
+ */
+export const OFFER_FROM_PLAYER_ANSWER_DAYS = 0;
+/** A realm whose capital an enemy host holds (inside its ZOC) accepts a cession this far behind. */
+export const ACCEPT_CEDE_HELD = 10;
 /** Forced capitulation: |score| ≥ this for CAPITULATION_DAYS → cede. */
 export const CAPITULATION_SCORE = 90;
 export const CAPITULATION_DAYS = 2 * 365;
@@ -130,6 +139,8 @@ export class Diplomacy {
   readonly lastWarEnd = new Map<number, number>();
   /** Set when a new offer to the player arrived (decision → exact halt). */
   decisionPending = false;
+  /** Settlements that changed hands in the last peace (harness; Chronicle wording). */
+  lastCeded = 0;
   /** Called when a war starts / ends (AI wake-up). */
   onWarStarted: ((w: WarRec) => void) | null = null;
   onWarEnded: ((w: WarRec, cause: PeaceCause) => void) | null = null;
@@ -137,7 +148,12 @@ export class Diplomacy {
    * Field strength of each side of a real war (Σ men × quality × morale), installed by the crown from
    * the day's army list. Null = no balance term (stand-in harness).
    */
-  strength: ((w: WarRec) => [number, number]) | null = null;
+  strength: ((w: WarRec, day: number) => [number, number]) | null = null;
+  /**
+   * An enemy host of `p` in war `w` holds p's capital today (inside its ZOC, ≥ MIN_ARMY_MEN), installed
+   * by the crown from the day's army list. Null = never.
+   */
+  capitalHeld: ((w: WarRec, p: PolityId, day: number) => boolean) | null = null;
 
   constructor(sh: CrownShared) {
     this.sh = sh;
@@ -284,7 +300,22 @@ export class Diplomacy {
   end(w: WarRec, cause: PeaceCause, winners: readonly PolityId[], day: number, player: PolityId, playerChose: boolean): void {
     const sh = this.sh;
     const terms: PeaceTerms = cause === "white" || cause === "exhausted" || cause === "extinct" ? "white" : "cede";
+    // Settlements of the losing side before the peace: a "cede" that moved none reads as a white peace.
+    const b = sh.bridge;
+    const losers = winners.length ? (winners.includes(w.attackers[0]) ? w.defenders : w.attackers) : [];
+    const before: [number, PolityId][] = [];
+    if (terms === "cede" && b && cause !== "conquest") for (const p of losers) for (const sid of b.settlementsOf(p)) before.push([sid, p]);
     if (w.mode === "real" && cause !== "conquest") sh.ctx.war.endWar(w.id, terms, winners, day);
+    let moved = 0;
+    for (const [sid, p] of before) {
+      const st = b?.settlement(sid);
+      if (st && st.polityId !== p) moved++;
+    }
+    this.lastCeded = moved;
+    if (terms === "cede" && cause !== "conquest" && !moved && b) {
+      // Nothing changed hands (no winner host held a town): the treaty is a white peace in all but name.
+      cause = "white";
+    }
     const i = this.wars.indexOf(w);
     if (i >= 0) this.wars.splice(i, 1);
     for (const a of w.attackers)
@@ -426,6 +457,7 @@ export class Diplomacy {
     if (winnersOf(this, w).includes(me)) return true;
     if (-forMe >= ACCEPT_CEDE_SCORE) return true;
     if (-forMe >= ACCEPT_CEDE_TIRED && wear >= WEARY / 2) return true;
+    if (-forMe >= ACCEPT_CEDE_HELD && this.capitalHeld?.(w, me, day)) return true;
     return this.capitalOccupied(me, w) || age > ABSTRACT_MAX_DAYS;
   }
 
@@ -460,6 +492,35 @@ export class Diplomacy {
     return occ !== 0 && occ !== p;
   }
 
+  /** War score of a real war from today's field: the war module's raw score + the field balance. */
+  refreshScore(w: WarRec, day: number): void {
+    const raw = clampScore(this.sh.ctx.war.warScore(w.id, w.attackers, w.defenders));
+    w.raw = raw;
+    let bal = 0;
+    const st = this.strength ? this.strength(w, day) : null;
+    if (st && st[0] + st[1] > 0) bal = (st[0] - st[1]) / (st[0] + st[1]);
+    const ramp = Math.min(1, (day - w.startDay) / BALANCE_RAMP_DAYS);
+    // Quantized so the checksum fold (×100) never meets float noise.
+    w.score = clampScore(Math.round((raw + BALANCE_WEIGHT * bal * ramp) * 100) / 100);
+  }
+
+  /**
+   * Daily (crown.daily, only while offers exist): AI realms answer the PLAYER's offers
+   * OFFER_FROM_PLAYER_ANSWER_DAYS after they were made, on a fresh score. Fixed order: offers by id.
+   */
+  answerPlayerOffers(day: number, player: PolityId): void {
+    if (!player || !this.offers.length) return;
+    for (const o of this.offers.slice()) {
+      if (o.from !== player || o.to === player || day - o.day < OFFER_FROM_PLAYER_ANSWER_DAYS) continue;
+      const w = this.war(o.warId);
+      if (!w) continue;
+      if (w.mode === "real") this.refreshScore(w, day);
+      const accept = this.aiAccepts(o, day);
+      this.offers.splice(this.offers.indexOf(o), 1);
+      if (accept) this.end(w, o.terms === "white" ? "white" : "cede", o.terms === "cede" ? winnersOf(this, w) : [], day, player, false);
+    }
+  }
+
   // ---- monthly bookkeeping (§2.8) ----
 
   /** Score, weariness, capitulation, offer expiry, AI answers, truce expiry. Returns wars to end. */
@@ -480,14 +541,7 @@ export class Diplomacy {
         continue;
       }
       if (w.mode === "real") {
-        const raw = clampScore(sh.ctx.war.warScore(w.id, w.attackers, w.defenders));
-        w.raw = raw;
-        let bal = 0;
-        const st = this.strength ? this.strength(w) : null;
-        if (st && st[0] + st[1] > 0) bal = (st[0] - st[1]) / (st[0] + st[1]);
-        const ramp = Math.min(1, (day - w.startDay) / BALANCE_RAMP_DAYS);
-        // Quantized so the checksum fold (×100) never meets float noise.
-        w.score = clampScore(Math.round((raw + BALANCE_WEIGHT * bal * ramp) * 100) / 100);
+        this.refreshScore(w, day);
         if (Math.abs(w.score) >= CAPITULATION_SCORE) {
           if (w.capSince < 0) w.capSince = day;
           else if (day - w.capSince >= CAPITULATION_DAYS) {
@@ -523,6 +577,7 @@ export class Diplomacy {
       const w = this.war(o.warId);
       if (!w) continue;
       if (o.to !== player) {
+        if (o.from === player) continue; // answered by answerPlayerOffers (crown.daily)
         if (day <= o.day) continue; // answered next month at the earliest
         const accept = this.aiAccepts(o, day);
         this.offers.splice(this.offers.indexOf(o), 1);

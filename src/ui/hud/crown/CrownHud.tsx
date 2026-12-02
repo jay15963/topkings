@@ -31,6 +31,7 @@ import BattleCard from "./BattleCard";
 import Decisions from "./Decisions";
 import LineageEnd from "./LineageEnd";
 import CrownMoments from "./CrownMoments";
+import PeaceAnswer from "./PeaceAnswer";
 import AudioReadout, { audioReadoutRequested } from "./AudioReadout";
 
 export interface CrownHudProps {
@@ -322,6 +323,7 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <BattleCard bus={bus} store={store} time={time} />
       <Decisions bus={bus} store={store} time={time} />
       <CrownMoments bus={bus} store={store} />
+      <PeaceAnswer bus={bus} store={store} />
       <LineageEnd bus={bus} store={store} time={time} />
       {audioDebug && <AudioReadout />}
     </>
