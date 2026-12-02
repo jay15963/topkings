@@ -80,6 +80,21 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
     });
   };
 
+  // "Delegar o reino" (M2a-3): every host to the generals (the war AI, same orders). Until the sim has a
+  // realm-wide switch, it flips each host's delegation; new hosts follow the realm's choice (CrownHud).
+  const allDelegated = own.length > 0 && own.every((a) => (a.flags & ARMY_FLAG.delegated) !== 0);
+  const delegateRealm = () => {
+    const on = !allDelegated;
+    haptic([10, 24, 10]);
+    store.setRealmDelegated(on);
+    bus.emit("sfx", { name: on ? "orderGiven" : "tick" });
+    for (const a of own) {
+      const is = (a.flags & ARMY_FLAG.delegated) !== 0;
+      if (is !== on) void store.submit({ kind: "setDelegated", polityId: pid, armyId: a.id, delegated: on }, null);
+    }
+    store.say(on ? "Os generais conduzem as hostes." : "As hostes voltam às suas ordens.", "gold", 2600);
+  };
+
   return (
     <div className={styles.root}>
       {r && (
@@ -120,6 +135,24 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
       <h4 className={styles.h}>
         Hostes <small>{r ? `${r.armies} de ${r.armyLimit}` : own.length}</small>
       </h4>
+      {own.length > 0 && (
+        <button
+          type="button"
+          className={styles.chip}
+          data-delegate
+          role="switch"
+          aria-checked={allDelegated}
+          data-on={allDelegated || undefined}
+          title="Os generais conduzem todas as hostes com as mesmas ordens da IA"
+          onClick={delegateRealm}
+        >
+          <svg viewBox="-12 -12 24 24" width="15" height="15" aria-hidden>
+            <circle cy={-4} r={3.6} fill="none" stroke="currentColor" strokeWidth={1.6} />
+            <path d="M-7 8 C-6 2 6 2 7 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" />
+          </svg>
+          {allDelegated ? "Reino delegado aos generais" : "Delegar o reino"}
+        </button>
+      )}
       {own.length === 0 ? (
         <p className={styles.empty}>{r && r.armyLimit === 0 ? `Um ${POLITY_STAGE_LABEL[polity.stage].toLowerCase()} ainda não ergue hostes.` : "Nenhuma hoste em campo."}</p>
       ) : (
@@ -187,6 +220,29 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
                           <RaiseGlyph />
                         </svg>
                         Erguer aqui
+                      </button>
+                    )}
+                    {(c.stage >= 2 || store.fake) && (
+                      <button
+                        type="button"
+                        className={styles.chip}
+                        data-on={store.colonistFrom === c.id || undefined}
+                        disabled={c.pop < 3000 || (!!r && r.riqueza < ORDER_COST.colonistsRiqueza)}
+                        title={c.pop < 3000 ? "Precisa de 3 mil almas para enviar colonos" : `Enviar colonos de ${c.name}`}
+                        aria-label={`Enviar colonos de ${c.name}`}
+                        onClick={() => {
+                          bus.emit("sfx", { name: "colonists" });
+                          haptic([8, 20, 8]);
+                          store.setColonists(c.id, null, c.name);
+                          bus.emit("civSelect", { polityId: 0 });
+                          bus.emit("flyTo", { lon: polity.capitalLon, lat: polity.capitalLat, widthKm: 1800 });
+                          store.say("Toque onde fundar a aldeia", "gold", 3200);
+                        }}
+                      >
+                        <svg viewBox="-12 -12 24 24" width="15" height="15" aria-hidden>
+                          <path d="M-9 4 L5 4 L7 -2 L-7 -2 Z M-5 -2 C-4 -7 3 -7 4 -2 M-5 7 a2 2 0 1 0 0.1 0 M3 7 a2 2 0 1 0 0.1 0" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round" />
+                        </svg>
+                        Colonos
                       </button>
                     )}
                   </div>

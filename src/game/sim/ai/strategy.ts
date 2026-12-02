@@ -8,8 +8,10 @@
 import {
   AI_WAR_INTENT_MIN_DAYS,
   MAX_ARMIES_BY_STAGE,
+  MAX_COLONISTS_PER_REALM,
   MIN_ARMY_MEN,
   POLITY_STAGE_INDEX,
+  SIM_W,
   type ArmyInfo,
   type Order,
   type PolityId,
@@ -39,7 +41,23 @@ const BOT_WAR_COOLDOWN_YEARS = 12;
 const BOT_WAR_CHANCE = 0.4;
 const BOT_POP_RATIO = 0.6;
 /** Yearly chance an AI march-neighbour of the player's realm picks it as its war target (PROPOSED). */
-const REACH_WAR_CHANCE = 0.06;
+const REACH_WAR_CHANCE = 0.1;
+/**
+ * Neighbours of the player's realm (bordering or within march reach) are judged on gentler gates than
+ * the M1 conquest roll so the first real war comes within ~100 years of the founding (§12): tribe+,
+ * this cooldown after its last war, this age, and this share of the player's people (M1: 2.2×).
+ */
+const REACH_COOLDOWN_YEARS = 20;
+const REACH_MIN_AGE_YEARS = 15;
+const REACH_POP_RATIO = 1.2;
+/**
+ * AI colonists (M2a-2, §2.9): only realms in the player's neighbourhood (march-neighbours) and the
+ * delegated/bot player realm send columns (elsewhere the M1 abstract colonization keeps the M1
+ * rhythm, Decision 9). One seeded roll per think; a vila+ with this many people; at peace, solvent.
+ */
+const COLONY_CHANCE = 0.25;
+const COLONY_MIN_POP = 3000;
+const COLONY_RIQUEZA = 120;
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
 /**
@@ -78,7 +96,7 @@ export class Strategy {
     this.peacePass(day);
     for (const p of think) {
       const isPlayer = p.id === h.playerPolity;
-      if (isPlayer && !h.bot) continue;
+      if (isPlayer && !h.bot && !h.realmDelegated) continue;
       if (!sh.isAlive(p.id)) continue;
       this.think(p, day, isPlayer);
     }
@@ -88,6 +106,8 @@ export class Strategy {
   }
 
   private emit(order: Order, day: number, isPlayer: boolean) {
+    // "Delegar o reino": the player's realm acts through the AI path (validated, unlogged).
+    if (isPlayer && this.host.realmDelegated) return this.host.submit(order, day, true);
     if (isPlayer) {
       this.host.submitBot(order);
       return { ok: true };
@@ -111,7 +131,7 @@ export class Strategy {
       if (w.mode !== "real" || !dip.war(w.id)) continue;
       for (const p of [w.attackers[0], w.defenders[0]]) {
         const isPlayer = p === h.playerPolity;
-        if ((isPlayer && !h.bot) || !h.sh.isAlive(p)) continue;
+        if ((isPlayer && !h.bot && !h.realmDelegated) || !h.sh.isAlive(p)) continue;
         if (dip.offers.some((o) => o.warId === w.id && (o.from === p || o.to === p))) continue;
         const enemy = p === w.attackers[0] ? w.defenders[0] : w.attackers[0];
         const terms = dip.aiProposal(
@@ -177,12 +197,77 @@ export class Strategy {
       }
     }
     if (inReal) this.raise(p, day, isPlayer);
+    else if (!dip.warsOf(p.id)) this.colonize(p, day, isPlayer);
     // ---- disband at peace when the treasury is empty ----
     if (!dip.warsOf(p.id) && !this.intents.has(p.id)) {
       const eco = sh.ctx.war.economy(p.id);
       if (eco && eco.riqueza < 0)
         for (const a of h.armiesToday(day)) if (a.polityId === p.id && a.kind === "army") this.emit({ kind: "disband", polityId: p.id, armyId: a.id }, day, isPlayer);
     }
+  }
+
+  /**
+   * AI colonists (§2.9): at peace, a vila+ (stage ≥ 2) of ≥ COLONY_MIN_POP sends a column to free land
+   * 3–6 cells away (unowned or own frontier, ≥ 2 cells from any settlement). The war module validates
+   * and founds the aldeia on arrival; a refusal costs nothing.
+   */
+  private colonize(p: PolityInfo, day: number, isPlayer: boolean): void {
+    const h = this.host;
+    const pl = h.playerPolity;
+    if (!isPlayer && !(pl && h.reach.has(pl, p.id))) return;
+    if (POLITY_STAGE_INDEX[p.stage] < 1) return;
+    const eco = h.sh.ctx.war.economy(p.id);
+    if (!eco || eco.riqueza < COLONY_RIQUEZA || (eco.colonists ?? 0) >= MAX_COLONISTS_PER_REALM) return;
+    for (const a of h.armiesToday(day)) if (a.polityId === p.id && a.kind === "colonists") return;
+    const b = h.sh.bridge;
+    if (!b) return;
+    const rng = h.sh.rngFor("aiColony", p.id, day);
+    if (!rng.chance(COLONY_CHANCE)) return;
+    let from = 0;
+    let fromPop = 0;
+    for (const sid of b.settlementsOf(p.id)) {
+      const s = b.settlement(sid);
+      if (s && s.stage >= 2 && s.pop >= COLONY_MIN_POP && (s.pop > fromPop || (s.pop === fromPop && sid < from))) {
+        from = sid;
+        fromPop = s.pop;
+      }
+    }
+    const src = from ? b.settlement(from) : null;
+    if (!src) return;
+    const grid = h.sh.ctx.world.grid;
+    const owner = h.sh.ctx.field.owner;
+    const cx = src.cell % SIM_W;
+    const cy = (src.cell - cx) / SIM_W;
+    let best = -1;
+    let bestF = 0;
+    for (let dy = -6; dy <= 6; dy++)
+      for (let dx = -6; dx <= 6; dx++) {
+        const r2 = dx * dx + dy * dy;
+        if (r2 < 9 || r2 > 36) continue;
+        const y = cy + dy;
+        if (y < 0 || y >= grid.h) continue;
+        const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+        if (!grid.playable[c] || !grid.land[c]) continue;
+        const own = owner[c];
+        if (own && own !== p.id) continue;
+        // ≥ 2 cells from any settlement (§2.9): the 3×3 around the cell holds none.
+        let near = false;
+        for (let ny = -1; ny <= 1 && !near; ny++)
+          for (let nx = -1; nx <= 1 && !near; nx++) {
+            const yy = y + ny;
+            if (yy >= 0 && yy < grid.h && b.settlementAt(yy * SIM_W + ((cx + dx + nx + SIM_W) % SIM_W))) near = true;
+          }
+        if (near) continue;
+        const f = grid.fertility[c];
+        if (f > bestF) {
+          bestF = f;
+          best = c;
+        }
+      }
+    if (best < 0) return;
+    const lon = -180 + ((best % SIM_W) + 0.5) * (360 / SIM_W);
+    const lat = 90 - (Math.floor(best / SIM_W) + 0.5) * (360 / SIM_W);
+    this.emit({ kind: "sendColonists", polityId: p.id, settlementId: from, toLon: lon, toLat: lat }, day, isPlayer);
   }
 
   /** Raise armies up to the limit with RAISE_SHARE of the manpower (§6). */
@@ -226,11 +311,10 @@ export class Strategy {
     const pl = h.playerPolity;
     if (!pl || q.id === pl || !h.reach.has(pl, q.id) || POLITY_STAGE_INDEX[q.stage] < 1 || !q.capitalId) return 0;
     const last = h.dip.lastWarEnd.get(q.id) ?? -1e9;
-    if ((day - last) / 365 < T.CONQUEST_COOLDOWN_YEARS) return 0;
-    if ((day - q.bornDay) / 365 < T.MIN_POLITY_YEARS) return 0;
+    if ((day - last) / 365 < REACH_COOLDOWN_YEARS) return 0;
+    if ((day - q.bornDay) / 365 < REACH_MIN_AGE_YEARS) return 0;
     const me = h.sh.polity(pl, day);
-    if (!me || me.stage === "band" || q.pop < me.pop * T.CONQUEST_RATIO) return 0;
-    if (h.borders(day).has(pairKey(q.id, pl))) return 0; // bordering: the M1 roll already decided
+    if (!me || me.stage === "band" || q.pop < me.pop * REACH_POP_RATIO) return 0;
     // One far-reaching enemy at a time: not while the player is at war or another realm already means to strike.
     if (h.dip.warsOf(pl) > 0) return 0;
     for (const it of this.intents.values()) if (it.target === pl) return 0;
@@ -329,8 +413,10 @@ export class Strategy {
     // The player's realm only has intents while the headless bot plays it: never folded, so a replay
     // of the bot's order log (bot off) gives the same checksums.
     const player = this.host.playerPolity;
+    // A delegated realm's intents are AI state (unlogged path): folded like any AI realm's.
+    const foldPlayer = this.host.realmDelegated;
     for (const [p, it] of this.intents) {
-      if (p === player) continue;
+      if (p === player && !foldPlayer) continue;
       h = fnvWord(h, p);
       h = fnvWord(h, it.target);
       h = fnvWord(h, it.day);

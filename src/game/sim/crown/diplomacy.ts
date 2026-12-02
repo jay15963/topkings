@@ -42,6 +42,15 @@ export const ACCEPT_CEDE_HELD = 10;
 export const CAPITULATION_SCORE = 90;
 export const CAPITULATION_DAYS = 2 * 365;
 /**
+ * M2a-2 conquest: a side whose capital is occupied capitulates sooner (score ≥ CAPITULATION_HELD_SCORE
+ * held CAPITULATION_HELD_DAYS); a side with EVERY settlement occupied capitulates at once (annexation
+ * of the occupied: the cession moves them all).
+ */
+export const CAPITULATION_HELD_SCORE = 60;
+export const CAPITULATION_HELD_DAYS = 180;
+/** A side this weary (0..1) takes a white peace whatever the score short of a rout (§2.8 weariness). */
+export const EXHAUSTED_WEAR = 0.8;
+/**
  * Abstract wars (§2.14): every month the M1 conquest roll is tried once (bridge.abstractConquest
  * carries the M1 yearly odds, so over ABSTRACT_MAX_DAYS a vigorous crown usually wins, a weak one
  * gets a tired peace). The longest an abstract war lasts.
@@ -452,6 +461,8 @@ export class Diplomacy {
       if (forMe < 0 && age >= 90) return true;
       if (forMe < STALEMATE_SCORE && age >= STALEMATE_DAYS) return true;
       if (wear >= WEARY && forMe < DEMAND_CEDE_SCORE) return true;
+      // Exhausted: even a winner takes a white peace unless it is close to dictating terms.
+      if (wear >= EXHAUSTED_WEAR && forMe < CAPITULATION_HELD_SCORE) return true;
       return age >= TIRED_DAYS;
     }
     if (winnersOf(this, w).includes(me)) return true;
@@ -478,8 +489,26 @@ export class Diplomacy {
     if (forMe <= -ASK_WHITE_SCORE && (forMe <= -DEMAND_CEDE_SCORE || age >= 90 || wear >= 0.15)) return "white";
     if (Math.abs(forMe) < STALEMATE_SCORE && age >= 2 * STALEMATE_DAYS) return "white";
     if (wear >= WEARY && forMe < 25) return "white";
+    // Exhausted (§2.8 weariness): a realm bled white asks for terms short of a clear win.
+    if (wear >= EXHAUSTED_WEAR && forMe < DEMAND_CEDE_SCORE) return "white";
     if (age >= TIRED_DAYS && forMe < DEMAND_CEDE_SCORE) return "white";
     return null;
+  }
+
+  /** Every settlement of p is occupied by an enemy (real wars; M2a-2 occupation overlay). */
+  allOccupied(p: PolityId): boolean {
+    const b = this.sh.bridge;
+    if (!b || !p) return false;
+    const ids = b.settlementsOf(p);
+    if (!ids.length) return false;
+    const occ = this.sh.ctx.war.occupation;
+    for (const sid of ids) {
+      const s = b.settlement(sid);
+      if (!s) continue;
+      const o = occ[s.cell];
+      if (o === 0 || o === p) return false;
+    }
+    return true;
   }
 
   capitalOccupied(p: PolityId, w: WarRec): boolean {
@@ -542,9 +571,18 @@ export class Diplomacy {
       }
       if (w.mode === "real") {
         this.refreshScore(w, day);
-        if (Math.abs(w.score) >= CAPITULATION_SCORE) {
+        const loserSide = w.score > 0 ? w.defenders : w.attackers;
+        const loser = loserSide[0];
+        if (w.score !== 0 && this.allOccupied(loser)) {
+          this.end(w, "capitulation", w.score > 0 ? w.attackers : w.defenders, day, player, false);
+          continue;
+        }
+        const held = w.score !== 0 && this.capitalOccupied(loser, w);
+        const capScore = held ? CAPITULATION_HELD_SCORE : CAPITULATION_SCORE;
+        const capDays = held ? CAPITULATION_HELD_DAYS : CAPITULATION_DAYS;
+        if (Math.abs(w.score) >= capScore) {
           if (w.capSince < 0) w.capSince = day;
-          else if (day - w.capSince >= CAPITULATION_DAYS) {
+          else if (day - w.capSince >= capDays) {
             this.end(w, "capitulation", w.score > 0 ? w.attackers : w.defenders, day, player, false);
             continue;
           }

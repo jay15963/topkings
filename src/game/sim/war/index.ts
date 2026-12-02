@@ -7,13 +7,10 @@
  * history is bit-identical. Rules: imports only src/game/sim/** + core/{types,names}.ts with relative
  * paths; erasable TS; seeded RNG only; no Math.sin/cos/exp/log/pow/atan2 in state-affecting code.
  */
-import type { SiegeInfo, WarApi, WarContext } from "../types";
+import type { WarApi, WarContext } from "../types";
 import { WarEngine, type WarStats } from "./engine";
 
 export type { WarStats } from "./engine";
-
-/** Sieges are the M2a-2 gate: none yet (shared empty list, no allocation per snapshot). */
-const NO_SIEGES: SiegeInfo[] = [];
 
 /**
  * `warStats` (war score inputs per camp: battles, won, men lost, held settlements/people, occupied
@@ -36,7 +33,7 @@ export function createWar(ctx: WarContext): WarApi & { engine: WarEngine; warSta
     armies: (viewer) => e.armies(viewer),
     drainRoutes: (all) => e.drainRoutes(all),
     battles: () => e.battles(),
-    sieges: () => NO_SIEGES,
+    sieges: () => e.sieges(),
     occupation: e.occupation,
     get occupationRev() {
       return e.occupationRev;

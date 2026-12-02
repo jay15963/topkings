@@ -835,3 +835,14 @@
     font-size: 20px;
   }
 }
+
+/* M2a-3 Prodígios row under the decisions (Tormenta / Tremor). */
+.prodigyRow {
+  flex-basis: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.prodigyRow > * {
+  flex: 1;
+}

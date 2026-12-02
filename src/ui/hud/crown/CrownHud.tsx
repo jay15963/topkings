@@ -33,6 +33,7 @@ import LineageEnd from "./LineageEnd";
 import CrownMoments from "./CrownMoments";
 import PeaceAnswer from "./PeaceAnswer";
 import AudioReadout, { audioReadoutRequested } from "./AudioReadout";
+import { ColonistBar, SiegeCard, WarsButton, WarsPanel } from "./WarSheets";
 
 export interface CrownHudProps {
   bus: Bus;
@@ -132,6 +133,38 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
           }
           id = best?.id ?? 0;
         }
+        // "Enviar colonos": a tap plants the stake (OK sends the cart; a second tap on it too).
+        if (store.colonistFrom) {
+          const t = store.colonistTarget;
+          if (t && gcKm(lon, lat, t.lon, t.lat) / kmPerPx <= CONFIRM_RADIUS_PX) {
+            void sendColonists();
+            return;
+          }
+          void sim.query({ kind: "at", lon, lat }).then((r) => {
+            if (r.kind === "at" && r.hit.terrain <= 1) {
+              store.say("Colonos não fundam aldeias no mar.", "vermilion");
+              bus.emit("sfx", { name: "orderRejected" });
+              return;
+            }
+            store.setColonists(store.colonistFrom, { lon, lat });
+            bus.emit("sfx", { name: "routeDraw" });
+          });
+          return;
+        }
+        // Posture Seguir: the tapped host is the one to follow.
+        if (store.followPick && store.selected) {
+          const target = id ? store.army(id) : undefined;
+          store.setFollowPick(false);
+          if (!target || target.id === store.selected) {
+            store.say("Seguir: toque numa hoste.", "vermilion");
+            bus.emit("sfx", { name: "orderRejected" });
+            return;
+          }
+          void store.submit({ kind: "setPosture", polityId: store.player, armyId: store.selected, posture: "seguir", targetArmyId: target.id }).then((r) => {
+            if (r.ok) store.say(`Seguindo ${target.name}`, "gold", 2600);
+          });
+          return;
+        }
         if (id) {
           const a = store.army(id);
           if (!a) return;
@@ -205,6 +238,18 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       await store.submit({ kind: "move", polityId: store.player, armyId: a.id, toLon: pv.toLon, toLat: pv.toLat });
     };
 
+    const sendColonists = async () => {
+      const t = store.colonistTarget;
+      const from = store.colonistFrom;
+      if (!t || !from) return;
+      haptic([10, 30, 14]);
+      const r = await store.submit({ kind: "sendColonists", polityId: store.player, settlementId: from, toLon: t.lon, toLat: t.lat }, "colonists");
+      if (r.ok) {
+        store.setColonists(0);
+        store.say("Os colonos partem com seus carros de boi.", "gold", 3200);
+      }
+    };
+
     const confirmCamp = async () => {
       const t = store.campTarget;
       if (!t || !store.camp) return;
@@ -235,7 +280,11 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
         e.preventDefault();
         void confirmCamp();
       } else if (e.key === "Escape") {
-        if (store.battleOpen) store.closeBattle();
+        if (store.colonistFrom) store.setColonists(0);
+        else if (store.followPick) store.setFollowPick(false);
+        else if (store.prodigyAim) store.setProdigyAim(null);
+        else if (store.siegeOpen) store.setSiegeOpen(0);
+        else if (store.battleOpen) store.closeBattle();
         else if (store.preview) store.clearPreview();
         else if (store.selected || store.camp) store.deselect();
       }
@@ -310,6 +359,19 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
     });
   }, [bus, store]);
 
+  // "Delegar o reino": hosts raised after the switch go to the generals too (once per host).
+  useEffect(() => {
+    const sent = new Set<number>();
+    return bus.on("simSnapshot", () => {
+      if (!store.realmDelegated || !store.player) return;
+      for (const a of store.own()) {
+        if (a.flags & ARMY_FLAG.delegated || sent.has(a.id)) continue;
+        sent.add(a.id);
+        void store.submit({ kind: "setDelegated", polityId: store.player, armyId: a.id, delegated: true }, null);
+      }
+    });
+  }, [bus, store]);
+
   // Retreating hosts cannot take orders: drop their preview.
   const sel = store.army(store.selected);
   useEffect(() => {
@@ -325,6 +387,10 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <CrownMoments bus={bus} store={store} />
       <PeaceAnswer bus={bus} store={store} />
       <LineageEnd bus={bus} store={store} time={time} />
+      <WarsButton bus={bus} store={store} />
+      <WarsPanel bus={bus} store={store} />
+      <SiegeCard bus={bus} store={store} />
+      <ColonistBar bus={bus} store={store} />
       {audioDebug && <AudioReadout />}
     </>
   );

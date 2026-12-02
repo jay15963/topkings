@@ -269,7 +269,7 @@ export class SimClient {
    * it as a logged order at its next day boundary (replays reproduce it). Console:
    * `__topkings.sim.devScenario("realmSplit")`.
    */
-  devScenario(scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace", opts: { targetId?: number; terms?: "white" | "cede" } = {}): void {
+  devScenario(scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace" | "siege" | "occupation" | "battle" | "colonists", opts: { targetId?: number; terms?: "white" | "cede" } = {}): void {
     if (process.env.NODE_ENV === "production") return;
     this.post({ type: "devScenario", scenario, ...opts });
   }

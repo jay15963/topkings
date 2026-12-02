@@ -142,7 +142,8 @@ export interface CheckpointRequestMsg {
  */
 export interface DevScenarioMsg {
   type: "devScenario";
-  scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace";
+  /** M2a-2/3 (sim-crown): "siege" | "occupation" | "battle" | "colonists" (crown/devScenario.ts). */
+  scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace" | "siege" | "occupation" | "battle" | "colonists";
   targetId?: number;
   terms?: "white" | "cede";
 }

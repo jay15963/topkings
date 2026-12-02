@@ -13,14 +13,20 @@
  * the selection ring + ZOC disc, battle bubbles (dust dome, trampled ground, clashing hosts, sparks,
  * smoke when a side breaks). Every drawn unit is registered in ctx.picks each update.
  *
- * Draw calls: units near, units far, decals, routes, fx, domes, pins = 7 (≤ 8). No per-frame
+ * M2a-2/3: siege camps (tent rings tightening with progress, trench, campfires blazing at night,
+ * smoke, dust on the fall), colonist ox carts, sail boats under embarked hosts (foam wake), Tormenta
+ * (storm cloud, rain, lightning over the enemy) and Tremor (cracks racing out, ripples, dust columns).
+ *
+ * Draw calls: units near, units far, props, decals, routes, fx, domes, pins = 8 (≤ 8). No per-frame
  * allocation on the hot path (records are created when units appear; route ribbons are rebuilt
  * only when the drawn route set changes).
  */
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, RenderLayer } from "../core/contract";
 import { BAND_ATLAS_KM, kmPerPixelAt, project, RENDER_ORDER, UNIT_BASE_KM, UNIT_PIN_FROM_WIDTH_KM, unitScale, unproject, W } from "../core/contract";
-import type { ArmyInfo, ArmyRoute, BattleInfo, FlagSpec, PolityInfo, RGB, RoutePlan, RouteSegmentKind } from "../../sim/types";
+import type { ArmyInfo, ArmyRoute, BattleInfo, FlagSpec, PolityInfo, ProdigyKind, RGB, RoutePlan, RouteSegmentKind, SiegeInfo } from "../../sim/types";
+import { STAGE_FOOTPRINT_KM } from "../cities/layout";
+import { buildPropKit, PROP, PROP_FRAG, PROP_VERT } from "./props";
 import { ARMY_FLAG } from "../../sim/types";
 import { MAX_LEAD_DAYS_CONTACT } from "../../sim/protocol";
 import { packFlag, type PackedFlag } from "./flags";
@@ -140,6 +146,27 @@ interface BattleRec {
   seed: number;
   spark: number;
   smoke: number;
+  /** Prodígios seen on this battle: Tormenta side (1 = cast by the attacker → storm over the defender, −1), Tremor start. */
+  stormSide: number;
+  stormAcc: number;
+  boltAt: number;
+  tremorAt: number;
+  tremorAcc: number;
+}
+
+interface SiegeRec {
+  id: number;
+  info: SiegeInfo;
+  x: number;
+  z: number;
+  startAt: number;
+  endAt: number;
+  col: RGB;
+  seed: number;
+  smoke: number;
+  tremorAt: number;
+  tremorAcc: number;
+  fell: boolean;
 }
 
 /** A growable instanced batch with named vec4 attributes. */
@@ -232,6 +259,7 @@ function angleLerp(a: number, b: number, k: number): number {
 }
 
 const NO_BATTLES: readonly BattleInfo[] = [];
+const NO_SIEGES: readonly SiegeInfo[] = [];
 
 const KIND_CODE: Record<RouteSegmentKind, number> = {
   march: ROUTE_KIND.march,
@@ -250,6 +278,7 @@ interface Feed {
   armies: readonly ArmyInfo[];
   routes: readonly ArmyRoute[] | undefined;
   battles: readonly BattleInfo[];
+  sieges: readonly SiegeInfo[];
   playerPolity: number;
   selectedArmy: number;
   preview: RoutePlan | null;
@@ -268,6 +297,9 @@ class ArmiesLayer implements RenderLayer {
   private fx: Batch;
   private domes: Batch;
   private pins: Batch;
+  /** Tents, colonist carts, boats (props.ts). */
+  private props: Batch;
+  private sieges = new Map<number, SiegeRec>();
   private routeMesh: THREE.Mesh;
   private routeMat: THREE.ShaderMaterial;
   private routeInfo: THREE.Vector4[] = [];
@@ -307,7 +339,7 @@ class ArmiesLayer implements RenderLayer {
   private codes: number[] = [];
   private fake: WarFake | null = null;
   /** Reused per-frame view of the real snapshot (no allocation per frame). */
-  private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], playerPolity: 0, selectedArmy: 0, preview: null };
+  private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], sieges: [], playerPolity: 0, selectedArmy: 0, preview: null };
   private fakeVersionSeen = -1;
   private stats = { units: 0, near: 0, far: 0, pins: 0, routes: 0, battles: 0 };
 
@@ -337,6 +369,8 @@ class ArmiesLayer implements RenderLayer {
     const U = ["iA", "iB", "iC", "iD", "iE"];
     this.near = new Batch(buildUnitKit(), U, unitMat, RENDER_ORDER.armies, "armies.near");
     this.far = new Batch(buildUnitKitFar(), U, unitMat, RENDER_ORDER.armies, "armies.far");
+    const propMat = mk(PROP_VERT, PROP_FRAG, {}, { side: THREE.DoubleSide });
+    this.props = new Batch(buildPropKit(), ["iA", "iB", "iC"], propMat, RENDER_ORDER.armies, "armies.props", 64);
     const decalMat = mk(DECAL_VERT, DECAL_FRAG, {}, { ...premult, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     this.decals = new Batch(buildDecalGrid(8), ["iA", "iB", "iC"], decalMat, RENDER_ORDER.routes - 0.5, "armies.decals", 128);
     const fxMat = mk(FX_VERT, FX_FRAG, {}, premult);
@@ -367,7 +401,7 @@ class ArmiesLayer implements RenderLayer {
     this.routeMesh.renderOrder = RENDER_ORDER.routes;
     this.routeMesh.name = "armies.routes";
     this.routeMesh.visible = false;
-    for (const m of [this.decals.mesh, this.routeMesh, this.near.mesh, this.far.mesh, this.fx.mesh, this.domes.mesh, this.pins.mesh]) this.object.add(m);
+    for (const m of [this.decals.mesh, this.routeMesh, this.near.mesh, this.far.mesh, this.props.mesh, this.fx.mesh, this.domes.mesh, this.pins.mesh]) this.object.add(m);
     if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
       (window as unknown as Record<string, unknown>).__topkingsArmies = {
         stats: () => ({
@@ -411,6 +445,7 @@ class ArmiesLayer implements RenderLayer {
     fd.armies = s.armies;
     fd.routes = s.armyRoutes;
     fd.battles = s.battles ?? NO_BATTLES;
+    fd.sieges = s.sieges ?? NO_SIEGES;
     fd.playerPolity = sim.playerPolity;
     fd.selectedArmy = sim.selectedArmy;
     fd.preview = sim.routePreview;
@@ -502,6 +537,7 @@ class ArmiesLayer implements RenderLayer {
     // routes of dead units
     for (const id of this.routes.keys()) if (!this.units.has(id)) this.routes.delete(id);
     this.syncBattles(feed, now);
+    this.syncSieges(feed, now);
     this.primed = true;
   }
 
@@ -530,6 +566,11 @@ class ArmiesLayer implements RenderLayer {
           seed: (b.id * 0.37) % 1,
           spark: 0,
           smoke: 0,
+          stormSide: 0,
+          stormAcc: 0,
+          boltAt: now,
+          tremorAt: NEVER,
+          tremorAcc: 0,
         };
         this.battles.set(b.id, r);
       }
@@ -541,8 +582,117 @@ class ArmiesLayer implements RenderLayer {
         this.burst(r);
       }
       if (b.state === "ended" && r.endAt === NEVER) r.endAt = now;
+      const pa: ProdigyKind | null = b.attacker.prodigy;
+      const pd: ProdigyKind | null = b.defender.prodigy;
+      r.stormSide = pa === "tormenta" ? 1 : pd === "tormenta" ? -1 : 0;
+      if (pa === "tremor" || pd === "tremor") {
+        if (r.tremorAt === NEVER) r.tremorAt = now;
+      } else r.tremorAt = NEVER;
     }
     for (const r of this.battles.values()) if (!live.has(r.id) && r.endAt === NEVER) r.endAt = now;
+  }
+
+  private syncSieges(feed: Feed, now: number): void {
+    const live = new Set<number>();
+    for (const sg of feed.sieges) {
+      live.add(sg.id);
+      let r = this.sieges.get(sg.id);
+      if (!r) {
+        project(sg.lon, sg.lat, this.xz);
+        r = {
+          id: sg.id,
+          info: sg,
+          x: this.xz.x,
+          z: this.xz.z,
+          startAt: this.primed ? now : now - 10,
+          endAt: NEVER,
+          col: this.polityLook(sg.besiegerPolity).color,
+          seed: ((sg.id * 0.731) % 1) + 0.01,
+          smoke: 0,
+          tremorAt: NEVER,
+          tremorAcc: 0,
+          fell: false,
+        };
+        this.sieges.set(sg.id, r);
+      }
+      r.info = sg;
+      if (sg.prodigy === "tremor") {
+        if (r.tremorAt === NEVER) r.tremorAt = now;
+      } else r.tremorAt = NEVER; // cleared: a later Tremor plays again
+      if ((sg.state === "fallen" || sg.state === "lifted") && r.endAt === NEVER) {
+        r.endAt = now;
+        if (sg.state === "fallen" && !r.fell) {
+          r.fell = true;
+          const rad = STAGE_FOOTPRINT_KM[sg.stage] ?? 5;
+          for (let k = 0; k < 16; k++) {
+            const a = this.rand() * Math.PI * 2;
+            const d = this.rand() * rad * 0.4;
+            this.spawn(r.x + Math.cos(a) * d, r.z + Math.sin(a) * d, 0, Math.cos(a) * rad * 0.1, Math.sin(a) * rad * 0.1, 0.05, 2.6, rad * 0.15, rad * 0.5, FX.battleDust, now);
+          }
+          this.spawn(r.x, r.z, 0, 0, 0, 0, 1.4, rad * 0.3, rad * 1.4, FX.ring, now);
+        }
+      }
+    }
+    for (const r of this.sieges.values()) if (!live.has(r.id) && r.endAt === NEVER) r.endAt = now;
+  }
+
+  /** Tremor: the crack decal + dust columns rising along the ripples. */
+  private tremorFx(x: number, z: number, radKm: number, at: number, acc: { tremorAcc: number }, now: number, animDt: number, alpha: number): void {
+    const since = now - at;
+    if (since > 9) return;
+    const o = this.decals.next();
+    set4(this.decals.data.iA, o, x, z, radKm, 0.7);
+    set4(this.decals.data.iB, o, DECAL.tremor, at, 0, 0);
+    set4(this.decals.data.iC, o, 0, 0, 0, alpha);
+    if (animDt > 0 && since < 5) {
+      acc.tremorAcc += animDt * 16;
+      while (acc.tremorAcc >= 1) {
+        acc.tremorAcc -= 1;
+        const a = this.rand() * Math.PI * 2;
+        const d = Math.min(1, since * 0.55) * Math.sqrt(this.rand()) * radKm;
+        this.spawn(x + Math.cos(a) * d, z + Math.sin(a) * d, 0, Math.cos(a) * radKm * 0.01, Math.sin(a) * radKm * 0.01, 0.12 + this.rand() * 0.1, 2 + this.rand(), radKm * 0.04, radKm * (0.1 + this.rand() * 0.06), FX.battleDust, now);
+      }
+    }
+  }
+
+  /** Tormenta: a dark cloud over the target with rain streaks and lightning to the ground. */
+  private stormFx(b: BattleRec, footKm: number, now: number, animDt: number, exag: number, alpha: number): void {
+    const rad = b.info.radiusKm;
+    const sgn = -b.stormSide; // over the side that did NOT cast it
+    const cx = b.x + Math.sin(b.axis) * sgn * footKm * 0.6;
+    const cz = b.z - Math.cos(b.axis) * sgn * footKm * 0.6;
+    const sr = Math.max(rad * 0.45, footKm * 1.6);
+    const lift = sr * 0.35;
+    const so = this.decals.next();
+    set4(this.decals.data.iA, so, cx, cz, sr * 1.2, 0);
+    set4(this.decals.data.iB, so, DECAL.shadow, 0, 0, 0);
+    set4(this.decals.data.iC, so, 0, 0, 0, alpha);
+    if (animDt <= 0) return;
+    const w = this.ctx.uniforms.uWind.value;
+    b.stormAcc += animDt * 70;
+    while (b.stormAcc >= 1) {
+      b.stormAcc -= 1;
+      const a = this.rand() * Math.PI * 2;
+      const d = Math.sqrt(this.rand()) * sr;
+      const px = cx + Math.cos(a) * d;
+      const pz = cz + Math.sin(a) * d;
+      if (this.rand() < 0.12) {
+        this.spawn(px, pz, lift * (0.9 + this.rand() * 0.3), w.x * sr * 0.02, w.y * sr * 0.02, 0, 3.5 + this.rand() * 1.5, sr * 0.3, sr * (0.45 + this.rand() * 0.2), FX.stormCloud, now);
+      } else {
+        const len = lift * exag * 0.07;
+        this.spawn(px, pz, lift * 0.85, -sr * 0.03, sr * 0.02, -lift * 1.6, 0.55, len, len, FX.rain, now);
+      }
+    }
+    if (now - b.boltAt > 0.6 + ((b.seed * 7 + now) % 1) * 1.1) {
+      b.boltAt = now;
+      const a = this.rand() * Math.PI * 2;
+      const d = Math.sqrt(this.rand()) * sr * 0.7;
+      const px = cx + Math.cos(a) * d;
+      const pz = cz + Math.sin(a) * d;
+      const h = lift * exag * 0.5;
+      this.spawn(px, pz, 0, 0, 0, 0, 0.35, h, h, FX.lightning, now);
+      this.spawn(px, pz, 0, 0, 0, 0, 0.5, sr * 0.05, sr * 0.3, FX.ring, now);
+    }
   }
 
   // ------------------------------------------------------------------ fx
@@ -597,7 +747,7 @@ class ArmiesLayer implements RenderLayer {
     const real = u.uRealTime.value;
     const picks = this.ctx.picks;
     picks.begin();
-    if (!feed && this.units.size === 0 && this.battles.size === 0) {
+    if (!feed && this.units.size === 0 && this.battles.size === 0 && this.sieges.size === 0) {
       this.object.visible = false;
       this.clearing.begin(0, 0);
       this.publishClearing(f);
@@ -673,6 +823,7 @@ class ArmiesLayer implements RenderLayer {
     this.near.begin();
     this.far.begin();
     this.decals.begin();
+    this.props.begin();
     let nUnits = 0;
     for (const [id, r] of this.units) {
       const a = r.info;
@@ -770,6 +921,8 @@ class ArmiesLayer implements RenderLayer {
       if (r.visible && r.alpha > 0.3) picks.add(id, xn, r.y + footKm * 0.2 * Math.min(1.3, Math.max(0.82, exag / 9)) * miniFade, r.z);
       // the miniature
       const rise = easeOutBack(r.alpha) * miniFade;
+      // embarked: the sim's flag, or a host crossing water (the toy rides a small sail boat)
+      const boat = a.kind === "army" && ((a.flags & ARMY_FLAG.embarked) !== 0 || !this.ctx.assets.isLand(this.ll.lon, this.ll.lat));
       if (rise > 0.002 && r.footPx > 0.8) {
         const b = r.footPx < LOD_FAR_PX ? this.far : this.near;
         const o = b.next();
@@ -781,11 +934,32 @@ class ArmiesLayer implements RenderLayer {
         if (a.flags & ARMY_FLAG.inBattle) bits += 16;
         if (a.flags & ARMY_FLAG.starving) bits += 32;
         if (r.rout) bits += 64;
+        if (boat) bits += 128;
         set4(d.iA, o, r.x, r.z, r.heading, footKm);
         set4(d.iB, o, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, bits);
         set4(d.iC, o, a.kind === "colonists" ? 4 : figuresFor(a.men), r.style, r.seed, r.march);
         set4(d.iD, o, r.flag[0], r.flag[1], r.flag[2], r.flag[3]);
         set4(d.iE, o, r.battle, Math.max(0.003, rise), r.selectedAt, 0);
+        // props: the boat under an embarked host, the ox cart trailing a colonist column
+        if (boat || a.kind === "colonists") {
+          const po = this.props.next();
+          const pd = this.props.data;
+          const fx = Math.sin(r.heading);
+          const fz = -Math.cos(r.heading);
+          if (boat) set4(pd.iA, po, r.x, r.z, r.heading, footKm * 1.05);
+          else set4(pd.iA, po, r.x - fx * footKm * 0.6, r.z - fz * footKm * 0.6, r.heading, footKm * 0.7);
+          set4(pd.iB, po, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, boat ? PROP.boat : PROP.cart);
+          set4(pd.iC, po, r.seed, Math.max(0.003, rise), r.march, own ? 1 : 0);
+          // a foam wake behind a boat under way
+          if (boat && animDt > 0 && r.march > 0.1 && r.footPx > 3) {
+            r.dust += animDt * 7 * r.march;
+            while (r.dust >= 1) {
+              r.dust -= 1;
+              const side = (this.rand() - 0.5) * footKm * 0.25;
+              this.spawn(r.x - fx * footKm * 0.6 - fz * side, r.z - fz * footKm * 0.6 + fx * side, 0, -fz * footKm * 0.08 * Math.sign(side), fx * footKm * 0.08 * Math.sign(side), 0, 2.2, footKm * 0.1, footKm * 0.45, FX.foam, now);
+            }
+          }
+        }
         // trees part around the base (only once the toy is big enough for trees to crowd it)
         if (r.footPx > 2) this.clearing.add(r.x, r.z, footKm * UNIT_CLEAR_FOOT, rise * smooth(2, 5, r.footPx));
         // contact shadow
@@ -794,7 +968,7 @@ class ArmiesLayer implements RenderLayer {
         set4(this.decals.data.iB, so, DECAL.shadow, 0, 0, 0);
         set4(this.decals.data.iC, so, 0, 0, 0, rise);
         // footprints behind a marching host
-        if (r.march > 0.05 && r.footPx > 4) {
+        if (r.march > 0.05 && r.footPx > 4 && !boat) {
           const hl = footKm * 1.2;
           const fx = Math.sin(r.heading);
           const fz = -Math.cos(r.heading);
@@ -805,7 +979,7 @@ class ArmiesLayer implements RenderLayer {
         }
         // march dust (a routed host raises a thick, long-lived cloud: it is running)
         const rout = r.rout;
-        if (animDt > 0 && r.march > 0.1 && r.footPx > (rout ? 2 : 3)) {
+        if (animDt > 0 && !boat && r.march > 0.1 && r.footPx > (rout ? 2 : 3)) {
           r.dust += animDt * (rout ? 18 : 5) * r.march;
           const big = rout ? 1.6 : 1;
           // a routed host's plume is floored in screen px, so the flight reads at the regional zoom too
@@ -871,6 +1045,8 @@ class ArmiesLayer implements RenderLayer {
       set4(dd.iB, dmo, b.pulseAt, b.endAt, b.axis, 1);
       set4(dd.iC, dmo, b.colA[0] / 255, b.colA[1] / 255, b.colA[2] / 255, b.seed);
       set4(dd.iD, dmo, b.colD[0] / 255, b.colD[1] / 255, b.colD[2] / 255, 0);
+      if (b.stormSide !== 0 && !ended) this.stormFx(b, footKm, now, animDt, exag, fadeG);
+      if (b.tremorAt !== NEVER) this.tremorFx(b.x, b.z, Math.max(rad * 2, 30), b.tremorAt, b, now, animDt, fadeG);
       if (animDt > 0) {
         const rpx = rad / Math.max(1e-6, view.kmPerPixel);
         if (rpx > 5) {
@@ -903,6 +1079,7 @@ class ArmiesLayer implements RenderLayer {
       }
     }
     this.domes.commit();
+    this.updateSieges(f, now, animDt, widthKm);
     this.publishClearing(f);
 
     // ---- route preview destination mark
@@ -916,6 +1093,7 @@ class ArmiesLayer implements RenderLayer {
     }
     this.near.commit();
     this.far.commit();
+    this.props.commit();
     this.decals.commit();
     this.commitFx();
 
@@ -941,6 +1119,63 @@ class ArmiesLayer implements RenderLayer {
     const u = f.uniforms as unknown as { uUnitClear?: { value: THREE.Vector4[] }; uUnitClearCount?: { value: number } };
     if (u.uUnitClear && u.uUnitClear.value !== this.clearing.discs) u.uUnitClear.value = this.clearing.discs;
     if (u.uUnitClearCount) u.uUnitClearCount.value = this.clearing.count;
+  }
+
+  /** Siege camps: a ring of tents tightening with progress, campfires at night, smoke, Tremor. */
+  private updateSieges(f: FrameInfo, now: number, animDt: number, widthKm: number): void {
+    const sc = unitScale(widthKm);
+    const vb = f.view.visibleBoundsXZ;
+    const wind = f.uniforms.uWind.value;
+    for (const [id, r] of this.sieges) {
+      const ended = r.endAt !== NEVER;
+      if (ended && now - r.endAt > 3) {
+        this.sieges.delete(id);
+        continue;
+      }
+      const sg = r.info;
+      const stage = Math.max(0, Math.min(4, sg.stage));
+      const foot = STAGE_FOOTPRINT_KM[stage] ?? 5;
+      const R = (foot * 0.5 + 2.6 * sc) * (1.15 - 0.25 * Math.max(0, Math.min(1, sg.progress)));
+      const xn = r.x + W * Math.round((f.view.centerX - r.x) / W);
+      const m = R * 1.6;
+      if (xn < vb.minX - m || xn > vb.maxX + m || r.z < vb.minZ - m || r.z > vb.maxZ + m) continue;
+      const fade = ended ? Math.max(0, 1 - (now - r.endAt) / 2.5) : Math.min(1, (now - r.startAt) / 0.8);
+      const n = 10 + stage * 3;
+      const o = this.decals.next();
+      set4(this.decals.data.iA, o, r.x, r.z, R / 0.8, 0);
+      set4(this.decals.data.iB, o, DECAL.siege, sg.progress, n, 0);
+      set4(this.decals.data.iC, o, 0, 0, 0, fade);
+      this.clearing.add(r.x, r.z, R * 1.15, fade);
+      const tentKm = 1.15 * sc;
+      const tentPx = tentKm / Math.max(1e-6, f.view.kmPerPixel);
+      if (tentPx > 0.6) {
+        for (let i = 0; i < n; i++) {
+          const h = Math.sin((i + 1) * 12.9898 + r.seed * 78.233) * 43758.5453;
+          const j = h - Math.floor(h);
+          const ang = (i / n) * Math.PI * 2 + (j - 0.5) * 0.18;
+          const rr = R * (0.97 + j * 0.08);
+          const rise = Math.max(0, Math.min(1, (now - r.startAt) * 2.2 - i * 0.06)) * fade;
+          if (rise <= 0.002) continue;
+          const po = this.props.next();
+          const pd = this.props.data;
+          set4(pd.iA, po, r.x + Math.cos(ang) * rr, r.z + Math.sin(ang) * rr, j * 6.28, tentKm * (0.85 + j * 0.3));
+          set4(pd.iB, po, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, PROP.tent);
+          set4(pd.iC, po, j, easeOutBack(rise), 0, 0);
+        }
+      }
+      // campfire smoke
+      if (animDt > 0 && !ended && tentPx > 1.5) {
+        r.smoke += animDt * 3;
+        while (r.smoke >= 1) {
+          r.smoke -= 1;
+          const fi = Math.floor(this.rand() * n);
+          const fa = ((fi + 0.5) / n) * Math.PI * 2;
+          const fr = (R / 0.8) * (0.8 + 0.06 * Math.sin(fi * 3.7));
+          this.spawn(r.x + Math.cos(fa) * fr, r.z + Math.sin(fa) * fr, 0.02, wind.x * tentKm * 0.2, wind.y * tentKm * 0.2, 0.05 + this.rand() * 0.03, 3 + this.rand() * 2, tentKm * 0.15, tentKm * 0.7, FX.smoke, now);
+        }
+      }
+      if (r.tremorAt !== NEVER) this.tremorFx(r.x, r.z, Math.max(foot * 1.6, 20), r.tremorAt, r, now, animDt, fade);
+    }
   }
 
   private placeSide(b: BattleRec, ids: readonly number[], sgn: number, footKm: number): void {
@@ -1264,7 +1499,7 @@ class ArmiesLayer implements RenderLayer {
   }
 
   dispose(): void {
-    for (const b of [this.near, this.far, this.decals, this.fx, this.domes, this.pins]) b.dispose();
+    for (const b of [this.near, this.far, this.props, this.decals, this.fx, this.domes, this.pins]) b.dispose();
     this.routeMesh.geometry.dispose();
     for (const m of this.mats) m.dispose();
     this.glyphs.dispose();

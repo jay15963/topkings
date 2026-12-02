@@ -7,7 +7,7 @@
  * every whole day, so the layer's clamped extrapolation and eased corrections run exactly as with the
  * worker. Never read in production. Render-side only.
  */
-import type { ArmyInfo, ArmyRoute, BattleInfo, FlagSpec, RGB, RoutePlan, RouteSegment, RouteSegmentKind } from "../../sim/types";
+import type { ArmyInfo, ArmyRoute, BattleInfo, FlagSpec, RGB, RoutePlan, RouteSegment, RouteSegmentKind, SiegeInfo } from "../../sim/types";
 
 let cached: number | null | undefined;
 /** null = off; 0 = scenario only; N = scenario + a crowd of N hosts. */
@@ -36,6 +36,7 @@ export interface FakeFrame {
   /** Route deltas for this version (all of them on the first frame). */
   routes: ArmyRoute[];
   battles: BattleInfo[];
+  sieges: SiegeInfo[];
   playerPolity: number;
   selectedArmy: number;
   preview: RoutePlan | null;
@@ -135,6 +136,7 @@ const BOXES: [number, number, number, number][] = [
 export class WarFake {
   private movers: Mover[] = [];
   private battle: BattleInfo;
+  private siege: SiegeInfo;
   private preview: RoutePlan;
   private lastDay = -1;
   private version = 0;
@@ -213,6 +215,41 @@ export class WarFake {
       d0,
     );
     this.movers.push({ info: army(9, ENEMY, "Terceira Hoste de Vessa", 1710, 35.3, 37.05, { flags: 16 }), route: r9, startDay: d0, rev: 1 });
+    // an embarked host sailing from the Cilician coast toward Cyprus (boat, foam wake)
+    const r10 = plan(
+      [
+        [35.45, 36.55],
+        [35.05, 36.15],
+        [34.72, 35.86],
+      ],
+      30,
+      d0,
+      ["sea", "sea"],
+    );
+    this.movers.push({ info: army(10, PLAYER, "Quarta Hoste de Toruma", 3300, 35.45, 36.55, { flags: 8 }), route: r10, startDay: d0, rev: 1 });
+    // a siege of a town on the plateau (tent ring, campfires at night, a Tremor a few days in)
+    this.movers.push({ info: army(11, PLAYER, "Quinta Hoste de Toruma", 7200, 32.62, 38.0, { flags: 4, siegeId: 1, headingDeg: 200 }), route: null, startDay: d0, rev: 0 });
+    this.siege = {
+      id: 1,
+      warId: 1,
+      settlementId: 0,
+      settlementName: "Ikona",
+      lon: 32.49,
+      lat: 37.87,
+      stage: 3,
+      besiegerPolity: PLAYER,
+      defenderPolity: ENEMY,
+      armyIds: [11],
+      startDay: d0,
+      wallHp: 100,
+      wallHpMax: 100,
+      garrison: 900,
+      garrisonMax: 1200,
+      foodDays: 40,
+      state: "starving",
+      progress: 0,
+      prodigy: null,
+    };
     this.battle = {
       id: 1,
       name: "Batalha do Vau Cinzento",
@@ -225,7 +262,7 @@ export class WarFake {
       act: 1,
       terrain: 2,
       river: true,
-      attacker: { polityIds: [PLAYER], armyIds: [5], men: 4900, menStart: 4900, reserves: 1200, morale: 0.9, losses: 0, committed: false, retreating: false, prodigy: null },
+      attacker: { polityIds: [PLAYER], armyIds: [5], men: 4900, menStart: 4900, reserves: 1200, morale: 0.9, losses: 0, committed: false, retreating: false, prodigy: "tormenta" },
       defender: { polityIds: [ENEMY], armyIds: [6], men: 7400, menStart: 7400, reserves: 1900, morale: 0.9, losses: 0, committed: false, retreating: false, prodigy: null },
       state: "fighting",
       outcome: "none",
@@ -356,6 +393,10 @@ export class WarFake {
           m.info.flags &= ~2;
         }
       }
+      this.siege.progress = ((day - 100) % 60) / 60;
+      // a Tremor every 8 fake days (20 s), held 4 days
+      this.siege.prodigy = (day - 100) % 8 < 4 ? "tremor" : null;
+      this.siege.wallHp = this.siege.prodigy ? 0 : 100;
       b.attacker.armyIds = [5];
       b.defender.armyIds = [6];
       if (!this.sentRoutes) {
@@ -371,6 +412,7 @@ export class WarFake {
       armies: this.list,
       routes,
       battles: fighting ? [this.battle] : [],
+      sieges: [this.siege],
       playerPolity: PLAYER,
       selectedArmy: selected || 2,
       preview: preview ?? ((selected || 2) === 2 ? this.preview : null),

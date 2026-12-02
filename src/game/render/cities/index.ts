@@ -74,6 +74,9 @@ interface Town {
   light: number;
   /** Night-light budget over a wide area (standards seen from the Atlas). */
   lightFar: number;
+  /** M2a-2: wall damage under siege shown (eased) and its target, 0..1 (1 = fallen: walls crumbled). */
+  siege?: number;
+  siegeT?: number;
   /**
    * The water layer surely narrows rivers to canals around this town (it owns the settlement mask
    * cells there). Otherwise the plan keeps houses off the full river bed.
@@ -200,6 +203,9 @@ class CitiesLayer implements RenderLayer {
   private fake = fakeMode();
   private fakeT = 0;
   private fakeTick = 0;
+  /** M2a-2 sieges: the ?warfake=1 demo cycle and a dev override per town. */
+  private siegeFake = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("warfake") === "1";
+  private siegeDev = new Map<number, number>();
   private maxInstances: number;
   private xz = { x: 0, z: 0 };
   private ll = { lon: 0, lat: 0 };
@@ -215,6 +221,8 @@ class CitiesLayer implements RenderLayer {
     if (typeof window !== "undefined") {
       (window as unknown as Record<string, unknown>).__topkingsCities = {
         find: (feature: string, minStage = 2) => this.debugFind(feature, minStage),
+        /** M2a-2 dev: force a town's wall damage 0..1 (1 = fallen); a negative value clears the override. */
+        siege: (id: number, dmg: number) => (dmg < 0 ? this.siegeDev.delete(id) : this.siegeDev.set(id, Math.min(1, dmg))) && true,
         trailCount: () => (this.trails.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount,
         trailMat: () => this.trails.material,
         trailDebug: () => {
@@ -353,12 +361,45 @@ class CitiesLayer implements RenderLayer {
     return s;
   }
 
+  /**
+   * Wall damage targets (docs/M2-SPEC.md §7.3): 1 − wallHp/wallHpMax of every active siege (progress for
+   * unwalled towns), 1 once fallen (the walls crumble). `?warfake=1`: every 5th walled town cycles through
+   * a siege; `__topkingsCities.siege(id, dmg)` overrides (dev).
+   */
+  private syncSieges(now: number): void {
+    const sieges = this.ctx.sim.snapshot?.sieges;
+    const target = new Map<number, number>();
+    if (sieges) {
+      for (const g of sieges) {
+        if (g.state === "lifted") continue;
+        const dmg = g.state === "fallen" ? 1 : g.wallHpMax > 0 ? 1 - g.wallHp / g.wallHpMax : g.progress;
+        target.set(g.settlementId, Math.max(0, Math.min(1, dmg)));
+      }
+    }
+    if (this.siegeFake) {
+      for (const t of this.towns.values()) {
+        if (t.stage < 2 || t.id % 5 !== 0) continue;
+        // a slow cycle: walls hold, crack, break, crumble, then stand again (rebuilt) for the next demo
+        const ph = (now * 0.05 + (t.id % 13) / 13) % 1;
+        target.set(t.id, ph < 0.8 ? ph / 0.8 : 1);
+      }
+    }
+    for (const [id, d] of this.siegeDev) target.set(id, d);
+    for (const t of this.towns.values()) {
+      const d = target.get(t.id) ?? 0;
+      if ((t.siegeT ?? 0) === d) continue;
+      // crumbled walls are rebuilt off-screen-time: a town freed after the fall shows them whole again
+      t.siegeT = d;
+      if (d === 0 && (t.siege ?? 0) >= 0.999) t.siege = 0;
+    }
+  }
+
   private writeSlot(t: Town, alive: boolean): void {
     const o = t.slot * 8;
     const d = this.slotData;
     d[o] = t.x;
     d[o + 1] = t.z;
-    d[o + 2] = alive ? 1 : 0;
+    d[o + 2] = alive ? 1 + Math.min(t.siege ?? 0, 0.999) : 0;
     d[o + 3] = t.light;
     d[o + 4] = t.col[0] / 255;
     d[o + 5] = t.col[1] / 255;
@@ -1039,8 +1080,16 @@ class CitiesLayer implements RenderLayer {
     const minMarkStage = kmpp > 14 ? 3 : kmpp > 5 ? 2 : kmpp > 2 ? 1 : 0;
     let slotsChanged = false;
     const cands: Town[] = [];
+    this.syncSieges(now);
+    const kSiege = 1 - Math.exp(-f.dt * 1.5);
     for (const t of this.towns.values()) {
       let changed = src !== null;
+      const st = t.siegeT ?? 0;
+      if ((t.siege ?? 0) !== st) {
+        const cur = t.siege ?? 0;
+        t.siege = Math.abs(st - cur) < 0.004 ? st : cur + (st - cur) * kSiege;
+        changed = true;
+      }
       if (t.x !== t.tx || t.z !== t.tz) {
         t.x += (t.tx - t.x) * kPos;
         t.z += (t.tz - t.z) * kPos;

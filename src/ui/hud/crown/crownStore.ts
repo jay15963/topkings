@@ -477,6 +477,63 @@ export class CrownStore {
     this.bumpView();
   }
 
+  // ------------------------------------------------------------------ M2a-2/3 view state
+
+  /** "Guerras" sheet open (§9.5). */
+  warsOpen = false;
+  setWarsOpen(on: boolean): void {
+    if (this.warsOpen === on) return;
+    this.warsOpen = on;
+    this.bumpView();
+  }
+
+  /** Siege card open on this siege (0 = closed; §9.7). Siege ids the player closed stay closed. */
+  siegeOpen = 0;
+  readonly siegeDismissed = new Set<number>();
+  setSiegeOpen(id: number): void {
+    if (this.siegeOpen === id) return;
+    if (!id && this.siegeOpen) this.siegeDismissed.add(this.siegeOpen);
+    this.siegeOpen = id;
+    this.bumpView();
+  }
+
+  /** "Enviar colonos": the vila they leave from (0 = not choosing) and the spot tapped (waits for OK). */
+  colonistFrom: SettlementId = 0;
+  colonistTarget: { lon: number; lat: number } | null = null;
+  colonistFromName = "";
+  setColonists(from: SettlementId, target: { lon: number; lat: number } | null = null, name?: string): void {
+    if (name !== undefined) this.colonistFromName = name;
+    if (from !== this.colonistFrom || target !== this.colonistTarget) {
+      if (from && !this.colonistFrom) this.deselect();
+      this.colonistFrom = from;
+      this.colonistTarget = from ? target : null;
+      this.bus.emit("routePreview", { plan: null });
+      this.bumpView();
+    }
+  }
+
+  /** Posture Seguir: the next tap on a host picks whom the selected army follows. */
+  followPick = false;
+  setFollowPick(on: boolean): void {
+    if (this.followPick === on) return;
+    this.followPick = on;
+    this.bumpView();
+  }
+
+  /** Prodígio targeting: chosen in a card, waiting for a tap on the battle/siege (fallback: confirm in card). */
+  prodigyAim: { prodigy: "tormenta" | "tremor"; battleId?: BattleId; siegeId?: number } | null = null;
+  setProdigyAim(a: CrownStore["prodigyAim"]): void {
+    this.prodigyAim = a;
+    this.bumpView();
+  }
+
+  /** "Delegar o reino" (UI memory until the realm snapshot carries it). */
+  realmDelegated = false;
+  setRealmDelegated(on: boolean): void {
+    this.realmDelegated = on;
+    this.bumpView();
+  }
+
   setExpanded(on: boolean): void {
     if (this.expanded === on) return;
     this.expanded = on;

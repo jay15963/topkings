@@ -55,6 +55,7 @@ flat varying float vRole;
 varying float vGrow;
 flat varying vec4 vDim;      // w, d, h, roofH
 flat varying float vLight;   // night-light budget of the town
+flat varying float vSiege;    // M2a-2 siege damage of the town walls 0..1 (slot s0.z = 1 + damage)
 
 const float RISE_S = 2.4;
 // Depth pull toward the camera (in px of view distance): a little more than the river ribbons' own
@@ -108,6 +109,17 @@ void main() {
       L = vec3(p.x * r * w, h + yf * roofH * roofP, p.z * r * d);
     }
   }
+  // M2a-2 walls under siege: wall segments and towers break down one by one as the damage grows (each
+  // part keeps a rubble stump), and on the fall the rest crumbles with a shudder
+  float siege = clamp(s0.z - 1.0, 0.0, 1.0);
+  vSiege = siege;
+  if (siege > 0.0 && (matI == 2 || matI == 6)) {
+    float hp = fract(sin(iC.w * 91.7 + 3.1) * 43758.5453);
+    float brk = smoothstep(hp * 0.85, hp * 0.85 + 0.12, siege);
+    float shud = siege > 0.97 ? sin(uAnimTime * 37.0 + iC.w * 50.0) * 0.004 * (1.0 - brk) : 0.0;
+    L.y *= 1.0 - 0.78 * brk;
+    L.x += shud;
+  }
   // dying parts sink into the ground
   L.y *= 1.0 - die;
   float c = cos(iA.z), s = sin(iA.z);
@@ -144,6 +156,7 @@ flat varying float vRole;
 varying float vGrow;
 flat varying vec4 vDim;
 flat varying float vLight;
+flat varying float vSiege;
 
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -320,6 +333,17 @@ void main() {
   if (wall && !scaffold) col *= 0.62 + 0.38 * smoothstep(0.0, 0.7, v);
   if (roof && mat != 3) col *= 0.82 + 0.18 * smoothstep(0.0, 0.6, clamp((vLocal.y - vDim.z) / max(vDim.w, 1e-4), 0.0, 1.0));
   if (mat == 3 && roof) col = min(base * (0.5 + 0.45 * light), vec3(mix(0.82, 4.0, night)));
+  // ---- M2a-2 siege: jagged cracks spreading over the walls and towers, soot, embers glowing in them ----
+  if (vSiege > 0.0 && (mat == 2 || mat == 6) && !scaffold) {
+    float cu = u * max(faceLen / 0.05, 1.0);
+    float jag = sin(v * 23.0 + seed * 40.0) * 0.18 + sin(v * 57.0 + seed * 13.0) * 0.07;
+    float lane = abs(fract(cu * 0.5 + jag) - 0.5);
+    float reach = smoothstep(0.0, 1.0, vSiege * 1.4 - h21(vec2(floor(cu * 0.5 + jag), seed * 7.0)) * 0.7);
+    float crack = (1.0 - smoothstep(0.015, 0.04, lane)) * step(1.0 - reach, v + 0.15) * reach;
+    col *= 1.0 - 0.75 * crack;
+    col *= 1.0 - 0.35 * vSiege * (1.0 - smoothstep(0.2, 0.9, v)) * h21(vec2(floor(cu * 3.0), seed));   // soot
+    col += vec3(1.0, 0.36, 0.08) * crack * smoothstep(0.4, 0.9, vSiege) * (0.25 + 0.75 * night) * 0.6;
+  }
 
   // ---- candle-lit windows at night ----
   if (wall && windows > 0.0 && !scaffold) {

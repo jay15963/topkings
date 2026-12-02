@@ -67,6 +67,12 @@ import {
   type RoutePlan,
   type RouteSegment,
   type RouteSegmentKind,
+  type SiegeInfo,
+  type SiegeState,
+  type ProdigyKind,
+  type SettlementStage,
+  COLONIST_MEN,
+  FIELD_FLAG,
   type StateCodec,
   type StateReader,
   type StateWriter,
@@ -80,7 +86,7 @@ import { GraphReader, GraphWriter } from "../society/codec";
 import { clamp, dcosDeg, fnv, kmBetween, KM_PER_DEG, wrapDLon } from "../society/dmath";
 import { yearPhrase } from "../society/naming";
 import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth, settlementIncome, upkeepOf, type EconRec } from "./economy";
-import { battleName, battlePlace, emPlace, hostName, menPt } from "./names";
+import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
 
@@ -142,6 +148,17 @@ const HH = SIM_H / HB;
 const VB = 8;
 const VW = SIM_W / VB;
 const VH = SIM_H / VB;
+/** A host this close to an enemy town invests it (about half a cell). */
+const SIEGE_KM = 22;
+/** Walls, garrison cap and food days by settlement stage (docs/M2-SPEC.md §2.7). */
+const WALL_HP = [0, 0, 20, 60, 120];
+const GARRISON_CAP = [100, 300, 1500, 5000, 15000];
+const SIEGE_FOOD = [15, 30, 60, 90, 120];
+/** Widest ZOC (search radius for colonist capture). */
+const ZOC_REACH = 60;
+
+/** The settlement fields the siege code reads. */
+type TownView = Readonly<{ id: number; cell: number; lon: number; lat: number; stage: number; pop: number; polity: number; name: string }>;
 
 /** City focus entries pack the owner with the code (a focus never survives a change of owner). */
 function focusCode(v: number): number {
@@ -194,6 +211,11 @@ interface BattleRec {
   ended: boolean;
   outcome: BattleOutcome;
   log: { day: number; men: [number, number]; losses: [number, number]; morale: [number, number] }[];
+  /** Prodígio worked by each side (card). */
+  prod?: [ProdigyKind | null, ProdigyKind | null];
+  /** Tormenta: side index whose losses are ×1.5 until `stormUntil`. */
+  stormSide?: number;
+  stormUntil?: number;
 }
 
 interface WarTally {
@@ -295,6 +317,44 @@ interface WarState {
   pathCache: Map<number, Int32Array>;
   /** Battles fought per place name (ordinal names: "Segunda Batalha de …"). */
   battleSites: Map<string, number>;
+  // ---- M2a-2 / M2a-3 (sieges, occupation, colonists, Prodígios, Guardar/Saquear) ----
+  nextSiegeId: number;
+  sieges: SiegeRec[];
+  /** Sieges that ended today or yesterday (SiegeInfo copies, by day like `ended`). */
+  siegeEnded: { day: number; info: SiegeInfo }[];
+  /** Occupier per cell (the engine's `occupation` array, attached at save time). */
+  occ: Uint16Array | null;
+  occCount: number;
+  /** Guardar área anchor per slot. */
+  guardLon: Float64Array;
+  guardLat: Float64Array;
+  /** Ravaged cells (Saquear): cell → day the land recovers. */
+  ravaged: Map<number, number>;
+  /** Prodígio cooldown per polity: day it is ready again. */
+  prodReady: Map<number, number>;
+}
+
+interface SiegeRec {
+  id: number;
+  warId: number;
+  sid: number;
+  cell: number;
+  lon: number;
+  lat: number;
+  stage: number;
+  name: string;
+  att: number;
+  def: number;
+  armies: number[];
+  startDay: number;
+  wallHp: number;
+  wallMax: number;
+  garrison: number;
+  garMax: number;
+  food: number;
+  state: SiegeState;
+  lastAssault: number;
+  ended: boolean;
 }
 
 function newState(): WarState {
@@ -350,12 +410,22 @@ function newState(): WarState {
     occupationRev: 0,
     pathCache: new Map(),
     battleSites: new Map(),
+    nextSiegeId: 1,
+    sieges: [],
+    siegeEnded: [],
+    occ: null,
+    occCount: 0,
+    guardLon: new Float64Array(MAX),
+    guardLat: new Float64Array(MAX),
+    ravaged: new Map(),
+    prodReady: new Map(),
   };
 }
 
 const EMPTY_ALERTS: WarAlert[] = [];
 const EMPTY_ROUTES: ArmyRoute[] = [];
 const EMPTY_BATTLES: BattleInfo[] = [];
+const EMPTY_SIEGES: SiegeInfo[] = [];
 
 function yearASOf(day: number): number {
   return 4000 - Math.floor(day / DAYS_PER_YEAR);
@@ -901,6 +971,7 @@ export class WarEngine {
     const S = this.S;
     if (this.bridge) this.econStep(false);
     while (S.ended.length && S.ended[0].day < day - 1) S.ended.shift();
+    while (S.siegeEnded.length && S.siegeEnded[0].day < day - 1) S.siegeEnded.shift();
     while (S.clashes.length && day - S.clashes[0].day > CLASH_SEASON_DAYS) S.clashes.shift();
     while (S.wards.length && S.wards[0].until <= day) S.wards.shift();
     if (!S.order.length && !S.queue.length && !S.battles.length) {
@@ -931,6 +1002,10 @@ export class WarEngine {
     this.contacts(day);
     for (let i = 0; i < S.battles.length; i++) this.battleDay(S.battles[i], day);
     for (let i = S.battles.length - 1; i >= 0; i--) if (S.battles[i].ended) S.battles.splice(i, 1);
+    // 4b. Sieges (M2a-2), Guardar área, colonists caught by hostile hosts.
+    this.siegeStep(day);
+    this.guardStep(day);
+    this.captureColonists(day);
     // 5. Food, retreat expiry, Seguir, cleanup.
     for (let i = S.order.length - 1; i >= 0; i--) {
       const s = S.order[i];
@@ -1043,6 +1118,10 @@ export class WarEngine {
     if (m.arrived || r.seg >= r.px.length - 1) {
       const wasRetreat = S.retreatUntil[s] > day;
       this.clearRoute(s);
+      if (S.kind[s] === 1) {
+        this.colonistsArrive(s, day);
+        return;
+      }
       if (wasRetreat) {
         // Safe at the refuge: the rout ends today (upkeepDay clears it), the regroup goes on.
         S.retreatUntil[s] = day;
@@ -1075,11 +1154,18 @@ export class WarEngine {
     if (own) {
       S.food[s] = Math.min(ARMY_FOOD_DAYS, S.food[s] + 5);
       S.flags[s] &= ~ARMY_FLAG.starving;
-    } else if (S.food[s] > 0) S.food[s] = Math.max(0, S.food[s] - 1);
+    }
+    // Starving only once the carried food was already gone at the start of the day (the food check
+    // used to be chained to the mountain-pass check below, so every host abroad starved at once).
+    let hungry = false;
+    if (!own) {
+      if (S.food[s] > 0) S.food[s] = Math.max(0, S.food[s] - 1);
+      else hungry = true;
+    }
     // Bare mountain / glacier passes outside the realm bleed the host a little (the red route leg).
     const tr = this.ctx.world.grid.terrain[S.cell[s]];
     if (!own && !S.battle[s] && (tr === TERRAIN.mountain || tr === TERRAIN.glacier)) S.men[s] -= S.men[s] * MOUNTAIN_LOSS_PER_DAY;
-    else {
+    if (hungry) {
       S.men[s] -= S.men[s] * STARVING_LOSS_PER_DAY;
       S.morale[s] = Math.max(0, S.morale[s] - 0.01);
       if (!(S.flags[s] & ARMY_FLAG.starving)) {
@@ -1353,8 +1439,9 @@ export class WarEngine {
     if (ld >= 0 && S.posture[ld] === POSTURE_CODE.defender) defD *= 1.2;
     if (la >= 0 && S.flags[la] & ARMY_FLAG.embarked) defA *= EMBARKED_DEFENSE;
     if (ld >= 0 && S.flags[ld] & ARMY_FLAG.embarked) defD *= EMBARKED_DEFENSE;
-    const lossA = Math.min(0.25 * fightA, (0.05 * pD) / defA);
-    const lossD = Math.min(0.25 * fightD, (0.05 * pA) / defD);
+    const storm = b.stormUntil !== undefined && day <= b.stormUntil ? b.stormSide! : -1;
+    const lossA = Math.min(0.25 * fightA, ((0.05 * pD) / defA) * (storm === 0 ? 1.5 : 1));
+    const lossD = Math.min(0.25 * fightD, ((0.05 * pA) / defD) * (storm === 1 ? 1.5 : 1));
     this.applyLoss(A, lossA);
     this.applyLoss(D, lossD);
     // Morale: −2 × the day's loss share − 0.03 of fatigue. Two equal fresh hosts (~5 % a day) reach
@@ -1810,7 +1897,7 @@ export class WarEngine {
         losses: Math.round(sd.losses),
         committed: sd.committed,
         retreating: sd.retreating,
-        prodigy: null,
+        prodigy: b.prod ? b.prod[b.side.indexOf(sd)] : null,
       };
     };
     void S;
@@ -1837,6 +1924,751 @@ export class WarEngine {
   }
 
   // ===========================================================================================
+  // Sieges (docs/M2-SPEC.md §2.7, M2a-2)
+  // ===========================================================================================
+
+  private siegeById(id: number): SiegeRec | null {
+    for (const sg of this.S.sieges) if (sg.id === id) return sg;
+    return null;
+  }
+
+  private siegeOfArmy(armyId: number): number {
+    for (const sg of this.S.sieges) if (!sg.ended && sg.armies.includes(armyId)) return sg.id;
+    return 0;
+  }
+
+  /** Is the cell already held (occupied) by `pol` or one of its allies? */
+  private heldBy(pol: number, cell: number): boolean {
+    const o = this.occupation[cell];
+    return o !== 0 && (o === pol || !this.hostile(o, pol));
+  }
+
+  /** Player/AI `siege` order: invest at once when on the spot, else march there (the siege starts on arrival). */
+  private siegeOrder(polity: number, armyId: number, sid: number, day: number): Result {
+    const s = this.mine(polity, armyId);
+    if (typeof s === "string") return { ok: false, reason: s };
+    const S = this.S;
+    if (S.kind[s] !== 0) return { ok: false, reason: "invalid" };
+    if (S.battle[s] || S.retreatUntil[s] > day) return { ok: false, reason: "busy" };
+    const st = this.bridge!.raw(sid);
+    if (!st || st.mobile) return { ok: false, reason: "invalid" };
+    if (!this.hostile(polity, st.polity)) return { ok: false, reason: "notAtWar" };
+    if (this.heldBy(polity, st.cell)) return { ok: false, reason: "invalid" };
+    this.commit(s, day);
+    S.targetSettlement[s] = sid;
+    if (kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) <= SIEGE_KM) {
+      this.clearRoute(s);
+      this.joinSiege(s, st, day);
+      return { ok: true };
+    }
+    const why = this.requestMove(s, st.lon, st.lat, day);
+    if (why) {
+      S.targetSettlement[s] = 0;
+      return { ok: false, reason: why };
+    }
+    return { ok: true };
+  }
+
+  /** Slot s invests settlement st (joins the running siege of its realm there, or starts one). */
+  private joinSiege(s: number, st: TownView, day: number): void {
+    const S = this.S;
+    const pol = S.polity[s];
+    S.targetSettlement[s] = st.id;
+    for (const sg of S.sieges) {
+      if (sg.ended || sg.sid !== st.id) continue;
+      if (!sg.armies.includes(S.id[s]) && this.hostile(pol, sg.att)) continue;
+      if (!sg.armies.includes(S.id[s])) sg.armies.push(S.id[s]);
+      return;
+    }
+    const b = this.bridge!;
+    const stage = st.stage;
+    const capital = b.capitalOf(st.polity) === st.id;
+    const wallMax = WALL_HP[stage] + (capital && stage >= 2 ? 30 : 0);
+    const garMax = Math.max(50, Math.min(0.1 * st.pop, GARRISON_CAP[stage]));
+    const sg: SiegeRec = {
+      id: S.nextSiegeId++,
+      warId: this.ctx.diplomacy.warBetween(pol, st.polity),
+      sid: st.id,
+      cell: st.cell,
+      lon: st.lon,
+      lat: st.lat,
+      stage,
+      name: st.name,
+      att: pol,
+      def: st.polity,
+      armies: [S.id[s]],
+      startDay: day,
+      wallHp: wallMax,
+      wallMax,
+      garrison: garMax,
+      garMax,
+      food: SIEGE_FOOD[stage],
+      state: "investing",
+      lastAssault: day,
+      ended: false,
+    };
+    S.sieges.push(sg);
+    this.clearRoute(s);
+    this.siegeAlert(
+      sg,
+      "siegeStarted",
+      day,
+      `Cerco a ${st.name}`,
+      wallMax > 0
+        ? `${S.names[s]} cerca ${st.name}. As muralhas cederão aos poucos; a fome fará o resto, ou ordene o assalto.`
+        : `${S.names[s]} cerca ${st.name}, sem muralhas: o lugar cairá se ninguém o defender.`,
+    );
+    this.siegeChronicle(sg, "siegeBegan", day, `${yearPhrase(yearASOf(day))}, as hostes de ${b.shortName(pol) || "Sem-Nome"} puseram cerco a ${st.name}, de ${b.shortName(st.polity) || "Sem-Nome"}.`, 1);
+  }
+
+  /** Daily: auto-investment (a host standing still at an enemy town), then each siege's day. */
+  private siegeStep(day: number): void {
+    const S = this.S;
+    if (!this.bridge) return;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.retreatUntil[s] > day || S.regroupUntil[s] > day) continue;
+      if (S.men[s] < MIN_ARMY_MEN || this.foe[S.polity[s]] !== 1 || S.posture[s] === POSTURE_CODE.defender) continue;
+      if (this.siegeOfArmy(S.id[s]) || this.queued(s)) continue;
+      const st = this.enemyTownAt(s);
+      if (st) this.joinSiege(s, st, day);
+      else S.targetSettlement[s] = 0;
+    }
+    for (const sg of S.sieges) if (!sg.ended) this.siegeDay(sg, day);
+    if (S.sieges.length) S.sieges = S.sieges.filter((x) => !x.ended);
+  }
+
+  /** Nearest settlement of a realm slot s is at real war with, within SIEGE_KM, not already held. */
+  private enemyTownAt(s: number): TownView | null {
+    const S = this.S;
+    const b = this.bridge!;
+    const pol = S.polity[s];
+    const c0 = S.cell[s];
+    const cx = c0 % SIM_W;
+    const cy = (c0 / SIM_W) | 0;
+    let best: TownView | null = null;
+    let bestKm = SIEGE_KM;
+    for (let dy = -1; dy <= 1; dy++) {
+      const y = cy + dy;
+      if (y < 0 || y >= SIM_H) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const sid = b.settlementAt(y * SIM_W + ((cx + dx + SIM_W) % SIM_W));
+        if (!sid) continue;
+        const st = b.raw(sid);
+        if (!st || st.mobile || !this.hostile(pol, st.polity) || this.heldBy(pol, st.cell)) continue;
+        const km = kmBetween(S.lon[s], S.lat[s], st.lon, st.lat);
+        if (km <= bestKm) {
+          bestKm = km;
+          best = st;
+        }
+      }
+    }
+    return best;
+  }
+
+  private siegeDay(sg: SiegeRec, day: number): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const st = b.raw(sg.sid);
+    if (!st || st.polity !== sg.def) {
+      this.endSiege(sg, st && st.polity === sg.att ? "fallen" : "lifted", day, true);
+      return;
+    }
+    if (!this.hostile(sg.att, sg.def)) {
+      this.endSiege(sg, "lifted", day, true);
+      return;
+    }
+    // Besiegers still on the spot (not routed); those in a battle hold the ring but do no work.
+    sg.armies = sg.armies.filter((id) => {
+      const s = this.slot(id);
+      return s >= 0 && S.retreatUntil[s] <= day && !S.routes[s] && kmBetween(S.lon[s], S.lat[s], sg.lon, sg.lat) <= SIEGE_KM * 1.5;
+    });
+    if (!sg.armies.length) {
+      this.endSiege(sg, "lifted", day);
+      return;
+    }
+    let men = 0;
+    for (const id of sg.armies) {
+      const s = this.slot(id);
+      if (!S.battle[s]) men += S.men[s];
+    }
+    // A defending host at the walls: no siege work while it stands (the field battle decides).
+    let relief = 0;
+    this.near(sg.lon, sg.lat, SIEGE_KM, (o) => {
+      if (S.kind[o] === 0 && S.retreatUntil[o] <= day && this.hostile(S.polity[o], sg.att) && kmBetween(sg.lon, sg.lat, S.lon[o], S.lat[o]) <= SIEGE_KM) relief += S.men[o];
+      return false;
+    });
+    if (men <= 0 || relief >= 0.5 * men) return;
+    if (sg.wallMax <= 0) {
+      // Unwalled aldeia/camp: taken after a day of an enemy host on it with no defender.
+      if (day - sg.startDay >= 1) this.endSiege(sg, "fallen", day);
+      return;
+    }
+    if (men >= sg.garrison) {
+      sg.food = Math.max(0, sg.food - 1);
+      if (sg.food <= 0) {
+        const loss = sg.garrison * 0.03;
+        sg.garrison -= loss;
+        b.addPop(sg.sid, -loss);
+        if (sg.state === "investing") {
+          sg.state = "starving";
+          this.siegeAlert(sg, "starving", day, `Fome em ${sg.name}`, `Os víveres de ${sg.name} acabaram: a guarnição definha a cada dia.`);
+        }
+      }
+    }
+    sg.wallHp = Math.max(0, sg.wallHp - men / 5000);
+    if (sg.wallHp <= 0 && sg.state !== "breached") {
+      sg.state = "breached";
+      this.siegeAlert(sg, "besieged", day, `Brecha em ${sg.name}`, `As muralhas de ${sg.name} ruíram. A cidade está aberta ao assalto.`);
+    }
+    if (sg.garrison < 0.05 * sg.garMax) {
+      this.endSiege(sg, "fallen", day);
+      return;
+    }
+    // AI besiegers storm a breached town (or one far outnumbered) every week; the player decides.
+    const lead = this.slot(sg.armies[0]);
+    if (lead >= 0 && !this.isPlayerDriven(lead) && day - sg.lastAssault >= 7) {
+      const ratio = this.siegePower(sg) / Math.max(1, sg.garrison * (1 + sg.wallHp / 40));
+      if (sg.wallHp <= 0 ? ratio >= 1.2 : ratio >= 3) this.assault(sg, day);
+    }
+  }
+
+  private siegePower(sg: SiegeRec): number {
+    const S = this.S;
+    let p = 0;
+    for (const id of sg.armies) {
+      const s = this.slot(id);
+      if (s >= 0 && !S.battle[s]) p += S.men[s] * S.quality[s] * S.morale[s];
+    }
+    return p;
+  }
+
+  /** Assault: one day of battle at the walls (defence × (1 + wallHp / 40)); the city falls if the garrison breaks. */
+  private assault(sg: SiegeRec, day: number): void {
+    const S = this.S;
+    sg.lastAssault = day;
+    const att = this.siegePower(sg);
+    const defP = Math.max(1, sg.garrison * (1 + sg.wallHp / 40));
+    const j = 0.85 + 0.3 * createRng(mixSeed(this.seed, "assault", sg.id, day)).next();
+    const ratio = (att * j) / defP;
+    const garLoss = Math.min(sg.garrison, 0.25 * sg.garrison * Math.min(2, ratio));
+    const attLoss = (0.15 * defP) / Math.max(0.5, ratio);
+    sg.garrison -= garLoss;
+    this.bridge!.addPop(sg.sid, -garLoss);
+    let tot = 0;
+    for (const id of sg.armies) {
+      const s = this.slot(id);
+      if (s >= 0) tot += S.men[s];
+    }
+    for (const id of sg.armies) {
+      const s = this.slot(id);
+      if (s < 0 || tot <= 0) continue;
+      S.men[s] = Math.max(0, S.men[s] - (attLoss * S.men[s]) / tot);
+      S.morale[s] = clamp(S.morale[s] + (ratio >= 1.5 ? 0.05 : -0.1), 0, 1);
+    }
+    if (ratio >= 1.5 || sg.garrison < 0.05 * sg.garMax) this.endSiege(sg, "fallen", day);
+    else this.siegeAlert(sg, "besieged", day, `O assalto a ${sg.name} foi repelido`, `As muralhas resistiram: ${menPt(Math.round(attLoss))} caíram ao pé delas.`);
+  }
+
+  private endSiege(sg: SiegeRec, state: "fallen" | "lifted", day: number, quiet = false): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const starved = sg.food <= 0;
+    sg.ended = true;
+    sg.state = state;
+    for (const id of sg.armies) {
+      const s = this.slot(id);
+      if (s >= 0 && S.targetSettlement[s] === sg.sid) S.targetSettlement[s] = 0;
+    }
+    if (state === "fallen") {
+      const st = b.raw(sg.sid);
+      if (st && st.polity === sg.def) {
+        // The town and its basin (2 cells) fall under the besieger's occupation.
+        const cx = sg.cell % SIM_W;
+        const cy = (sg.cell / SIM_W) | 0;
+        const owner = this.ctx.field.owner;
+        for (let dy = -2; dy <= 2; dy++) {
+          const y = cy + dy;
+          if (y < 0 || y >= SIM_H) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+            if (owner[c] === sg.def) this.occupyCell(c, sg.att);
+          }
+        }
+        this.occupyCell(sg.cell, sg.att);
+        b.addLoyalty(sg.sid, -20);
+        b.pushTransfer({ kind: "stamp", day, polityId: sg.att, fromIds: [sg.def], lon: sg.lon, lat: sg.lat, radiusKm: 60, eventId: 0 });
+      }
+      if (!quiet) {
+        this.siegeAlert(sg, "besieged", day, `${sg.name} caiu`, `${sg.name} abriu as portas às hostes de ${b.shortName(sg.att) || "Sem-Nome"}. A cidade fica ocupada até a paz.`);
+        this.siegeChronicle(sg, "siegeFell", day, `${yearPhrase(yearASOf(day))}, ${sg.name} caiu diante das hostes de ${b.shortName(sg.att) || "Sem-Nome"}${starved ? ", vencida pela fome" : ""}.`, 2);
+      }
+    } else if (!quiet) {
+      this.siegeAlert(sg, "besieged", day, `Cerco a ${sg.name} levantado`, `As hostes deixaram os muros de ${sg.name}.`);
+      this.siegeChronicle(sg, "siegeLifted", day, `${yearPhrase(yearASOf(day))}, o cerco a ${sg.name} foi levantado.`, 1);
+    }
+    S.siegeEnded.push({ day, info: this.siegeInfo(sg) });
+  }
+
+  private siegeAlert(sg: SiegeRec, kind: WarAlert["kind"], day: number, title: string, body: string): void {
+    const p = this.ctx.diplomacy.playerPolity;
+    if (!p || (p !== sg.att && p !== sg.def)) return;
+    this.alerts.push({ kind, category: "siege", day, title, body, lon: sg.lon, lat: sg.lat, armyId: sg.armies[0] ?? 0, battleId: 0, siegeId: sg.id });
+  }
+
+  private siegeChronicle(sg: SiegeRec, type: "siegeBegan" | "siegeFell" | "siegeLifted", day: number, text: string, importance: number): void {
+    const b = this.bridge;
+    if (!b) return;
+    const p = this.ctx.diplomacy.playerPolity;
+    const involved = p !== 0 && (p === sg.att || p === sg.def);
+    const actors = [sg.att, sg.def];
+    const lineages: number[] = [];
+    for (const a of actors) {
+      const l = b.lineageOf(a);
+      if (!lineages.includes(l)) lineages.push(l);
+    }
+    const ev = {
+      day,
+      yearAS: yearASOf(day),
+      type,
+      actors,
+      actorNames: actors.map((a) => b.shortName(a)),
+      lineages,
+      place: { lon: sg.lon, lat: sg.lat, name: sg.name },
+      causes: [{ kind: "siege", text: "o cerco", weight: 1 }],
+      title: type === "siegeBegan" ? `Cerco a ${sg.name}` : type === "siegeFell" ? `Queda de ${sg.name}` : `Fim do cerco a ${sg.name}`,
+      text,
+      importance: involved ? Math.max(2, importance) : importance,
+      category: "siege",
+    } as Omit<ChronicleEvent, "id">;
+    b.emitEvent(ev);
+  }
+
+  private siegeInfo(sg: SiegeRec): SiegeInfo {
+    const wallPart = sg.wallMax > 0 ? 1 - sg.wallHp / sg.wallMax : 1;
+    const garPart = 1 - sg.garrison / Math.max(1, sg.garMax);
+    return {
+      id: sg.id,
+      warId: sg.warId,
+      settlementId: sg.sid,
+      settlementName: sg.name,
+      lon: sg.lon,
+      lat: sg.lat,
+      stage: sg.stage as SettlementStage,
+      besiegerPolity: sg.att,
+      defenderPolity: sg.def,
+      armyIds: sg.armies.slice(),
+      startDay: sg.startDay,
+      wallHp: Math.round(sg.wallHp * 10) / 10,
+      wallHpMax: sg.wallMax,
+      garrison: Math.round(sg.garrison),
+      garrisonMax: Math.round(sg.garMax),
+      foodDays: Math.round(sg.food),
+      state: sg.state,
+      progress: sg.state === "fallen" ? 1 : Math.round(clamp(0.5 * wallPart + 0.5 * garPart, 0, 1) * 1000) / 1000,
+    };
+  }
+
+  sieges(): SiegeInfo[] {
+    const S = this.S;
+    if (!S.sieges.length && !S.siegeEnded.length) return EMPTY_SIEGES;
+    const out: SiegeInfo[] = [];
+    for (const sg of S.sieges) if (!sg.ended) out.push(this.siegeInfo(sg));
+    for (const e of S.siegeEnded) out.push(e.info);
+    return out;
+  }
+
+  // ===========================================================================================
+  // Occupation (docs/M2-SPEC.md §2.8, M2a-2)
+  // ===========================================================================================
+
+  private occupyCell(c: number, p: number): void {
+    const occ = this.occupation;
+    if (occ[c] === p) return;
+    if (!occ[c]) this.S.occCount++;
+    occ[c] = p;
+    this.ctx.field.flags[c] |= FIELD_FLAG.occupied;
+    this.ctx.field.touch?.(c);
+    this.S.occupationRev++;
+  }
+
+  private freeCell(c: number): void {
+    const occ = this.occupation;
+    if (!occ[c]) return;
+    occ[c] = 0;
+    this.S.occCount--;
+    this.ctx.field.flags[c] &= ~FIELD_FLAG.occupied;
+    this.ctx.field.touch?.(c);
+    this.S.occupationRev++;
+  }
+
+  /** Every influence tick: hosts occupy/liberate the land in their ZOC; stale occupation is dropped. */
+  private occupationStep(day: number): void {
+    const S = this.S;
+    const owner = this.ctx.field.owner;
+    const occ = this.occupation;
+    if (S.occCount) {
+      for (let c = 0; c < occ.length; c++) {
+        const o = occ[c];
+        if (o && (owner[c] === o || !owner[c] || !this.hostile(o, owner[c]))) this.freeCell(c);
+      }
+    }
+    if (!S.order.length) return;
+    const g = this.ctx.world.grid;
+    const b = this.bridge!;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0 || S.men[s] < MIN_ARMY_MEN || S.retreatUntil[s] > day || S.battle[s] || this.foe[S.polity[s]] !== 1) continue;
+      if (this.contested(s, day)) continue;
+      const pol = S.polity[s];
+      const z = zocKm(S.men[s]);
+      const c0 = S.cell[s];
+      const cx = c0 % SIM_W;
+      const cy = (c0 / SIM_W) | 0;
+      const ry = Math.min(3, Math.ceil(z / g.cellKmY));
+      const rx = Math.min(8, Math.ceil(z / Math.max(1, g.cellKmX[cy])));
+      for (let dy = -ry; dy <= ry; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= SIM_H) continue;
+        for (let dx = -rx; dx <= rx; dx++) {
+          const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+          const o = owner[c];
+          if (!o) continue;
+          if (kmBetween(S.lon[s], S.lat[s], simLonOf(c), simLatOf(c)) > z) continue;
+          if (o !== pol && this.hostile(pol, o)) {
+            if (occ[c] === pol) continue;
+            // A walled town (vila+) is taken by siege, not by walking past it.
+            const sid = b.settlementAt(c);
+            if (sid) {
+              const st = b.raw(sid);
+              if (st && !st.mobile && st.stage >= 2) continue;
+            }
+            this.occupyCell(c, pol);
+          } else if (occ[c] && this.hostile(occ[c], pol) && (o === pol || !this.hostile(o, pol))) this.freeCell(c);
+        }
+      }
+    }
+  }
+
+  /** A hostile host of ≥ 50 % this one's strength stands inside its ZOC. */
+  private contested(s: number, day: number): boolean {
+    const S = this.S;
+    const pol = S.polity[s];
+    const lon = S.lon[s];
+    const lat = S.lat[s];
+    const z = zocKm(S.men[s]);
+    let hit = false;
+    this.near(lon, lat, z, (o) => {
+      if (o === s || S.kind[o] !== 0 || S.retreatUntil[o] > day || !this.hostile(pol, S.polity[o])) return false;
+      if (S.men[o] >= 0.5 * S.men[s] && kmBetween(lon, lat, S.lon[o], S.lat[o]) <= z) {
+        hit = true;
+        return true;
+      }
+      return false;
+    });
+    return hit;
+  }
+
+  /** Peace: the occupation of this war ends (after a cession moved what it moves). */
+  private clearWarOccupation(war: number): void {
+    if (!this.S.occCount) return;
+    const occ = this.occupation;
+    const owner = this.ctx.field.owner;
+    const dip = this.ctx.diplomacy;
+    for (let c = 0; c < occ.length; c++) {
+      const o = occ[c];
+      if (o && (owner[c] === o || !owner[c] || dip.warBetween(o, owner[c]) === war)) this.freeCell(c);
+    }
+  }
+
+  // ===========================================================================================
+  // Postures Guardar área / Saquear (GDD §7, M2a-3)
+  // ===========================================================================================
+
+  private guardStep(day: number): void {
+    const S = this.S;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0 || S.posture[s] !== POSTURE_CODE.guardar || S.battle[s] || S.retreatUntil[s] > day) continue;
+      if (day - S.lastPlan[s] < 3 || this.queued(s)) continue;
+      const pol = S.polity[s];
+      const reach = 2 * zocKm(S.men[s]);
+      let tgt = -1;
+      let tKm = 1e9;
+      this.near(S.guardLon[s], S.guardLat[s], reach, (o) => {
+        if (o === s || !this.hostile(pol, S.polity[o]) || S.retreatUntil[o] > day) return false;
+        const km = kmBetween(S.guardLon[s], S.guardLat[s], S.lon[o], S.lat[o]);
+        if (km <= reach && (km < tKm || (km === tKm && S.id[o] < S.id[tgt]))) {
+          tKm = km;
+          tgt = o;
+        }
+        return false;
+      });
+      if (tgt >= 0) {
+        if (kmBetween(S.lon[s], S.lat[s], S.lon[tgt], S.lat[tgt]) > 10 && !this.requestMove(s, S.lon[tgt], S.lat[tgt], day)) S.lastPlan[s] = day;
+      } else if (!S.routes[s] && kmBetween(S.lon[s], S.lat[s], S.guardLon[s], S.guardLat[s]) > 10) {
+        if (!this.requestMove(s, S.guardLon[s], S.guardLat[s], day)) S.lastPlan[s] = day;
+      }
+    }
+  }
+
+  /** Monthly Saquear: Riqueza from the enemy settlements in the ZOC, loyalty −3 there, the land ravaged 5 years. */
+  private plunderMonth(day: number): void {
+    const S = this.S;
+    const b = this.bridge;
+    if (!b || !S.order.length) return;
+    const owner = this.ctx.field.owner;
+    const flags = this.ctx.field.flags;
+    const g = this.ctx.world.grid;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0 || S.posture[s] !== POSTURE_CODE.saquear || S.battle[s] || S.retreatUntil[s] > day) continue;
+      const pol = S.polity[s];
+      const o0 = owner[S.cell[s]];
+      if (!o0 || !this.hostile(pol, o0)) continue;
+      const z = zocKm(S.men[s]);
+      const c0 = S.cell[s];
+      const cx = c0 % SIM_W;
+      const cy = (c0 / SIM_W) | 0;
+      const ry = Math.min(3, Math.ceil(z / g.cellKmY));
+      const rx = Math.min(8, Math.ceil(z / Math.max(1, g.cellKmX[cy])));
+      let loot = 1;
+      for (let dy = -ry; dy <= ry; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= SIM_H) continue;
+        for (let dx = -rx; dx <= rx; dx++) {
+          const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+          const o = owner[c];
+          if (!o || o === pol || !this.hostile(pol, o)) continue;
+          if (kmBetween(S.lon[s], S.lat[s], simLonOf(c), simLatOf(c)) > z) continue;
+          if (!(flags[c] & FIELD_FLAG.ravaged)) {
+            flags[c] |= FIELD_FLAG.ravaged;
+            this.ctx.field.touch?.(c);
+          }
+          S.ravaged.set(c, day + 5 * DAYS_PER_YEAR);
+          const sid = b.settlementAt(c);
+          if (!sid) continue;
+          const st = b.raw(sid);
+          if (st && st.polity === o) {
+            loot += (st.pop / 1000) * 1.5;
+            b.addLoyalty(sid, -3);
+          }
+        }
+      }
+      this.econOf(pol).riqueza += loot;
+      S.morale[s] = Math.min(1, S.morale[s] + 0.02);
+      this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} saqueia`, `A hoste pilhou a terra inimiga: +${Math.round(loot)} de Riqueza. A terra saqueada fica esgotada por anos.`);
+    }
+  }
+
+  // ===========================================================================================
+  // Colonists (docs/M2-SPEC.md §2.9, M2a-2)
+  // ===========================================================================================
+
+  private sendColonists(polity: number, sid: number, toLon: number, toLat: number, day: number): Result {
+    const b = this.bridge!;
+    const st = b.raw(sid);
+    if (!st) return { ok: false, reason: "invalid" };
+    if (st.polity !== polity) return { ok: false, reason: "notYours" };
+    if (st.mobile || st.stage < 2 || st.pop < 3000) return { ok: false, reason: "invalid" };
+    if (!Number.isFinite(toLon) || !Number.isFinite(toLat)) return { ok: false, reason: "invalid" };
+    if (this.armiesOf(polity, 1) >= MAX_COLONISTS_PER_REALM || this.S.order.length >= MAX) return { ok: false, reason: "limit" };
+    const r = this.econOf(polity);
+    if (r.riqueza < ORDER_COST.colonistsRiqueza) return { ok: false, reason: "noWealth" };
+    if (r.autoridade < ORDER_COST.colonistsAutoridade) return { ok: false, reason: "noAuthority" };
+    const g = this.ctx.world.grid;
+    const c = simCellOf(wrapLon(toLon), toLat);
+    if (!g.playable[c]) return { ok: false, reason: g.land[c] < 128 ? "openSea" : "unreachable" };
+    if (g.ermo[c]) return { ok: false, reason: "blockedByRascunho" };
+    const s = this.spawn(1, polity, COLONIST_MEN, st.cell, st.lon, st.lat, day, sid, 1, colonistsName(b.shortName(polity) || "Sem-Nome"), 0);
+    if (s < 0) return { ok: false, reason: "limit" };
+    const why = this.requestMove(s, toLon, toLat, day);
+    if (why) {
+      this.kill(s);
+      return { ok: false, reason: why };
+    }
+    r.riqueza -= ORDER_COST.colonistsRiqueza;
+    r.autoridade -= ORDER_COST.colonistsAutoridade;
+    b.addPop(sid, -COLONIST_MEN);
+    this.S.drawn[s] = COLONIST_MEN;
+    return { ok: true, createdId: this.S.id[s] };
+  }
+
+  /** The column reached its goal: found an aldeia there when the land allows it, else wait for a new order. */
+  private colonistsArrive(s: number, day: number): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const pol = S.polity[s];
+    const c = S.cell[s];
+    const owner = this.ctx.field.owner[c];
+    let ok = owner === 0 || owner === pol;
+    if (ok) {
+      const cx = c % SIM_W;
+      const cy = (c / SIM_W) | 0;
+      for (let dy = -2; dy <= 2 && ok; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= SIM_H) continue;
+        for (let dx = -2; dx <= 2; dx++) if (b.settlementAt(y * SIM_W + ((cx + dx + SIM_W) % SIM_W))) ok = false;
+      }
+    }
+    const sid = ok ? b.foundSettlement(pol, c, Math.round(S.men[s]), day) : 0;
+    if (!sid) {
+      this.alertFor(s, "colonistsArrived", "armyArrived", day, `${S.names[s]} não podem assentar aqui`, "A terra está tomada, perto demais de outra cidade, ou guardada por um Rascunho. Mova os colonos para terra livre.");
+      return;
+    }
+    const st = b.raw(sid);
+    const name = st ? st.name : "uma aldeia";
+    const ev = {
+      day,
+      yearAS: yearASOf(day),
+      type: "colonyFounded",
+      actors: [pol],
+      actorNames: [b.shortName(pol)],
+      lineages: [b.lineageOf(pol)],
+      place: { lon: S.lon[s], lat: S.lat[s], name },
+      causes: [{ kind: "growth", text: "os colonos", weight: 1 }],
+      title: `Fundação de ${name}`,
+      text: `${yearPhrase(yearASOf(day))}, colonos de ${b.shortName(pol) || "Sem-Nome"} fundaram ${name} em terra nova.`,
+      importance: pol === this.ctx.diplomacy.playerPolity ? 2 : 1,
+      category: "civBirth",
+    } as Omit<ChronicleEvent, "id">;
+    b.emitEvent(ev);
+    b.pushTransfer({ kind: "stamp", day, polityId: pol, fromIds: [], lon: S.lon[s], lat: S.lat[s], radiusKm: 40, eventId: 0 });
+    this.alertFor(s, "colonistsArrived", "armyArrived", day, `Nasce ${name}`, `${S.names[s]} fundaram ${name}. O reino cresce.`);
+    this.kill(s);
+  }
+
+  /** Colonists inside the ZOC of a hostile host are captured (the column is lost). */
+  private captureColonists(day: number): void {
+    const S = this.S;
+    for (let i = S.order.length - 1; i >= 0; i--) {
+      const s = S.order[i];
+      if (S.kind[s] !== 1) continue;
+      const pol = S.polity[s];
+      let caught = false;
+      this.near(S.lon[s], S.lat[s], ZOC_REACH, (o) => {
+        if (S.kind[o] !== 0 || S.retreatUntil[o] > day || !this.hostile(pol, S.polity[o])) return false;
+        if (kmBetween(S.lon[s], S.lat[s], S.lon[o], S.lat[o]) <= zocKm(S.men[o])) caught = true;
+        return caught;
+      });
+      if (!caught) continue;
+      this.alertFor(s, "colonistsArrived", "armyArrived", day, `${S.names[s]} foram capturados`, "Uma hoste inimiga alcançou a coluna de colonos. Ninguém voltou.");
+      this.kill(s);
+    }
+  }
+
+  // ===========================================================================================
+  // Prodígios: Tormenta and Tremor (docs/M2-SPEC.md §2.6, M2a-3)
+  // ===========================================================================================
+
+  private prodigy(polity: number, kind: ProdigyKind, battleId: number, siegeId: number, day: number): Result {
+    const S = this.S;
+    const b = this.bridge!;
+    if (kind !== "tormenta" && kind !== "tremor") return { ok: false, reason: "invalid" };
+    const bt = battleId ? this.battleById(battleId) : null;
+    const sg = !bt && siegeId ? this.siegeById(siegeId) : null;
+    if ((!bt || bt.ended) && (!sg || sg.ended)) return { ok: false, reason: "ended" };
+    let side = -1;
+    if (bt && !bt.ended) side = bt.side[0].polities.includes(polity) ? 0 : bt.side[1].polities.includes(polity) ? 1 : -1;
+    else if (sg) side = sg.att === polity ? 0 : sg.def === polity || this.hostile(polity, sg.att) ? 1 : -1;
+    if (side < 0) return { ok: false, reason: "notYours" };
+    if ((S.prodReady.get(polity) ?? 0) > day) return { ok: false, reason: "cooldown" };
+    const lon = bt ? bt.lon : sg!.lon;
+    const lat = bt ? bt.lat : sg!.lat;
+    if (!this.inLumeReach(polity, lon, lat)) return { ok: false, reason: "outOfReach" };
+    const cost = kind === "tormenta" ? ORDER_COST.tormentaLume : ORDER_COST.tremorLume;
+    if (!b.spendLume(polity, cost)) return { ok: false, reason: "noLume" };
+    S.prodReady.set(polity, day + ORDER_COST.prodigyCooldownDays);
+    let turned = false;
+    if (bt) {
+      if (!bt.prod) bt.prod = [null, null];
+      bt.prod[side] = kind;
+      if (kind === "tormenta") {
+        turned = createRng(mixSeed(this.seed, "tormenta", bt.id, day)).next() < 0.2;
+        const hit = turned ? side : 1 - side;
+        bt.side[hit].morale = Math.max(0, bt.side[hit].morale - 0.25);
+        bt.stormSide = hit;
+        bt.stormUntil = day + 2;
+      } else {
+        for (const sd of bt.side) this.applyLoss(sd, 0.05 * this.sideMen(sd));
+        this.quake(lon, lat);
+      }
+    } else if (sg) {
+      if (kind === "tremor") {
+        sg.wallHp = 0;
+        if (sg.wallMax > 0) sg.state = "breached";
+        this.quake(lon, lat);
+      } else {
+        turned = createRng(mixSeed(this.seed, "tormenta", 1000000 + sg.id, day)).next() < 0.2;
+        const hitInside = (side === 0) !== turned;
+        if (hitInside) {
+          const loss = 0.1 * sg.garrison;
+          sg.garrison -= loss;
+          sg.food = Math.max(0, sg.food - 10);
+          b.addPop(sg.sid, -loss);
+        } else {
+          for (const id of sg.armies) {
+            const s = this.slot(id);
+            if (s < 0) continue;
+            S.men[s] *= 0.95;
+            S.morale[s] = Math.max(0, S.morale[s] - 0.25);
+          }
+        }
+      }
+    }
+    const name = kind === "tormenta" ? "Tormenta" : "Tremor";
+    const place = bt ? battlePlace(bt.name) : sg!.name;
+    const who = b.shortName(polity) || "Sem-Nome";
+    const text =
+      kind === "tormenta"
+        ? `${yearPhrase(yearASOf(day))}, ${who} chamou a Tormenta sobre ${place}${turned ? "; mas o vento virou e desabou sobre as próprias hostes" : ""}.`
+        : `${yearPhrase(yearASOf(day))}, ${who} fez a terra tremer em ${place}: muralhas e casas ruíram em volta, inclusive as suas.`;
+    const ev = {
+      day,
+      yearAS: yearASOf(day),
+      type: "prodigy",
+      actors: [polity],
+      actorNames: [b.shortName(polity)],
+      lineages: [b.lineageOf(polity)],
+      place: { lon, lat, name: place },
+      causes: [{ kind: "lume", text: "o Lume", weight: 1 }],
+      title: `${name} ${emPlace(place)}`,
+      text,
+      importance: 2,
+      category: "omen",
+    } as Omit<ChronicleEvent, "id">;
+    b.emitEvent(ev);
+    return { ok: true };
+  }
+
+  /** Within 300 km of a Nascente the realm holds, or on a Veio cell of its own land. */
+  private inLumeReach(polity: number, lon: number, lat: number): boolean {
+    const g = this.ctx.world.grid;
+    const owner = this.ctx.field.owner;
+    const c = simCellOf(wrapLon(lon), lat);
+    if (g.veio[c] > 0 && owner[c] === polity) return true;
+    for (let i = 0; i < g.nascenteCell.length; i++) {
+      const n = g.nascenteCell[i];
+      if (n >= 0 && owner[n] === polity && g.distKm(n, c) <= 300) return true;
+    }
+    return false;
+  }
+
+  /** Tremor: every settlement within 60 km loses 5 % of its people (any side). */
+  private quake(lon: number, lat: number): void {
+    const b = this.bridge!;
+    const c0 = simCellOf(wrapLon(lon), lat);
+    const cx = c0 % SIM_W;
+    const cy = (c0 / SIM_W) | 0;
+    for (let dy = -2; dy <= 2; dy++) {
+      const y = cy + dy;
+      if (y < 0 || y >= SIM_H) continue;
+      for (let dx = -3; dx <= 3; dx++) {
+        const sid = b.settlementAt(y * SIM_W + ((cx + dx + SIM_W) % SIM_W));
+        if (!sid) continue;
+        const st = b.raw(sid);
+        if (st && kmBetween(lon, lat, st.lon, st.lat) <= 60) b.addPop(sid, -0.05 * st.pop);
+      }
+    }
+  }
+
+  // ===========================================================================================
   // Alerts (player only)
   // ===========================================================================================
 
@@ -1858,8 +2690,8 @@ export class WarEngine {
   // ===========================================================================================
 
   afterInfluence(day: number): void {
-    void day;
-    // Occupation is M2a-2 (siege/occupation gate).
+    if (!this.S.active || !this.bridge) return;
+    this.occupationStep(day);
   }
 
   /**
@@ -1971,6 +2803,12 @@ export class WarEngine {
       if (!st || st.polity !== focusOwner(v)) S.focus.delete(sid);
     }
     if (S.order.length) this.sweepIdle(day);
+    this.plunderMonth(day);
+    if (S.ravaged.size) for (const [c, until] of S.ravaged) if (until <= day) {
+      S.ravaged.delete(c);
+      this.ctx.field.flags[c] &= ~FIELD_FLAG.ravaged;
+      this.ctx.field.touch?.(c);
+    }
   }
 
   /**
@@ -2106,6 +2944,27 @@ export class WarEngine {
         this.bridge.setCampTarget(order.settlementId, order.toLon, order.toLat);
         return { ok: true };
       }
+      case "siege":
+        return this.siegeOrder(order.polityId, order.armyId, order.settlementId, day);
+      case "assault": {
+        const sg = this.siegeById(order.siegeId);
+        if (!sg || sg.ended) return { ok: false, reason: "ended" };
+        if (sg.att !== order.polityId) return { ok: false, reason: "notYours" };
+        if (day - sg.lastAssault < 3) return { ok: false, reason: "cooldown" };
+        this.assault(sg, day);
+        return { ok: true };
+      }
+      case "liftSiege": {
+        const sg = this.siegeById(order.siegeId);
+        if (!sg || sg.ended) return { ok: false, reason: "ended" };
+        if (sg.att !== order.polityId) return { ok: false, reason: "notYours" };
+        this.endSiege(sg, "lifted", day);
+        return { ok: true };
+      }
+      case "sendColonists":
+        return this.sendColonists(order.polityId, order.settlementId, order.toLon, order.toLat, day);
+      case "prodigy":
+        return this.prodigy(order.polityId, order.prodigy, order.battleId ?? 0, order.siegeId ?? 0, day);
       default:
         return { ok: false, reason: "notImplemented" };
     }
@@ -2197,7 +3056,15 @@ export class WarEngine {
     if (typeof s === "string") return { ok: false, reason: s };
     const S = this.S;
     if (!POSTURES.includes(posture)) return { ok: false, reason: "invalid" };
-    if (posture === "guardar" || posture === "saquear") return { ok: false, reason: "notImplemented" };
+    if (posture === "guardar" || posture === "saquear") {
+      if (S.kind[s] !== 0) return { ok: false, reason: "invalid" };
+      S.posture[s] = POSTURE_CODE[posture];
+      S.targetArmy[s] = 0;
+      S.guardLon[s] = S.lon[s];
+      S.guardLat[s] = S.lat[s];
+      this.commit(s, day);
+      return { ok: true };
+    }
     if (posture === "seguir") {
       const t = this.slot(target);
       if (t < 0 || t === s) return { ok: false, reason: "noSuchUnit" };
@@ -2267,7 +3134,10 @@ export class WarEngine {
     for (let i = S.battles.length - 1; i >= 0; i--) if (S.battles[i].ended) S.battles.splice(i, 1);
     S.tally.delete(war);
     if (!this.bridge) return;
+    for (const sg of S.sieges) if (sg.warId === war && !sg.ended) this.endSiege(sg, "lifted", day, true);
+    S.sieges = S.sieges.filter((x) => !x.ended);
     if (terms === "cede") this.cede(war, winners, day);
+    this.clearWarOccupation(war);
     this.sendHomeAfterPeace(war, day);
   }
 
@@ -2340,6 +3210,17 @@ export class WarEngine {
         if (winners.includes(st.polity) || dip.warBetween(p, st.polity) !== war) return;
         if (!taken.some((x) => x.sid === st.id)) taken.push({ sid: st.id, to: p });
       });
+    }
+    // Settlements standing in the occupation overlay of a winner (sieges that fell, occupied land).
+    const occ = this.occupation;
+    if (S.occCount) for (const p of winners) for (const pq of b.polityList()) {
+      if (pq.died || dip.warBetween(p, pq.id) !== war) continue;
+      for (const sid of b.settlementsOf(pq.id)) {
+        const st = b.raw(sid);
+        if (!st || st.mobile) continue;
+        const o = occ[st.cell];
+        if (o && winners.includes(o) && !taken.some((x) => x.sid === sid)) taken.push({ sid, to: o });
+      }
     }
     for (const t of taken) {
       const st = b.raw(t.sid);
@@ -2433,6 +3314,25 @@ export class WarEngine {
         out.occPop[c] += st.pop;
         if (st.id === caps[c]) out.capitalHeld[c] = true;
       });
+    }
+    if (S.occCount) {
+      // Settlements standing in the enemy's occupation overlay (fallen sieges, occupied aldeias).
+      const occ = this.occupation;
+      for (let c = 0; c < 2; c++) {
+        for (const p of c === 0 ? defenders : attackers) {
+          for (const sid of b.settlementsOf(p)) {
+            if (seen.has(sid)) continue;
+            const st = b.raw(sid);
+            if (!st || st.mobile) continue;
+            const o = occ[st.cell];
+            if (!o || camp(o) !== c) continue;
+            seen.add(sid);
+            out.occSettlements[c]++;
+            out.occPop[c] += st.pop;
+            if (sid === caps[c]) out.capitalHeld[c] = true;
+          }
+        }
+      }
     }
     if (S.occupationRev) {
       const occ = this.occupation;
@@ -2559,7 +3459,7 @@ export class WarEngine {
         routeKm: S.routeKm[s],
         speedKmDay: S.speed[s],
         battleId: S.battle[s],
-        siegeId: 0,
+        siegeId: this.siegeOfArmy(S.id[s]),
         raisedDay: S.raised[s],
         homeSettlementId: S.home[s],
         seen: this.seenBy(s, viewer),
@@ -2656,7 +3556,7 @@ export class WarEngine {
       armyLimit: stage ? MAX_ARMIES_BY_STAGE[stage] : 0,
       colonists,
       weariness: this.ctx.diplomacy.weariness(polity),
-      prodigyReadyDay: 0,
+      prodigyReadyDay: this.S.prodReady.get(polity) ?? 0,
     };
   }
 
@@ -2692,6 +3592,16 @@ export class WarEngine {
     }
     for (const r of S.econ.values()) h = foldEcon(h, r);
     h = fnv(h, S.focus.size);
+    h = fnv(h, S.nextSiegeId);
+    for (const sg of S.sieges) {
+      h = fnv(h, sg.id);
+      h = fnv(h, Math.round(sg.wallHp * 10));
+      h = fnv(h, Math.round(sg.garrison));
+      h = fnv(h, Math.round(sg.food));
+    }
+    h = fnv(h, S.occCount);
+    h = fnv(h, S.ravaged.size);
+    h = fnv(h, S.prodReady.size);
     return h >>> 0;
   }
 
@@ -2699,6 +3609,7 @@ export class WarEngine {
     version: 2,
     save: (w: StateWriter) => {
       this.S.pathCache = this.planner.cache;
+      this.S.occ = this.occupation;
       GraphWriter.write(w, this.S);
     },
     load: (r: StateReader) => {
@@ -2712,6 +3623,20 @@ export class WarEngine {
       if (!S.wards) S.wards = [];
       if (S.econCursor === undefined) S.econCursor = 0;
       for (const [k, v] of S.tally) if (Array.isArray(v)) S.tally.delete(k);
+      // Saves from before M2a-2 (sieges, occupation, colonists, Prodígios).
+      if (S.nextSiegeId === undefined) S.nextSiegeId = 1;
+      if (!S.sieges) S.sieges = [];
+      if (!S.siegeEnded) S.siegeEnded = [];
+      if (!S.guardLon) S.guardLon = new Float64Array(MAX);
+      if (!S.guardLat) S.guardLat = new Float64Array(MAX);
+      if (!S.ravaged) S.ravaged = new Map();
+      if (!S.prodReady) S.prodReady = new Map();
+      this.occupation.fill(0);
+      if (S.occ && S.occ.length === this.occupation.length) this.occupation.set(S.occ);
+      S.occ = null;
+      let n = 0;
+      for (let c = 0; c < this.occupation.length; c++) if (this.occupation[c]) n++;
+      S.occCount = n;
       this.S = S;
       this.planner.cache = S.pathCache;
       this.slotOf.clear();

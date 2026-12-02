@@ -100,6 +100,15 @@ function Gauge({ value, kind }: { value: number; kind: "morale" | "food" }) {
   );
 }
 
+/** One line per posture (GDD §7): the ink note after the order and the chip's tooltip. */
+const POSTURE_HINT: Record<Posture, string> = {
+  marcha: "Marcha: avança rápido, defende menos",
+  defender: "Defender: firme no lugar, zona de controle plena",
+  guardar: "Guardar área: intercepta quem entrar na zona",
+  saquear: "Saquear: rende Riqueza, arrasa a terra inimiga",
+  seguir: "Seguir: acompanha a hoste escolhida",
+};
+
 export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
   useCrownData(store);
   useCrownView(store);
@@ -185,7 +194,18 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
 
   const posture = (q: Posture) => {
     haptic(8);
-    void store.submit({ kind: "setPosture", polityId: pid, armyId: a.id, posture: q });
+    // Seguir needs a target: the next tap on a host picks it (CrownHud mapTap).
+    if (q === "seguir") {
+      bus.emit("sfx", { name: "tick" });
+      store.setFollowPick(!store.followPick);
+      if (!store.followPick) return;
+      store.say("Toque na hoste a seguir", "gold", 3200);
+      return;
+    }
+    store.setFollowPick(false);
+    void store.submit({ kind: "setPosture", polityId: pid, armyId: a.id, posture: q }).then((r) => {
+      if (r.ok) store.say(POSTURE_HINT[q], "gold", 2400);
+    });
   };
 
   const camp = () => {
@@ -248,6 +268,8 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
                 aria-checked={a.posture === q}
                 className={styles.chip}
                 data-on={a.posture === q || undefined}
+                data-picking={(q === "seguir" && store.followPick) || undefined}
+                title={POSTURE_HINT[q]}
                 disabled={locked}
                 onClick={() => posture(q)}
               >

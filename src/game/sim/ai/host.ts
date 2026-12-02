@@ -21,6 +21,12 @@ export interface AiHost {
   readonly warsEnabled: boolean;
   /** The headless bot plays the player's realm with this same AI. */
   readonly bot: boolean;
+  /**
+   * "Delegar o reino" (M2a-3): the player's realm is run by this AI through the UNLOGGED AI path
+   * (`submit(order, day, true)`); the toggle itself is a logged order, so replays reproduce it.
+   * False while the headless bot plays (the bot path wins).
+   */
+  readonly realmDelegated: boolean;
   /** AI path: validated exactly like a player order (minus the log). `forPlayer`: a delegated player army. */
   submit(order: Order, day: number, forPlayer?: boolean): AiResult;
   /** Bot path: queued, applied before the next day through the logged player path. */

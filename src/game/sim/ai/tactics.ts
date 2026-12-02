@@ -27,7 +27,17 @@ import { yearASOf } from "../crown/shared";
 import type { AiHost } from "./host";
 
 const DEFEND_DAYS = 10;
-const ATTACK_DAYS = 15;
+/**
+ * Seek battle (M2a-1 leftover "battles too rare"): a host marches on an enemy field host within this
+ * many days when its power is ≥ ATTACK_RATIO × the enemy's (was 15 d / 1.3×: hosts walked past each
+ * other to besiege towns and the world saw ~5 battles per 1000 years).
+ */
+const ATTACK_DAYS = 25;
+const ATTACK_RATIO = 0.9;
+/** Intercept an invader of own land at this share of its power (home ground, Defender bonus). */
+const INTERCEPT_RATIO = 0.6;
+/** Assault a siege when the walls are down or the garrison has fallen below this share (§6). */
+const ASSAULT_GARRISON = 0.3;
 const SIEGE_DAYS = 20;
 /** Close enough to start a siege (km). */
 const AT_KM = 12;
@@ -60,7 +70,9 @@ export class Tactics {
     const h = this.host;
     if (a.polityId !== h.playerPolity) return "ai";
     if (a.flags & ARMY_FLAG.delegated) return "aiPlayer";
-    return h.bot ? "bot" : null;
+    if (h.bot) return "bot";
+    // "Delegar o reino": every host of the player's realm follows the AI.
+    return h.realmDelegated ? "aiPlayer" : null;
   }
 
   private send(ctl: "ai" | "aiPlayer" | "bot", order: Order, day: number): boolean {
@@ -116,13 +128,14 @@ export class Tactics {
         threat = o;
         threatKm = km;
       }
-      if (km <= ATTACK_DAYS * speed && myPow >= 1.3 * power(o) && km < preyKm) {
+      if ((o.flags & ARMY_FLAG.retreating) !== 0) continue;
+      if (km <= ATTACK_DAYS * speed && myPow >= ATTACK_RATIO * power(o) && km < preyKm) {
         prey = o;
         preyKm = km;
       }
     }
     if (threat) {
-      if (myPow >= 0.8 * power(threat)) return this.moveTo(a, threat.lon, threat.lat, day, ctl);
+      if (myPow >= INTERCEPT_RATIO * power(threat)) return this.moveTo(a, threat.lon, threat.lat, day, ctl);
       const b = h.sh.bridge;
       const cap = b ? b.capitalOf(me) : 0;
       const cs = cap && b ? b.settlement(cap) : null;
@@ -135,6 +148,15 @@ export class Tactics {
     // (3) siege the nearest walled settlement (capital first), (4) else occupy an unwalled one.
     const b = h.sh.bridge;
     if (!b) return false;
+    // Already besieging: assault when the walls are breached or the garrison is spent (§6), else hold.
+    if (a.flags & ARMY_FLAG.besieging) {
+      for (const sg of h.sh.ctx.war.sieges()) {
+        if (!sg.armyIds.includes(a.id) || sg.besiegerPolity !== me) continue;
+        if (sg.wallHp <= 0 || sg.garrison < ASSAULT_GARRISON * Math.max(1, sg.garrisonMax))
+          return this.send(ctl, { kind: "assault", polityId: me, siegeId: sg.id }, day);
+        return false;
+      }
+    }
     let tgt = 0;
     let tgtKm = Infinity;
     let tgtLon = 0;
@@ -159,7 +181,23 @@ export class Tactics {
         }
       }
     }
-    if (!tgt) return false;
+    if (!tgt) {
+      // (5) nothing in reach: march on the nearest enemy capital (hosts must meet: no idle fronts).
+      for (const e of enemies) {
+        const cap = b.capitalOf(e);
+        const s = cap ? b.settlement(cap) : null;
+        if (!s) continue;
+        const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
+        if (km < tgtKm) {
+          tgt = cap;
+          tgtKm = km;
+          tgtLon = s.lon;
+          tgtLat = s.lat;
+          walled = s.stage >= 2;
+        }
+      }
+      if (!tgt) return false;
+    }
     if (walled && kmBetween(a.lon, a.lat, tgtLon, tgtLat) <= AT_KM && !(a.flags & ARMY_FLAG.besieging)) {
       if (this.send(ctl, { kind: "siege", polityId: me, armyId: a.id, settlementId: tgt }, day)) return true;
     }

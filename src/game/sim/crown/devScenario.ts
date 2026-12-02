@@ -14,15 +14,22 @@
  * - realmFall: every realm of the lineage is taken by its strongest neighbour → "Fim da linhagem".
  * - aiPeace: an AI enemy at war with the player offers peace (a war is declared on the player first if
  *   there is none) → the peace letter (Aceitar/Recusar).
+ * - siege (M2a-2): a real war on the player (nearest bordering realm, or targetId) and an enemy host
+ *   raised at its town nearest to the player, marching on the player's nearest town (the AI besieges it).
+ * - occupation (M2a-2): the same war; the PLAYER raises a host at its town nearest to the enemy and it
+ *   marches on the enemy's nearest town (siege card / occupation hatching on arrival).
+ * - battle (M2a-3, Tormenta/Tremor from the battle card): both of the above at once, so the hosts meet.
+ * - colonists (M2a-2): the player's largest town sends a column to the best free land 3–6 cells away.
+ * Raising goes through war.applyOrder (manpower/Riqueza rules apply): a realm without men refuses.
  */
 import { createRng, mixSeed } from "../../core/names";
-import { SIM_H, SIM_W, type PeaceTerms, type PolityId } from "../types";
+import { MIN_ARMY_MEN, SIM_H, SIM_W, type PeaceTerms, type PolityId } from "../types";
 import { kmBetween } from "../society/dmath";
 import type { CrownShared } from "./shared";
 import type { Diplomacy } from "./diplomacy";
 import type { Dynasty } from "./dynasty";
 
-export type DevScenarioKind = "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace";
+export type DevScenarioKind = "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace" | "siege" | "occupation" | "battle" | "colonists";
 
 /** The logged record's order (not in the public Order union: dev only, replayed by the crown). */
 export interface DevScenarioOrder {
@@ -66,6 +73,12 @@ export function runDevScenario(o: DevScenarioOrder, day: number, sh: CrownShared
       return realmFall(day, sh, dyn);
     case "aiPeace":
       return aiPeace(o, day, sh, dip, player);
+    case "siege":
+    case "occupation":
+    case "battle":
+      return hostsMarch(o, day, sh, dip, player);
+    case "colonists":
+      return colonists(day, sh, player);
   }
   return { ok: false, reason: "invalid" };
 }
@@ -154,6 +167,133 @@ function realmFall(day: number, sh: CrownShared, dyn: Dynasty): DevResult {
   }
   dyn.checkRealm(day);
   return { ok: dyn.rec?.status === "extinct" || !sh.isAlive(mine[0]?.id ?? 0) };
+}
+
+/** The player's enemy for the war scenarios: an existing war's, else the nearest bordering realm declares (real). */
+function ensureWar(o: DevScenarioOrder, day: number, sh: CrownShared, dip: Diplomacy, player: PolityId): PolityId {
+  const w = dip.wars.find((x) => (x.attackers.includes(player) || x.defenders.includes(player)) && (!o.targetId || x.attackers.includes(o.targetId) || x.defenders.includes(o.targetId)));
+  if (w) {
+    if (w.mode !== "real") w.mode = "real";
+    return w.attackers.includes(player) ? w.defenders[0] : w.attackers[0];
+  }
+  let enemy = o.targetId && sh.isAlive(o.targetId) ? o.targetId : 0;
+  if (!enemy) {
+    const nb = sh.neighboursOf(player, new Set<number>());
+    const me = sh.polity(player, day);
+    let km = Infinity;
+    for (const q of sh.polities(day)) {
+      if (q.id === player || q.stage === "band" || !q.capitalId) continue;
+      const k = me ? kmBetween(me.capitalLon, me.capitalLat, q.capitalLon, q.capitalLat) : 0;
+      // Bordering realms first (+1e6 km for the others).
+      const eff = nb.has(q.id) ? k : k + 1e6;
+      if (eff < km || (eff === km && q.id < enemy)) {
+        km = eff;
+        enemy = q.id;
+      }
+    }
+  }
+  if (!enemy || dip.atWar(enemy, player)) return 0;
+  dip.declare(enemy, player, day, "real", player);
+  return enemy;
+}
+
+/** The settlement of `from` nearest to any settlement of `to`, and that settlement of `to`. */
+function nearestPair(sh: CrownShared, from: PolityId, to: PolityId): [number, number] {
+  const b = sh.bridge!;
+  let best: [number, number] = [0, 0];
+  let km = Infinity;
+  for (const a of b.settlementsOf(from)) {
+    const sa = b.settlement(a);
+    // Hosts are raised only in fixed towns (stage >= 1); camps refuse with "invalid".
+    if (!sa || sa.stage < 1) continue;
+    for (const c of b.settlementsOf(to)) {
+      const sc = b.settlement(c);
+      if (!sc) continue;
+      const k = kmBetween(sa.lon, sa.lat, sc.lon, sc.lat);
+      if (k < km) {
+        km = k;
+        best = [a, c];
+      }
+    }
+  }
+  return best;
+}
+
+/** Raise a host of `p` at `fromSid` and march it (Marcha) on `toSid`. Returns the army id (0 = refused). */
+function raiseAndMarch(sh: CrownShared, p: PolityId, fromSid: number, toSid: number, day: number): number {
+  const war = sh.ctx.war;
+  const b = sh.bridge!;
+  const eco = war.economy(p);
+  // 60 % of the manpower, capped by what the treasury can pay (raiseCost = 10 Riqueza per 1000 men).
+  const afford = Math.floor(((eco?.riqueza ?? 0) * 0.9 * 1000) / 10);
+  const men = Math.max(MIN_ARMY_MEN, Math.min(Math.floor((eco?.maoDeObra ?? 0) * 0.6), afford));
+  const r = war.applyOrder({ kind: "raiseArmy", polityId: p, settlementId: fromSid, men }, day, "ai");
+  const id = r.ok ? (r.createdId ?? 0) : 0;
+  const t = b.settlement(toSid);
+  if (!id || !t) return 0;
+  war.applyOrder({ kind: "setPosture", polityId: p, armyId: id, posture: "marcha" }, day, "ai");
+  war.applyOrder({ kind: "move", polityId: p, armyId: id, toLon: t.lon, toLat: t.lat }, day, "ai");
+  return id;
+}
+
+function hostsMarch(o: DevScenarioOrder, day: number, sh: CrownShared, dip: Diplomacy, player: PolityId): DevResult {
+  const enemy = ensureWar(o, day, sh, dip, player);
+  if (!enemy) return { ok: false, reason: "invalid" };
+  sh.dirtyPolities();
+  let made = 0;
+  if (o.scenario === "siege" || o.scenario === "battle") {
+    const [from, to] = nearestPair(sh, enemy, player);
+    if (from && to) made = raiseAndMarch(sh, enemy, from, to, day) || made;
+  }
+  if (o.scenario === "occupation" || o.scenario === "battle") {
+    const [from, to] = nearestPair(sh, player, enemy);
+    if (from && to) made = raiseAndMarch(sh, player, from, to, day) || made;
+  }
+  return made ? { ok: true, createdId: made } : { ok: false, reason: "invalid" };
+}
+
+function colonists(day: number, sh: CrownShared, player: PolityId): DevResult {
+  const b = sh.bridge!;
+  let from = 0;
+  let pop = -1;
+  for (const sid of b.settlementsOf(player)) {
+    const s = b.settlement(sid);
+    if (s && (s.pop > pop || (s.pop === pop && sid < from))) {
+      pop = s.pop;
+      from = sid;
+    }
+  }
+  const src = from ? b.settlement(from) : null;
+  if (!src) return { ok: false, reason: "invalid" };
+  const grid = sh.ctx.world.grid;
+  const cx = src.cell % SIM_W;
+  const cy = (src.cell - cx) / SIM_W;
+  let best = -1;
+  let bestF = -1;
+  for (let dy = -6; dy <= 6; dy++)
+    for (let dx = -6; dx <= 6; dx++) {
+      const r2 = dx * dx + dy * dy;
+      if (r2 < 9 || r2 > 36) continue;
+      const y = cy + dy;
+      if (y < 1 || y >= SIM_H - 1) continue;
+      const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+      if (!grid.playable[c] || !grid.land[c]) continue;
+      const own = sh.ctx.field.owner[c];
+      if (own && own !== player) continue;
+      let near = false;
+      for (let ny = -1; ny <= 1 && !near; ny++)
+        for (let nx = -1; nx <= 1 && !near; nx++) if (b.settlementAt((y + ny) * SIM_W + ((cx + dx + nx + SIM_W) % SIM_W))) near = true;
+      if (near) continue;
+      if (grid.fertility[c] > bestF) {
+        bestF = grid.fertility[c];
+        best = c;
+      }
+    }
+  if (best < 0) return { ok: false, reason: "invalid" };
+  const lon = -180 + ((best % SIM_W) + 0.5) * (360 / SIM_W);
+  const lat = 90 - (Math.floor(best / SIM_W) + 0.5) * (360 / SIM_W);
+  const r = sh.ctx.war.applyOrder({ kind: "sendColonists", polityId: player, settlementId: from, toLon: lon, toLat: lat }, day, "player");
+  return r.ok ? { ok: true, createdId: r.createdId } : { ok: false, reason: r.reason === "notImplemented" ? "notImplemented" : "invalid" };
 }
 
 function aiPeace(o: DevScenarioOrder, day: number, sh: CrownShared, dip: Diplomacy, player: PolityId): DevResult {

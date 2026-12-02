@@ -11,7 +11,7 @@ import { LUME_GLSL, LUME_TAIL } from "../lume/glsl";
 import { FLAG_GLSL } from "./flags";
 import { FIG_RANK, PART } from "./geometry";
 
-const ARMY_GLSL = /* glsl */ `
+export const ARMY_GLSL = /* glsl */ `
 vec2 armyCopy(vec2 xz) { xz.x += TK_W * floor((uCameraPos.x - xz.x) / TK_W + 0.5); return xz; }
 vec3 armyC(float r, float g, float b) { return srgb2lin(vec3(r, g, b) / 255.0); }
 const vec3 ARMY_FOG_SHADE = vec3(0.5, 0.48, 0.64);
@@ -50,7 +50,7 @@ attribute float aFig;
 attribute vec3 aPivot;
 attribute vec2 aUv;
 attribute vec4 iA;   // x, z (scene km, unwrapped), heading (rad, 0 = north, clockwise), footprint km
-attribute vec4 iB;   // polity colour (sRGB 0..1), bits (1 own, 2 selected, 4 colonists, 16 battle, 32 starving, 64 retreating)
+attribute vec4 iB;   // polity colour (sRGB 0..1), bits (1 own, 2 selected, 4 colonists, 16 battle, 32 starving, 64 retreating, 128 embarked)
 attribute vec4 iC;   // figures 3..7, style 0..5, seed, march 0..1
 attribute vec4 iD;   // packed flag (flags.ts)
 attribute vec4 iE;   // battle 0..1, rise 0..1 (appear / vanish), selectedAt (uRealTime s), clash side (−1/1, 0)
@@ -85,6 +85,9 @@ void main() {
       p = vec3(aPivot.x + r.x * 0.9 + 0.058, 0.2 + (r.y - 0.175) * 0.8, aPivot.y + 0.055 + r.z * 0.4);
     }
   }
+  // embarked (bit 128): the base is the boat (props.ts) — hide it, gather the figures on the deck
+  bool boat = armyBit(bits, 128.0) > 0.5;
+  if (boat && part < 1.5) { ${OFF} }
   float style = iC.y;
   if (part == ${PART.headgear}.0) {
     // culture headgear (SETTLEMENT_STYLES order: adobe, timber, stilts, stone, hide, reed)
@@ -127,6 +130,7 @@ void main() {
     p.z -= battle * 0.06 * (0.5 + 0.5 * sin(t * 2.3 + seed * 11.0));
     n.xy = vec2(n.x * cs - n.y * sn, n.x * sn + n.y * cs);
   }
+  if (boat) { p.x *= 0.62; p.z *= 0.8; p.y += 0.075 + sin(t * 1.1) * 0.015; }
   vFold = 0.0;
   if (part == ${PART.cloth}.0) {
     float u = aUv.x, v = aUv.y;
@@ -303,7 +307,7 @@ void main() {
 // destination mark
 // ---------------------------------------------------------------------------------------------
 
-export const DECAL = { shadow: 0, ring: 1, zoc: 2, trail: 3, battle: 4, dest: 5 } as const;
+export const DECAL = { shadow: 0, ring: 1, zoc: 2, trail: 3, battle: 4, dest: 5, siege: 6, tremor: 7 } as const;
 
 export const DECAL_VERT = LUME_GLSL + ARMY_GLSL + /* glsl */ `
 attribute vec4 iA;   // x, z, radius km (trail: half-length), rotation (rad)
@@ -328,7 +332,7 @@ void main() {
   vec2 xz = c + vec2(l.x * cr - l.y * sr, l.x * sr + l.y * cr);
   vec2 ll = xzToLonLat(xz);
   vec3 world = vec3(xz.x, max(groundY(xz), 0.0) + 0.01 * uExaggeration, xz.y);
-  world = armyPull(world, iB.x < 0.5 || iB.x == 2.0 || iB.x == 4.0 ? 3.0 : 7.0);
+  world = armyPull(world, iB.x < 0.5 || iB.x == 2.0 || iB.x == 4.0 || iB.x > 5.5 ? 3.0 : 7.0);
   vQ = q;
   vLL = ll;
   vKmpp = kmpp;
@@ -420,6 +424,57 @@ void main() {
     // embers: sparse flickering coals across the field (night only)
     float coal = pow(max(0.0, sin(vQ.x * 31.0 + 1.7) * sin(vQ.y * 27.0 + 0.4)), 18.0) * (0.6 + 0.4 * sin(uAnimTime * 7.0 + vQ.x * 40.0));
     add = armyC(255., 150., 70.) * (wave * 1.0 + coal * (1.0 - smoothstep(0.3, 0.8, r)) * (1.0 - day) * 2.0);
+  } else if (type > 5.5 && type < 6.5) {
+    // siege camp (ring at r = 0.8): trampled earth, a dug trench inside it, campfires between the tents
+    // that blaze at night (bloom); p1 = tents, p3 (minimum px) unused
+    float n = 0.5 + 0.5 * sin(vQ.x * 17.0 + sin(vQ.y * 11.0)) * sin(vQ.y * 15.0 + 1.3);
+    float band = (1.0 - smoothstep(0.1, 0.2, abs(r - 0.8))) * (0.55 + 0.45 * n);
+    float trench = 1.0 - smoothstep(0.0, 0.012 + aa, abs(r - 0.64));
+    float stakes = trench * step(0.5, fract(ang * 60.0 / 6.2832));
+    a = max(band * 0.42, trench * 0.6);
+    rgb = mix(armyC(96., 72., 46.), armyC(58., 42., 30.), n);
+    rgb = mix(rgb, armyC(34., 24., 20.), trench);
+    rgb = mix(rgb, armyC(120., 86., 52.), stakes);
+    float N = max(vB.z, 1.0);
+    float sec = ang / 6.2832 * N;
+    float fi = floor(sec);
+    float fa = (fi + 0.5) / N * 6.2832;
+    vec2 fc = vec2(cos(fa), sin(fa)) * (0.8 + 0.06 * sin(fi * 3.7));
+    float d = length(vQ - fc) * vR / max(vKmpp, 1e-5); // px from the fire
+    float dk = length(vQ - fc) * vR;                  // km from the fire
+    float fl = 0.75 + 0.25 * sin(uAnimTime * 11.0 + fi * 7.1) * sin(uAnimTime * 7.3 + fi * 2.3);
+    float coal = 1.0 - smoothstep(0.0, max(0.12, vKmpp * 1.5), dk);
+    float halo = exp(-dk * dk / 0.25) + exp(-d * d / 30.0) * 0.6;
+    float night = 1.0 - day;
+    rgb = mix(rgb, armyC(40., 30., 26.), coal * 0.8);
+    a = max(a, coal * 0.8);
+    add = armyC(255., 150., 60.) * (coal * (0.5 + 2.2 * night) + halo * night * 0.8) * fl;
+  } else if (type > 6.5) {
+    // Tremor: cracks racing out from the centre, ripples of dust rolling over the ground, the cracks
+    // glowing hot while fresh; p1 = start (uAnimTime)
+    float since = uAnimTime - vB.y;
+    float reach = clamp(since * 0.55, 0.0, 1.0);
+    float life = 1.0 - smoothstep(4.0, 9.0, since);
+    float K = 9.0;
+    float w = ang / 6.2832 * K + 0.12 * sin(r * 23.0 + floor(ang / 6.2832 * K) * 3.0) + 0.06 * sin(r * 57.0);
+    float fw = abs(fract(w) - 0.5) * 2.0;
+    float crackW = (0.05 + aa * 4.0) * (1.0 - r * 0.7);
+    float crack = (1.0 - smoothstep(0.0, crackW, 1.0 - fw)) * step(r, reach) * step(0.05, r);
+    // a branch on every other crack
+    float wb = ang / 6.2832 * K * 2.0 + 0.3 * sin(r * 31.0);
+    float branch = (1.0 - smoothstep(0.0, crackW * 0.7, 1.0 - abs(fract(wb) - 0.5) * 2.0)) * step(0.35, r) * step(r, reach * 0.8);
+    float c2 = max(crack, branch * 0.8);
+    float ripple = 0.0;
+    for (int i = 0; i < 3; i++) {
+      float rr = fract(since * 0.45 - float(i) / 3.0);
+      ripple += (1.0 - smoothstep(0.0, 0.06 + aa, abs(r - rr))) * (1.0 - rr);
+    }
+    ripple *= step(since, 7.0);
+    float body = 1.0 - smoothstep(0.7, 1.0, r);
+    a = (max(c2 * 0.95, ripple * 0.35) + body * 0.08) * life;
+    rgb = mix(armyC(178., 150., 112.), armyC(30., 20., 18.), c2);
+    float hot = exp(-max(0.0, since - r * 1.8) * 0.6);
+    add = armyC(255., 120., 40.) * c2 * hot * (1.2 + 1.8 * (1.0 - day)) * life + armyC(220., 190., 140.) * ripple * 0.12 * life;
   } else {
     // destination of the route preview: a gold compass mark that rotates
     float since = uRealTime - vB.y;
@@ -616,7 +671,7 @@ void main() {
 // is raised
 // ---------------------------------------------------------------------------------------------
 
-export const FX = { dust: 0, spark: 1, smoke: 2, ring: 3, battleDust: 4, routDust: 5 } as const;
+export const FX = { dust: 0, spark: 1, smoke: 2, ring: 3, battleDust: 4, routDust: 5, foam: 6, stormCloud: 7, rain: 8, lightning: 9 } as const;
 
 export const FX_VERT = LUME_GLSL + ARMY_GLSL + /* glsl */ `
 attribute vec4 iA;   // x, z, lift (km), birth (uAnimTime s)
@@ -642,16 +697,27 @@ void main() {
   float size = mix(iC.x, iC.y, sqrt(life));
   float a;
   // routed: a thick, pale plume of road dust that reads from the regional zoom (floored in px on the CPU)
-  if (type < 0.5 || type > 3.5) a = smoothstep(0.0, 0.12, life) * pow(1.0 - life, 1.3) * (type > 4.5 ? 0.72 : type > 3.5 ? 0.38 : 0.6);
+  if (type > 5.5) {
+    // storm / sea: foam on the water, storm cloud puffs, rain streaks, lightning bolts
+    if (type < 6.5) a = smoothstep(0.0, 0.15, life) * (1.0 - life) * 0.55;
+    else if (type < 7.5) a = smoothstep(0.0, 0.2, life) * (1.0 - smoothstep(0.7, 1.0, life)) * 0.85;
+    else if (type < 8.5) a = (1.0 - life) * 0.5;
+    else a = step(0.5, fract(sin(floor(age * 30.0) * 12.9 + iC.w * 7.0) * 437.5)) * (1.0 - life) + (1.0 - life) * 0.3;
+  }
+  else if (type < 0.5 || type > 3.5) a = smoothstep(0.0, 0.12, life) * pow(1.0 - life, 1.3) * (type > 4.5 ? 0.72 : type > 3.5 ? 0.38 : 0.6);
   else if (type < 1.5) a = (1.0 - life) * (0.7 + 0.3 * sin(uAnimTime * 40.0 + iC.w * 50.0));
   else if (type < 2.5) a = smoothstep(0.0, 0.1, life) * (1.0 - life) * 0.6;
   else a = (1.0 - life);
   a *= 1.0 - g;
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-  if (type > 2.5 && type < 3.5) { right = vec3(1.0, 0.0, 0.0); up = vec3(0.0, 0.0, 1.0); y += 0.02 * uExaggeration; }
-  if (!(type > 2.5 && type < 3.5)) y += size * 0.7;
-  vec3 world = vec3(xz.x, y, xz.y) + (right * position.x + up * position.y) * size;
+  bool flatQ = (type > 2.5 && type < 3.5) || (type > 5.5 && type < 6.5);
+  if (flatQ) { right = vec3(1.0, 0.0, 0.0); up = vec3(0.0, 0.0, 1.0); y += 0.02 * uExaggeration; }
+  else if (type < 7.5 || type > 8.5) y += size * 0.7;
+  vec2 sq = position.xy;
+  if (type > 7.5 && type < 8.5) { sq.x *= 0.05; sq.y *= 1.0; up = vec3(0.0, 1.0, 0.0); }      // rain: a thin vertical streak
+  if (type > 8.5) { sq.x *= 0.35; sq.y = (sq.y + 1.0) * 0.5 * 2.0; up = vec3(0.0, 1.0, 0.0); y = max(groundY(xz), 0.0); } // bolt: ground to cloud
+  vec3 world = vec3(xz.x, y, xz.y) + (right * sq.x + up * sq.y) * size;
   world = armyPull(world, 6.0);
   vQ = position.xy;
   vLL = ll;
@@ -676,7 +742,36 @@ void main() {
   float day = daylightAt(vLL);
   float lightK = mix(0.35, 1.0, day);
   vec4 o;
-  if (vType < 0.5 || vType > 1.5 && vType < 2.5 || vType > 3.5) {
+  if (vType > 5.5) {
+    float day2 = daylightAt(vLL);
+    if (vType < 6.5) {
+      float m = pow(1.0 - smoothstep(0.0, 1.0, r), 1.4);
+      float a = m * vAlpha;
+      o = vec4(armyC(236., 244., 250.) * mix(0.4, 1.0, day2) * a, a);
+    } else if (vType < 7.5) {
+      // a dark painted storm cloud: slate body, a cold pale rim lit from above, flicker from within
+      float m = pow(1.0 - smoothstep(0.0, 1.0, r), 1.2);
+      float top = clamp(vQ.y * 0.5 + 0.5, 0.0, 1.0);
+      vec3 c = mix(armyC(30., 32., 44.), armyC(92., 94., 112.), top * top);
+      float flick = pow(max(0.0, sin(uAnimTime * 2.3 + vSeed * 40.0)), 40.0);
+      c += armyC(190., 200., 255.) * flick * 1.5;
+      float a = m * vAlpha;
+      o = vec4(c * mix(0.55, 1.0, day2) * a, a);
+    } else if (vType < 8.5) {
+      float m = 1.0 - smoothstep(0.6, 1.0, abs(vQ.y));
+      float a = m * vAlpha;
+      o = vec4(armyC(180., 196., 220.) * a, a * 0.8);
+    } else {
+      // the bolt: a jagged line from the cloud to the ground
+      float y = vQ.y;
+      float zig = 0.35 * sin(y * 9.0 + vSeed * 20.0) + 0.2 * sin(y * 23.0 + vSeed * 50.0) + 0.1 * sin(y * 61.0);
+      float d = abs(vQ.x - zig * (0.6 + 0.4 * y));
+      float core = exp(-d * d * 900.0);
+      float halo = exp(-d * d * 30.0) * 0.35;
+      vec3 c = armyC(235., 230., 255.) * (core * 6.0 + halo * 1.5);
+      o = vec4(c * vAlpha, 0.0);
+    }
+  } else if (vType < 0.5 || vType > 1.5 && vType < 2.5 || vType > 3.5) {
     // a soft round puff, denser in the middle, lit from the key light side
     float m = pow(1.0 - smoothstep(0.0, 1.0, r), 1.6);
     float lit = 0.8 + 0.25 * dot(normalize(vec2(-0.6, 0.6)), vQ);

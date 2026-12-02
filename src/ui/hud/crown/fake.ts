@@ -24,6 +24,7 @@ import {
   type Order,
   type OrderResult,
   type PeaceOffer,
+  type SiegeInfo,
   type PolityId,
   type PolityInfo,
   type RealmEconomy,
@@ -34,8 +35,8 @@ import {
 import type { SimHud } from "../simHud";
 import type { CrownFeed, CrownStore } from "./crownStore";
 
-export type FakeStage = "ceremony" | "ruling" | "army" | "route" | "battle" | "peace" | "heir" | "extinct";
-const STAGES: readonly FakeStage[] = ["ceremony", "ruling", "army", "route", "battle", "peace", "heir", "extinct"];
+export type FakeStage = "ceremony" | "ruling" | "army" | "route" | "battle" | "peace" | "heir" | "extinct" | "siege" | "wars";
+const STAGES: readonly FakeStage[] = ["ceremony", "ruling", "army", "route", "battle", "peace", "heir", "extinct", "siege", "wars"];
 
 export function fakeRequested(): boolean {
   if (typeof window === "undefined") return false;
@@ -169,7 +170,7 @@ export class FakeCrown implements CrownFeed {
       maoDeObraMax: 6100,
       autoridade: 62,
       autoridadeNet: 0.9,
-      lume: 14,
+      lume: 42,
       lumeIncome: 1.2,
       upkeep: 37,
       armies: 2,
@@ -196,9 +197,25 @@ export class FakeCrown implements CrownFeed {
         score: 18,
         weariness: [0.18, 0.31],
         battles: 2,
-        occupiedPop: [0, 0],
+        occupiedPop: [s === "siege" || s === "wars" ? 4200 : 0, 0],
         mode: "real",
       },
+      ...(s === "wars"
+        ? [
+            {
+              id: 2,
+              name: `Guerra de Lano contra ${p.shortName}`,
+              attackers: [9998],
+              defenders: [p.id],
+              startDay: this.day - 900,
+              score: 34,
+              weariness: [0.22, 0.47] as [number, number],
+              battles: 5,
+              occupiedPop: [6100, 1800] as [number, number],
+              mode: "real" as const,
+            },
+          ]
+        : []),
     ];
     this.offers =
       s === "peace" ? [{ id: 1, warId: 1, from: e.id, to: p.id, terms: "white", day: this.day, expiresDay: this.day + 60 }] : [];
@@ -314,10 +331,36 @@ export class FakeCrown implements CrownFeed {
       realm: this.realm ? { ...this.realm } : null,
       armies,
       battles: this.battle ? [{ ...this.battle, log: [...this.battle.log], attacker: { ...this.battle.attacker }, defender: { ...this.battle.defender } }] : [],
-      sieges: [],
+      sieges: this.stageName === "siege" && this.player && this.enemy ? [this.fakeSiege()] : [],
       wars: this.wars.map((w) => ({ ...w })),
       peaceOffers: [...this.offers],
     });
+  }
+
+  /** M2a-2 siege card fake: our host has invested the enemy capital for 40 days. */
+  private fakeSiege(): SiegeInfo {
+    const e = this.enemy!;
+    const p = this.player!;
+    return {
+      id: 1,
+      warId: 1,
+      settlementId: 77,
+      settlementName: e.short,
+      lon: e.lon,
+      lat: e.lat,
+      stage: 3,
+      besiegerPolity: p.id,
+      defenderPolity: e.id,
+      armyIds: [1],
+      startDay: this.day - 40,
+      wallHp: 26,
+      wallHpMax: 60,
+      garrison: 820,
+      garrisonMax: 1500,
+      foodDays: 38,
+      state: "investing",
+      progress: 0.46,
+    };
   }
 
   /** One game day: marches advance, the battle fights a day every day. */

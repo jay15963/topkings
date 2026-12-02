@@ -27,7 +27,9 @@
  * glowing fissure, the stamp's ink front spreading over the merged basin.
  * M2a: the player's realm wears a thin gold-leaf inner border (a hair inside its ink line and its coast,
  * catching the light); shared borders of two realms at war become a vermilion front: a wider ink stroke
- * with embers drifting along it, a slow breathing glow and a scorched band on both banks. Emissive parts are computed in
+ * with embers drifting along it, a slow breathing glow and a scorched band on both banks. M2a-2: occupied
+ * land wears bold diagonal stripes in the occupier's colour (tSimOccupation, ./occupation.ts) with a wet
+ * shimmer when newly taken; ravaged land is desaturated and scorched. Emissive parts are computed in
  * politicalAlbedo and added in politicalLit (shared through file-scope globals).
  */
 const PL_DIST_KM = "600.0";
@@ -169,10 +171,11 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
   vec2 f = p - ip;
   ivec2 i0 = ivec2(ip);
 
-  float ow[4]; float bw[4]; float wt[4]; float ct[4]; int fl[4]; vec4 bb[4];
+  float ow[4]; float bw[4]; float wt[4]; float ct[4]; int fl[4]; vec4 bb[4]; vec4 oc[4];
   for (int k = 0; k < 4; k++) {
     ivec2 c = plWrapCell(i0 + ivec2(k & 1, k >> 1));
     vec4 fv = texelFetch(tSimField, c, 0);
+    oc[k] = uOccupation > 0.5 ? texelFetch(tSimOccupation, c, 0) : vec4(0.0);
     ow[k] = floor(fv.r * 255.0 + 0.5) + 256.0 * floor(fv.g * 255.0 + 0.5);
     ct[k] = fv.b;
     fl[k] = int(fv.a * 255.0 + 0.5);
@@ -199,7 +202,7 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     }
     if (bestD > 2.2) return col;
     for (int k = 0; k < 4; k++) {
-      ow[k] = bestO; ct[k] = bestF.b; fl[k] = int(bestF.a * 255.0 + 0.5); bb[k] = bestB;
+      ow[k] = bestO; ct[k] = bestF.b; fl[k] = int(bestF.a * 255.0 + 0.5); bb[k] = bestB; oc[k] = vec4(0.0);
       wt[k] = 0.25; bw[k] = 0.25;
     }
     sumW = 1.0;
@@ -344,6 +347,71 @@ vec3 politicalAlbedo(vec3 col, vec2 ll, vec2 xz, float kmpp, float land) {
     float wet = ia.g * ia.g;
     float waterCut = plWaterK(C) * (0.35 + 0.65 * closeK);
     col = plWash(col, C, a, max(pool, 0.7 * minEdge), rim * (0.6 + 0.8 * grain), wet, waterCut);
+
+    // ---- M2a-2 ravaged land (FIELD_FLAG.ravaged = 128; dev fake: occupation A bit 1): desaturated and
+    // scorched — grey ash glaze, burnt blotches feathered by world noise, a faint ember breath ----
+    float rav = 0.0;
+    for (int k = 0; k < 4; k++) {
+      int oa = int(oc[k].a * 255.0 + 0.5);
+      rav += ow[k] == top && (plFlag(fl[k], 128) > 0.0 || (oa & 2) != 0) ? wt[k] : 0.0;
+    }
+    rav = smoothstep(0.25, 0.75, rav / max(topW, 1e-4) + 0.25 * (worldFbm(xz, 1.0, 601) - 0.5));
+    if (rav > 0.0) {
+      float rk = rav * vis * shore;
+      vec3 ash = vec3(tkLuma(col));
+      float scorch = smoothstep(0.45, 0.75, worldFbm(xz, 3.0, 607) + 0.25 * worldNoise(xz, 6.0, 611));
+      col = mix(col, ash * vec3(0.92, 0.86, 0.80), 0.7 * rk);
+      col = mix(col, srgb2lin(vec3(0.16, 0.11, 0.08)), scorch * 0.55 * rk);
+      float eb = 0.5 + 0.5 * sin(uAnimTime * 1.6 + worldNoise(xz, 2.0, 613) * 6.2832);
+      plEmit += vec3(1.0, 0.33, 0.08) * scorch * smoothstep(0.6, 1.0, eb) * 0.06 * rk;
+    }
+
+    // ---- M2a-2 occupation: bold diagonal stripes in the occupier's colour over the owner's wash ----
+    float occW = 0.0; float occId = 0.0; float occBest = 0.0; vec4 occTx = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+      float oid = floor(oc[k].r * 255.0 + 0.5) + 256.0 * floor(oc[k].g * 255.0 + 0.5);
+      if (oid <= 0.0 || oid == ow[k] || ow[k] != top) continue;
+      occW += wt[k];
+      if (wt[k] > occBest) { occBest = wt[k]; occId = oid; occTx = oc[k]; }
+    }
+    occW /= max(topW, 1e-4);
+    if (occId > 0.0) {
+      float ok = smoothstep(0.38, 0.62, occW + 0.22 * (worldNoise(xz, 0.8, 617) - 0.5)) * vis * shore;
+      vec3 Co = plColLin(occId);
+      Co *= 0.82;   // laid as a denser ink of the occupier's own swatch (no chroma boost: ochre stays ochre)
+      // world-anchored bold stripes (~14 px apart, ~40 % duty, power-of-two spacing crossfaded so they never
+      // swim on zoom) on the other diagonal than the contested hatch, with a slight hand wobble
+      vec2 hx = xz + (vec2(worldNoise(xz, 3.0, 619), worldNoise(xz, 3.0, 623)) - 0.5) * 2.0 * kmpp;
+      float sl = log2(max(14.0 * kmpp, 1e-3));
+      float sl0 = floor(sl);
+      float su = (hx.x + hx.y) * 0.7071;
+      float st = 0.0;
+      for (int k = 0; k < 2; k++) {
+        float sp = exp2(sl0 + float(k));
+        float q = abs(fract(su / sp) - 0.5) * 2.0;                       // 0 stripe centre … 1 gap centre
+        float aa = clamp(1.2 * kmpp / sp, 0.02, 0.3);
+        st += (1.0 - smoothstep(0.4 - aa, 0.4 + aa, q)) * (k == 0 ? 1.0 - (sl - sl0) : sl - sl0);
+      }
+      st *= 0.8 + 0.2 * worldNoise(xz, 7.0, 629);                      // dry-brush density along the stroke
+      // pigment laid as paint, not a hue shift: keeps the occupier's own colour (ochre stays ochre), with
+      // the terrain's relief showing through
+      float lum = tkLuma(col);
+      vec3 striped = Co * mix(0.8, 1.1, clamp(lum / max(tkLuma(Co), 0.02), 0.0, 1.0));
+      col = mix(col, striped, st * ok * 0.82);
+      // between the stripes a faint glaze of the occupier, so the patch reads at Atlas zoom
+      col = mix(col, Co * 0.9, 0.12 * ok * (1.0 - st));
+      // a thin ink rim where the occupied patch ends
+      float rimO = ok * (1.0 - ok) * 4.0;
+      col = mix(col, ink, 0.25 * rimO);
+      // newly occupied: a wet shimmer runs along the stripes for ~3 s
+      int oa = int(occTx.a * 255.0 + 0.5);
+      if ((oa & 1) != 0) {
+        float age = mod(uAnimTime * 8.0 - floor(occTx.b * 255.0 + 0.5) + 512.0, 256.0) / 8.0;
+        float fr = 1.0 - smoothstep(0.0, 3.0, age);
+        float sweep = 0.5 + 0.5 * sin((xz.x - xz.y) / max(kmpp * 22.0, 1e-3) - uAnimTime * 5.0);
+        plEmit += (Co * 0.9 + vec3(0.25, 0.2, 0.1)) * st * ok * fr * (0.35 + 0.65 * sweep) * 0.9;
+      }
+    }
 
     // ---- contested hatch ----
     float hatch = plHatch(xz + (vec2(worldNoise(xz, 4.0, 461), worldNoise(xz, 4.0, 463)) - 0.5) * 6.0 * kmpp, kmpp);

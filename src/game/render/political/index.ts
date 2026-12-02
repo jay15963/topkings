@@ -21,6 +21,7 @@ import { FakePolitics, pickFakeWars, type FakeWarState } from "./fake";
 import { TransferFxLayer } from "./fx";
 import { inputFromSnapshot, type PoliticalInput } from "./input";
 import { Labels } from "./labels";
+import { fakeOccupation, OccupationPlane } from "./occupation";
 import { Palette } from "./palette";
 import { CRACK_SECONDS, PoliticalPasses, SLOTS, SLOT_TAIL, STAMP_SECONDS, WET_SECONDS, type SlotState } from "./passes";
 
@@ -123,6 +124,11 @@ class PoliticalLayer implements RenderLayer {
   private fakeWar: FakeWarState | null = null;
   private warOverride: FakeWarState | null = null;
   private warStamp = "";
+  /** M2a-2: occupation plane (tSimOccupation), the last snapshot buffer seen, the fake's stamp. */
+  private occ = new OccupationPlane();
+  private occSrc: Uint16Array | null = null;
+  private occFakeStamp = "";
+  private sinceOccFake = 1e9;
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -224,6 +230,11 @@ class PoliticalLayer implements RenderLayer {
       this.lastVersion = sim.version;
       input = inputFromSnapshot(sim.snapshot);
       if (sim.snapshot.wars) this.wars = sim.snapshot.wars;
+      const occ = sim.snapshot.occupation;
+      if (occ && occ !== this.occSrc && !this.warFake && !this.warOverride) {
+        this.occSrc = occ;
+        this.occ.set(occ, u.uAnimTime.value);
+      }
       const fog = sim.snapshot.fog;
       if (fog && fog.length === SIM_W * SIM_H) {
         if (!this.fog) this.fog = new Uint8Array(SIM_W * SIM_H);
@@ -254,6 +265,12 @@ class PoliticalLayer implements RenderLayer {
     }
 
     this.syncWar();
+    this.syncFakeOccupation(f.dt);
+    this.occ.update(t);
+    if (this.occ.active) {
+      u.tSimOccupation.value = this.occ.texture;
+      u.uOccupation.value = 1;
+    }
 
     // expire transfer slots
     let slotsActive = false;
@@ -409,6 +426,19 @@ class PoliticalLayer implements RenderLayer {
     this.palette.setWar(player, pairs, this.u.uAnimTime.value);
   }
 
+  /** `?warfake=1` / debug override: fake occupation + ravaged land behind the fronts (rebuilt ~every 6 s). */
+  private syncFakeOccupation(dt: number): void {
+    const src = this.warOverride ?? (this.warFake ? this.fakeWar : null);
+    if (!src || !this.hasData) return;
+    this.sinceOccFake += dt;
+    const stamp = `${src.player}|${src.pairs.map((p) => p.join(":")).join(",")}`;
+    if (stamp === this.occFakeStamp && this.sinceOccFake < 6) return;
+    this.occFakeStamp = stamp;
+    this.sinceOccFake = 0;
+    const { occ, rav } = fakeOccupation(this.fields[this.cur].image.data as Uint8Array, src.pairs);
+    this.occ.set(occ, this.u.uAnimTime.value, rav);
+  }
+
   /**
    * Culture-tagged copy of the current field for the Culturas mode: R/G owner and A flags as-is plus bits
    * core|frontier (6, never set together by the sim), B = index (1..255) of the minority culture on that cell (its culture is not the owner's), 0 none.
@@ -530,6 +560,10 @@ class PoliticalLayer implements RenderLayer {
     u.tPoliticalA.value = this.originals.tPoliticalA.value;
     u.tPoliticalB.value = this.originals.tPoliticalB.value;
     u.uPolitical.value = 0;
+    if (u.tSimOccupation.value === this.occ.texture) {
+      u.uOccupation.value = 0;
+    }
+    this.occ.dispose();
     for (const t of this.fields) t.dispose();
     this.cultTex.dispose();
     this.passes.dispose();

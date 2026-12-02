@@ -529,6 +529,21 @@
   transform: scale(0.94);
 }
 
+.chip[data-picking] {
+  color: #4d360f;
+  background: linear-gradient(180deg, #f6d98a, #d4a94a);
+  animation: chipPick 0.9s ease-in-out infinite;
+}
+
+@keyframes chipPick {
+  50% {
+    box-shadow:
+      0 0 0 2px #f6d98a,
+      0 0 0 3.5px #4d360f,
+      0 0 18px rgba(246, 217, 138, 0.9);
+  }
+}
+
 .chip[data-on] {
   color: #fff3c4;
   background: linear-gradient(180deg, #2c4fb0, #182f73);

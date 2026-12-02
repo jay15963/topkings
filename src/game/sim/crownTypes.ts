@@ -352,6 +352,8 @@ export interface SiegeInfo {
   state: SiegeState;
   /** 0..1 toward the fall (render: tent ring tightening). */
   progress: number;
+  /** Prodígio cast on this siege (render-armies: Tremor ripple/cracks over the town). Optional, additive. */
+  prodigy?: ProdigyKind | null;
 }
 
 /**
@@ -494,6 +496,8 @@ export interface DynastyInfo {
    */
   heirChoices?: PolityId[];
   heirUntil?: number;
+  /** M2a-3 "Delegar o reino": the AI runs the realm (toggle via the `delegateRealm` order). */
+  realmDelegated?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -536,7 +540,9 @@ export type Order =
   | { kind: "offerPeace"; polityId: PolityId; warId: WarId; terms: PeaceTerms }
   | { kind: "answerPeace"; polityId: PolityId; offerId: PeaceOfferId; accept: boolean }
   // ---- economy ----
-  | { kind: "setFocus"; polityId: PolityId; settlementId: SettlementId; focus: SettlementFocus };
+  | { kind: "setFocus"; polityId: PolityId; settlementId: SettlementId; focus: SettlementFocus }
+  // ---- M2a-3 "Delegar o reino": the war AI runs the whole realm (strategy, hosts, letters) while the player watches ----
+  | { kind: "delegateRealm"; polityId: PolityId; delegated: boolean };
 
 export type OrderKind = Order["kind"];
 

@@ -12,13 +12,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { TimeController } from "@/game/time/TimeController";
-import { TERRAIN, type BattleInfo, type BattleSide, type FlagSpec } from "@/game/sim/types";
+import { PRODIGY_LABEL, TERRAIN, type BattleInfo, type BattleSide, type FlagSpec } from "@/game/sim/types";
 import Flag from "../flags/Flag";
 import { haptic, prefersReducedMotion } from "../hudStore";
 import { attachSimHud, useSimWorld } from "../simHud";
 import { type CrownStore, useCrownData, useCrownView } from "./crownStore";
 import { fmtK } from "./format";
 import { battleSpot, cameraOf, frameAt, screenOfApprox } from "./frame";
+import { ProdigyButtons } from "./WarSheets";
 import styles from "./BattleCard.module.css";
 
 export interface BattleCardProps {
@@ -320,6 +321,17 @@ export default function BattleCard({ bus, store, time }: BattleCardProps) {
             Recuar
           </button>
           {!canDecide && mine && !mine.retreating && <span className={styles.wait}>{b.act === 1 ? "As decisões abrem no 2º dia" : "O desfecho se decide"}</span>}
+          {mine && !mine.retreating && (
+            <div className={styles.prodigyRow}>
+              {mine.prodigy ? (
+                <span className={styles.committed} role="status">
+                  {PRODIGY_LABEL[mine.prodigy]} lançada
+                </span>
+              ) : (
+                <ProdigyButtons bus={bus} store={store} battleId={b.id} kinds={["tormenta", "tremor"]} />
+              )}
+            </div>
+          )}
         </div>
       )}
     </aside>

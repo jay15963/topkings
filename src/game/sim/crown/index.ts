@@ -89,6 +89,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   const reach = new MarchReach(sh);
   let log: OrderRecord[] = [];
   let bot = false;
+  /** M2a-3 "Delegar o reino": the AI runs the player's realm through the unlogged AI path (forPlayer). */
+  let realmDelegated = false;
   let botQueue: Order[] = [];
   let botSeq = BOT_SEQ0;
   let borderSet = new Set<number>();
@@ -123,6 +125,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     },
     get bot() {
       return bot;
+    },
+    get realmDelegated() {
+      return realmDelegated && !bot && !!playerPolity();
     },
     get playerPolity() {
       return playerPolity();
@@ -267,6 +272,13 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         if (!Number.isFinite(order.toLon) || !Number.isFinite(order.toLat)) return rej("invalid");
         // sim-war owns the terrain checks (open sea, unplayable cell, ≤ 400 km) and sets the target.
         return ctx.war.applyOrder(order, day);
+      }
+      case "delegateRealm": {
+        // Only the player toggles it; the AI never hands its realm to anyone.
+        if (!byPlayer || typeof order.delegated !== "boolean") return rej("invalid");
+        realmDelegated = order.delegated;
+        sh.dirtyPolities();
+        return OK;
       }
       case "declareWar":
         return declareWar(order.polityId, order.targetId, day, byPlayer, order);
@@ -485,6 +497,10 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         const r = dyn.rec;
         if (r && r.status === "choosing") botQueue.push({ kind: "nameHouse", polityId: r.polityId, index: 0 });
         for (const o of dip.offers) if (o.to === p && o.day < day) botQueue.push({ kind: "answerPeace", polityId: p, offerId: o.id, accept: dip.aiAccepts(o, day) });
+      } else if (realmDelegated && p) {
+        // Delegated realm: the AI answers the letters (unlogged AI path, deterministic: the toggle is logged).
+        for (const o of dip.offers.slice())
+          if (o.to === p && o.day < day) applyAi({ kind: "answerPeace", polityId: p, offerId: o.id, accept: dip.aiAccepts(o, day) }, day, true);
       }
       ai.daily(day);
     },
@@ -500,6 +516,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       }
       lodUpgrade(day);
       ai.monthly(day);
+      // A delegated realm answers its own letters: no fixed pause for them.
+      if (realmDelegated && !bot) dip.decisionPending = false;
     },
 
     yearly(day) {
@@ -520,6 +538,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     dynasty: () => {
       const info = dyn.info();
       const p = playerPolity();
+      if (info && realmDelegated) info.realmDelegated = true;
       if (!info || !p || reach.from !== p || !reach.days.size) return info;
       // Option (b) (§12): realms within WAR_REACH_DAYS of march, for the diplomacy list ("a N dias de
       // marcha"). Additive view field (not in DynastyInfo yet: the lead adds it to crownTypes).
@@ -535,6 +554,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       h = dip.checksum(h);
       h = fnvWord(h, borderDay | 0);
       h = fnvWord(h, borderPart);
+      if (realmDelegated) h = fnvWord(h, 0xde1e);
       return ai.checksum(h);
     },
 
@@ -554,6 +574,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           stats,
           lastMen: [...lastMen].sort((a, b) => a[0] - b[0]),
           reach: reach.save(),
+          realmDelegated,
         });
       },
       load(r) {
@@ -570,7 +591,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           stats: CrownStats;
           lastMen?: [number, [number, number]][];
           reach?: { from: number; day: number; days: [number, number][] };
+          realmDelegated?: boolean;
         }>(r);
+        realmDelegated = !!s.realmDelegated;
         borderDay = s.borderDay;
         borderPart = s.borderPart;
         borderAcc = new Set(s.borderAcc);
