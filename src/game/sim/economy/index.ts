@@ -1070,9 +1070,13 @@ export function createEconomy(parts: EconParts = {}) {
     // COURT_CAP_MONTHS; below COURT_CAP_MONTHS the court also never makes the month negative (a newly
     // chosen realm starts in the black). Far realms book mo months at once.
     const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
+    // The court scales with the realm's whole income (§6b "proporcionais à renda"): the booked lines plus
+    // the Tesouro inflows outside them (crown workshop profit, tribute and plunder).
+    const incC = inc + (r.coroaCur + r.saqueCur) / mo;
     const tNow = d.treasury(r.id);
     let pomp = 0;
-    if (tNow > 0 && inc > 0) {
+    if (tNow > 0 && incC > 0) {
+      const inc = incC;
       const m = tNow / inc;
       const fill = m <= COURT_FLOOR_MONTHS ? 0 : m < COURT_LOW_MONTHS ? (m - COURT_FLOOR_MONTHS) / (COURT_LOW_MONTHS - COURT_FLOOR_MONTHS) : 1;
       let want = COURT_SHARE * inc * fill;
@@ -1088,7 +1092,7 @@ export function createEconomy(parts: EconParts = {}) {
       if (want > cap * inc) want = cap * inc;
       want -= r.corteCur;
       if (m < COURT_CAP_MONTHS) {
-        const preNet = inc - (subs + b.expense.exercito + r.obrasCur + b.expense.tratados + r.corteCur);
+        const preNet = incC - (subs + b.expense.exercito + r.obrasCur + b.expense.tratados + r.corteCur);
         if (want > preNet) want = preNet;
       }
       if (want > 0) pomp = want * mo;
@@ -1153,8 +1157,20 @@ export function createEconomy(parts: EconParts = {}) {
     const b = r.budget;
     h.day[i] = day;
     h.treasury[i] = d.treasury(r.id);
-    h.income[i] = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
-    h.expense[i] = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
+    // Whole month, as the Orçamento donuts show it: the fixed lines plus budget.extra (crown workshops,
+    // plunder, orders, the unbooked rest), so income − expense = net = the Tesouro's real move.
+    let hi = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
+    let he = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
+    const x = b.extra;
+    if (x) {
+      hi += x.coroa + x.saques;
+      if (x.ordens < 0) hi -= x.ordens;
+      else he += x.ordens;
+      if (x.outras > 0) hi += x.outras;
+      else he -= x.outras;
+    }
+    h.income[i] = hi;
+    h.expense[i] = he;
     for (let c = 0; c < 3; c++) {
       h.strataPop[i * 3 + c] = r.strataPop[c];
       h.sol[i * 3 + c] = r.sol[c];
@@ -1669,7 +1685,7 @@ export function createEconomy(parts: EconParts = {}) {
     [s.sid, s.pol, s.stock, s.produced, s.consumed, new Uint8Array(s.lotBuilding.buffer, s.lotBuilding.byteOffset, s.lotBuilding.length), s.lotLevel, s.lotMethod, s.lotDeposit, s.lotStaff, s.lotEff, s.lotProfit, s.lotBuild, s.lotOwner, s.strataShare, s.sol, s.wage, s.savings, s.employed, s.instrucao, s.obraCap, s.feira, s.famine, s.mark] as const;
 
   const codec: StateCodec = {
-    version: 4,
+    version: 5,
     save(w: StateWriter) {
       w.i32(st.cap);
       w.i32(st.n);
@@ -1712,6 +1728,12 @@ export function createEconomy(parts: EconParts = {}) {
         // v4: the court share (realmMonth) reads this month's obras/corte already paid, so they are state.
         w.f64(r.obrasCur);
         w.f64(r.corteCur);
+        // v5: the court's income base reads the month's crown-workshop profit and plunder (state now);
+        // orders and the previous Tesouro keep the view's extra lines exact across a resume.
+        w.f64(r.coroaCur);
+        w.f64(r.saqueCur);
+        w.f64(r.ordemCur);
+        w.f64(r.tPrev);
         // budget.extra is view only (it reads unsaved month accumulators): saved without it, net without it.
         w.str(JSON.stringify(savedBudget(r)));
       }
@@ -1777,6 +1799,10 @@ export function createEconomy(parts: EconParts = {}) {
         r.comCur = rd.f64();
         r.obrasCur = rd.f64();
         r.corteCur = rd.f64();
+        r.coroaCur = rd.f64();
+        r.saqueCur = rd.f64();
+        r.ordemCur = rd.f64();
+        r.tPrev = rd.f64();
         r.budget = JSON.parse(rd.str()) as BudgetView;
         r.budget.extra = { coroa: 0, saques: 0, ordens: 0, outras: 0 };
         r.baseNet = r.budget.net;

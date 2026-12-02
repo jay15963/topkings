@@ -183,8 +183,8 @@ function Overview({ store, s }: { store: EconStore; s: EconSnapshot }) {
     <div className={styles.grid2}>
       <div className={styles.kpis}>
         <Kpi label="Tesouro Real" value={fmtMoney(s.treasury)} spark={h?.treasury.subarray(0, n)} color="#c99a2e" />
-        <Kpi label="Receita / mês" value={fmtMoney(sum(s.budget?.income))} spark={h?.income.subarray(0, n)} color="#3f7a3a" />
-        <Kpi label="Despesa / mês" value={fmtMoney(sum(s.budget?.expense))} spark={h?.expense.subarray(0, n)} color="#a8321e" />
+        <Kpi label="Receita / mês" value={fmtMoney(s.budget ? itemsTotal(incomeItems(s.budget)) : 0)} spark={h?.income.subarray(0, n)} color="#3f7a3a" />
+        <Kpi label="Despesa / mês" value={fmtMoney(s.budget ? itemsTotal(expenseItems(s.budget)) : 0)} spark={h?.expense.subarray(0, n)} color="#a8321e" />
         <Kpi label="População" value={fmtNum(pop)} />
         <Kpi label="Padrão de vida" value={`${sol.toFixed(1).replace(".", ",")} / 10`} meter={sol / 10} />
         <Kpi label="Instrução" value={`${Math.round(s.instrucao * 100)}%`} meter={s.instrucao} spark={h?.instrucao.subarray(0, n)} color="#5d7fa3" />
@@ -235,11 +235,6 @@ function Overview({ store, s }: { store: EconStore; s: EconSnapshot }) {
       </Card>
     </div>
   );
-}
-
-function sum(o: object | undefined): number {
-  if (!o) return 0;
-  return Object.values(o).reduce((a: number, b) => a + (b as number), 0);
 }
 
 function Kpi({ label, value, spark, color, meter }: { label: string; value: string; spark?: ArrayLike<number>; color?: string; meter?: number }) {
@@ -802,7 +797,7 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
           fmt={fmtMoney}
           xLabel={monthLabel(store)} tail={store.range}
         />
-        <p className={styles.muted}>A pilha toda é a receita do mês; o verde é o que sobra para o Tesouro.</p>
+        <p className={styles.muted}>A pilha toda é a receita do mês, com as oficinas da Coroa e os saques; o verde é o que sobra para o Tesouro.</p>
       </Card>
       {b && (
         <>

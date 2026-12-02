@@ -1114,11 +1114,11 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       else if (mul > PRICE_MAX_MUL) mul = PRICE_MAX_MUL;
       price[o + g] += PRICE_SMOOTH * (BASE_PRICE[g] * mul - price[o + g]);
     }
+    const pf = price.subarray(o, o + G);
     for (let k = memStart[f]; k < memStart[f + 1]; k++) {
       const r = memR[k];
       if (r && r.feira === f) {
-        const rp = r.price;
-        for (let g = 0; g < G; g++) rp[g] = price[o + g];
+        r.price.set(pf);
       }
     }
   }
@@ -1277,6 +1277,8 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
         if (g < 0) break;
         gap[g] = 0;
         let q = capLeft * (gv < 0.6 ? gv / 0.6 : 1) * NET_SHARE;
+        // q only shrinks below: a pick too small already skips the members' scan.
+        if (q < 0.05) continue;
         const s = surplus(e, g, rs);
         if (q > s) q = s;
         if (q < 0.05) continue;
