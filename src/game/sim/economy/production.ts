@@ -72,6 +72,14 @@ export interface EconCoreCtx {
   events: EconEvent[];
   /** True once the Silêncio fell (blocks preSilence methods and pre-Silence boosts). */
   silenced: boolean;
+  /**
+   * M5 Orçamento por setor multipliers of the settlement's realm (budget.ts; 1 = default 60 %):
+   * construction pace, crown building upkeep, Instrução rate and target. Optional: absent = 1.
+   */
+  buildPace?: number;
+  obrasMul?: number;
+  eduRate?: number;
+  eduTarget?: number;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1041,7 +1049,7 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
       // month, paid in money from the Tesouro (roofs, walls, wardens), whether the lot earns or not.
       if (level > 0 && st.lotBuild[li] <= 0) {
         const costM = crownUpkeepOf(b);
-        if (costM > 0) fiscal.pay(polity, "obras", costM * level);
+        if (costM > 0) fiscal.pay(polity, "obras", costM * level * (ctx.obrasMul ?? 1));
       }
     } else {
       const sv = so + owner;

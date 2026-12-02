@@ -60,7 +60,7 @@ import { clamp, compassPt, fnv, kmBetween, offsetKm, wrapDLon, dcosDeg, dlog, ds
 import { colonyFlag, flagHash, kinFlag, newFlag, rebelFlag, unionFlag, withTotemic, type FlagEnv } from "./flags";
 import { applyChanges, createRootLanguage, personName, rootSeedFor, soundChangeLabel, splitLanguage, word, type LangRec } from "./lang";
 import type { Culture, LineageStats, NascenteRec, Nume, Polity, Settlement } from "./model";
-import { composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName, vb, withArticle, yearPhrase, type ComposedName, type NameStyle } from "./naming";
+import { acceptableRoot, colonyRoot, composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName, vb, withArticle, yearPhrase, type ComposedName, type NameStyle } from "./naming";
 import * as T from "./tuning";
 
 const DAYS_PER_YEAR = 365;
@@ -633,18 +633,18 @@ export class SocietyEngine {
     nume?: number;
   }): Polity {
     const id = this.nextPolity++;
-    // Names stay unique on the map: a root (or "Nova <root>" for colonies) worn by another living
+    // Names stay unique on the map: a root (a colony's root is its whole short name) worn by another living
     // polity, or once worn by another lineage, is replaced by a fresh word of the culture's
     // language. Heirs (ordinal ≥ 2) keep their house's name on purpose ("Segundo Reino de …")
     // unless another living polity (not the falling mother) still wears it.
     const lineageId = o.parent ? o.parent.lineage : id;
     const heir = (o.ordinal ?? 0) >= 2;
     const lang = this.cultureById.get(o.culture)?.lang;
-    if (lang && this.nameTaken(o.root, o.style, lineageId, heir ? o.parent : null)) {
+    if (lang && (this.nameTaken(o.root, o.style, lineageId, heir ? o.parent : null) || !acceptableRoot(o.root))) {
       o.ordinal = 0;
       for (let k = 0; k < 6; k++) {
         o.root = word(lang, `p:${id}:${k}`);
-        if (!this.nameTaken(o.root, o.style, lineageId, null)) break;
+        if (!this.nameTaken(o.root, o.style, lineageId, null) && acceptableRoot(o.root)) break;
       }
     }
     const nearPt = o.near ?? (o.parent?.capital ? { lon: o.parent.capital.lon, lat: o.parent.capital.lat } : null);
@@ -658,7 +658,7 @@ export class SocietyEngine {
     const color = pickColor(o.rng, o.colorBase, o.hue[0], o.hue[1], neighbours);
     const variant = o.rng.int(0, 3);
     const ordinal = o.ordinal ?? 0;
-    const n = composeName(o.root, o.stage, o.style, variant, ordinal);
+    const n = composeName(o.root, o.stage, o.style, variant, ordinal, yearOf(o.day));
     const cult = this.cultureById.get(o.culture);
     const p: Polity = {
       id,
@@ -793,23 +793,51 @@ export class SocietyEngine {
   }
 
   /** Would `root` (in `style`) repeat the short name of another living polity or another lineage? */
-  private nameTaken(root: string, style: NameStyle, lineage: number, except: Polity | null): boolean {
-    const sn = style === "colony" && !root.startsWith("Nova ") ? `Nova ${root}` : root;
+  private nameTaken(root: string, _style: NameStyle, lineage: number, except: Polity | null): boolean {
+    const sn = root;
     const owner = this.shortLineage.get(sn);
     if (owner !== undefined && owner !== lineage) return true;
     for (const q of this.alive) if (!q.died && q !== except && short(q) === sn) return true;
     return false;
   }
 
+  /** A colony's short name from its mother's root and the site (GDD §6c: no generic "Nova X"). */
+  private colonyRootAt(m: Polity, cell: number, lon: number, lat: number, srcCoastal: boolean): string {
+    const g = this.world.grid;
+    const t = g.terrain[cell];
+    const cap = m.capital ?? { lon, lat };
+    const dLon = wrapDLon(lon - cap.lon);
+    const dLat = lat - cap.lat;
+    const lang = this.cultureById.get(m.culture)!.lang;
+    const id = this.nextPolity;
+    return colonyRoot(
+      m.root,
+      () => word(lang, `p:${id}`),
+      {
+        coastal: g.coastKm[cell] < 25,
+        river: g.river[cell] >= 4,
+        highland: t === TERRAIN.mountain || t === TERRAIN.hills || g.elevM[cell] > 1200,
+        marsh: t === TERRAIN.marsh,
+        arid: t === TERRAIN.desert,
+        forest: t === TERRAIN.forest,
+        cold: g.tempC[cell] < 2 || t === TERRAIN.tundra,
+        overSea: srcCoastal && kmBetween(cap.lon, cap.lat, lon, lat) > 900,
+        dLat,
+        dLon,
+      },
+      mixSeed(this.loreSeed, "colony", id, m.id),
+    );
+  }
+
   private rename(p: Polity): ComposedName {
-    const n = composeName(p.root, p.stage, p.style, p.variant, p.ordinal);
+    const n = composeName(p.root, p.stage, p.style, p.variant, p.ordinal, yearOf(p.born));
     p.name = n.name;
     p.article = n.article;
     return n;
   }
 
   private nm(p: Polity): ComposedName {
-    return composeName(p.root, p.stage, p.style, p.variant, p.ordinal);
+    return composeName(p.root, p.stage, p.style, p.variant, p.ordinal, yearOf(p.born));
   }
 
   private styleAt(cell: number, mobile: boolean): number {
@@ -2647,7 +2675,7 @@ export class SocietyEngine {
         stage: "tribe",
         birth: "colony",
         style: "colony",
-        root: m.root.startsWith("Nova ") ? word(this.cultureById.get(m.culture)!.lang, `p:${this.nextPolity}`) : m.root,
+        root: this.colonyRootAt(m, site.cell, site.lon, site.lat, coastal),
         colorBase: m.color,
         hue: [20, 40],
         flag: colonyFlag(rng, m.flag, this.envAt(site.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
@@ -4032,7 +4060,7 @@ function sampleText(sample: readonly string[]): string {
 const EMIT_POWER = [25, 45, 80, 130, 150, 150, 150, 150];
 
 function short(p: Polity): string {
-  return p.style === "colony" && !p.root.startsWith("Nova ") ? `Nova ${p.root}` : p.root;
+  return p.root;
 }
 
 const VAU_ADJ = ["Cinzento", "Fundo", "Largo", "Antigo", "das Pedras", "dos Juncos"];

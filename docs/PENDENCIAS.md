@@ -20,6 +20,25 @@ Lista viva do que ficou aberto depois dos sprints da M2 e da M3. Entra na próxi
 - M4-SPEC §5 ainda descreve Feiras por reino; o jogo usa Feiras entre reinos.
 - Selftests da economia: `node --import ./scripts/sim/register.mjs src/game/sim/economy/selftest-{core,data,fiscal,market,baseline}.ts`.
 
+## M5 Passada A — o que ficou aberto
+Integração de 2026-12-02. tsc e eslint sem erros; selftests da economia e das Ideias passam (o `selftest-baseline` falha só no tempo, 21 µs/dia contra 20, com a máquina carregada). Corrigido na integração: o replay do bot divergia desde o 1º ano (o bot escolhia a pesquisa do jogador fora do log de ordens; agora manda uma ordem `research` registrada); a retomada de save divergia depois de alianças (o contador de guerras por reino era recontado errado ao carregar guerras com vários membros por lado); o orçamento padrão de 60% deixava toda tropa amarela (faixas agora: < 30% vermelho, < 50% amarelo); "Pesquisa concluída" vai para a Crônica; botão Pesquisa abre a árvore; rótulos Manutenção e Educação no Orçamento; Enciclopédia ganhou "Nomes e títulos" e "Placas de cidade".
+- Fotografado no jogo real (1600×900, ~110 anos): barra de botões, avisos como ícones, Ranking, modal de evento, árvore de pesquisa, Diplomacia, Orçamento, Enciclopédia e Tutorial. **Falta foto**: janela única da cidade, carta diplomática de um reino, painel de unidades com grupos, barras de desgaste no mapa real, celular paisagem.
+- Eventos de decisão chegam com frequência no começo e pausam o jogo várias vezes por década: revisar o ritmo.
+- **Desempenho** (1000 anos A7F3, máquina ociosa, depois da otimização): total **0,67–0,77 ms/dia** (meta 0,42; antes da otimização 1,16). `war.daily` 0,12 (p95 0,18), `war.monthly` p95 0,39; `crown.monthly` média 1,36 p95 2,9 (relações, estratégia da IA, fases do reino); Fé+Ideias mensal média 1,25 p95 6,7; economia 0,085–0,096 (falha > 0,08). Próximo passo: espalhar relações e ranking por reino ao longo dos meses, dividir as fases de `crown/realm.ts`, rotas (`planFor`), pesquisa anual da difusão. Determinismo e replay OK; 1112 guerras reais, 1271 batalhas, 419 colônias, 0 fomes.
+- Retomada de save: corrigida e conferida por 800 dias após 200 anos (`scripts/sim/probeResume.ts 73000`); ver o resultado do `--save-at 3800 --resume` desta integração.
+- O botão antigo do Livro de Contas (`ledgerBtn`) foi removido; as cartas pendentes de tratado ainda não têm selo no botão novo da barra.
+- A CivCard ainda abre junto com a carta diplomática ao clicar num reino estrangeiro.
+- Fila de construção sem botão de cancelar; carta diplomática sem atalho "Propor comércio".
+- Colonos não consomem comida de verdade por mês (só mostrado); cavaleiros não gastam cavalos; soldo das unidades não é lançado como "soldo" no Orçamento.
+- Marinha, navios, portos compartilhados e a nota de marinha no Ranking ficam para a Passada B (`portShare` existe só como tipo).
+- Ranking: padrão de vida usa legitimidade e coesão como substituto; o ranking fica vazio até um mês depois de carregar um save.
+- Enviados são grátis.
+- Névoa: a visão de 300 km da tela pode mostrar reinos que o jogador ainda não "conhece" (o contato de fronteira só alcança ~150 km). Sem som ao descobrir um reino.
+- Placas de cidade não desviam dos nomes de reino nem da interface, e não têm som.
+- Bandeiras: bichos "deitados" e cenas "bicho diante de árvore" leem mal; algumas variantes de nó parecem iguais. No mapa o shader desenha só a silhueta antiga, não o símbolo novo.
+- Reinos distantes (tier 0 da economia) não recebem os efeitos de construção e educação do Orçamento.
+- O motor ainda aceita a ordem antiga `raiseArmy` (o bot usa); só a interface deixou de oferecer.
+
 ## Visual
 - **Mapa Fé** quase vazio no começo, sob o mar de nuvens.
 - **Frentes de Ideias** desenhadas como anéis pequenos por cima do mar de nuvens (terra não explorada): devem respeitar a névoa e ter um visual mais bonito.

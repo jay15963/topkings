@@ -378,6 +378,8 @@ export class FakeEcon {
       case "fundTreasury":
         this.treasury -= o.amount;
         return null;
+      default:
+        return null;
     }
   }
 }

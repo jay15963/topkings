@@ -1,0 +1,239 @@
+/* Layered tooltips: a small parchment folio with gold-leaf edge and a lock ring. */
+
+.trigger {
+  display: inline;
+}
+
+.triggerBlock {
+  display: block;
+}
+
+.panel {
+  position: fixed;
+  max-width: 320px;
+  min-width: 180px;
+  padding: 9px 12px 7px;
+  color: var(--ink);
+  font-family: var(--font-text), Georgia, serif;
+  font-size: 13px;
+  line-height: 1.42;
+  text-align: left;
+  pointer-events: auto;
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 248, 225, 0.85), transparent 60%),
+    radial-gradient(ellipse at 100% 100%, rgba(150, 105, 45, 0.22), transparent 55%),
+    linear-gradient(175deg, #f4e6c4 0%, var(--parchment) 45%, #e3cc9c 100%);
+  border: 1px solid rgba(138, 100, 33, 0.75);
+  border-radius: 5px;
+  box-shadow:
+    inset 0 0 0 2px rgba(246, 217, 138, 0.45),
+    inset 0 0 18px rgba(120, 80, 30, 0.18),
+    0 10px 26px rgba(10, 5, 0, 0.55),
+    0 2px 6px rgba(10, 5, 0, 0.4);
+  transform-origin: 50% 0;
+  animation: tipIn 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  transition: box-shadow 0.35s ease, border-color 0.35s ease;
+  user-select: text;
+}
+
+.panel[data-above] {
+  transform-origin: 50% 100%;
+}
+
+.panel[data-locked] {
+  border-color: var(--gold-deep);
+  box-shadow:
+    inset 0 0 0 2px rgba(246, 217, 138, 0.8),
+    inset 0 0 18px rgba(120, 80, 30, 0.18),
+    0 0 0 1px rgba(246, 217, 138, 0.35),
+    0 0 18px rgba(212, 169, 74, 0.45),
+    0 12px 28px rgba(10, 5, 0, 0.6);
+  animation: tipIn 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.2) both, lockGlow 0.6s ease;
+}
+
+.panel[data-depth="1"] {
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 250, 232, 0.9), transparent 60%),
+    linear-gradient(175deg, #f7ecd0 0%, #efe0bd 50%, #e6d1a4 100%);
+}
+
+.panel[data-depth="2"] {
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 252, 240, 0.9), transparent 60%),
+    linear-gradient(175deg, #faf1dc 0%, #f1e5c6 50%, #e9d7ae 100%);
+}
+
+@keyframes tipIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+
+.panel[data-above] {
+  animation-name: tipInUp;
+}
+
+@keyframes tipInUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+}
+
+@keyframes lockGlow {
+  0% {
+    filter: brightness(1.25);
+  }
+  100% {
+    filter: none;
+  }
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(138, 100, 33, 0.35);
+}
+
+.title {
+  all: unset;
+  font-family: var(--font-display), Georgia, serif;
+  font-size: 14.5px;
+  letter-spacing: 0.02em;
+  color: #5a3b14;
+  cursor: default;
+}
+
+button.title {
+  cursor: pointer;
+  background: linear-gradient(90deg, #6b3f0e, #9a6a22 60%, #6b3f0e);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  transition: filter 0.2s ease;
+}
+
+button.title:hover {
+  filter: brightness(1.35) drop-shadow(0 0 3px rgba(246, 217, 138, 0.9));
+}
+
+.cat {
+  font-size: 10.5px;
+  font-variant: small-caps;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.body {
+  color: var(--ink);
+}
+
+.body strong {
+  color: #4a2c0c;
+}
+
+.para {
+  margin: 0 0 0.6em;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: rgba(107, 82, 53, 0.85);
+  font-style: italic;
+}
+
+.ring {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  transform: rotate(-90deg);
+}
+
+.ringBack {
+  fill: none;
+  stroke: rgba(138, 100, 33, 0.25);
+  stroke-width: 2;
+}
+
+.ringFill {
+  fill: none;
+  stroke: var(--gold-deep);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 44;
+  stroke-dashoffset: 44;
+  animation: ringFill 3s linear forwards;
+}
+
+.panel[data-locked] .ringFill {
+  animation: none;
+  stroke-dashoffset: 0;
+  stroke: #b0802a;
+}
+
+.lockGlyph {
+  fill: none;
+  stroke: rgba(107, 82, 53, 0.6);
+  stroke-width: 1.1;
+  transform: rotate(90deg);
+  transform-origin: 10px 10px;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.panel[data-locked] .lockGlyph {
+  opacity: 1;
+  stroke: #7a5418;
+}
+
+@keyframes ringFill {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.hint {
+  line-height: 1.1;
+}
+
+/* Underlined glossary term (inside tooltips, the encyclopedia or any HUD text). */
+.term {
+  color: inherit;
+  text-decoration: underline dotted;
+  text-decoration-color: rgba(176, 128, 42, 0.95);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  cursor: help;
+  border-radius: 2px;
+  transition: background-color 0.2s ease, text-decoration-color 0.2s ease;
+}
+
+.term:hover,
+.term:focus-visible {
+  outline: none;
+  text-decoration-style: solid;
+  text-decoration-color: var(--gold-bright);
+  background-color: rgba(212, 169, 74, 0.22);
+}
+
+.term[data-missing] {
+  text-decoration: none;
+  cursor: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel,
+  .panel[data-locked] {
+    animation: none;
+  }
+}

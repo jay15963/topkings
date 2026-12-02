@@ -1,5 +1,13 @@
 /**
- * Ideas as fronts (GDD §6, §8; M3 "Profundidade"). Owned by sim-ideas.
+ * Ideas as fronts (GDD §6, §8; M3 "Profundidade") and, since M5, as a RESEARCH TREE (GDD §6c
+ * "Pesquisa"). Owned by sim-research.
+ *
+ * M5: a realm KNOWS an Idea only by researching it (monthly points from letrados, Instrução and the
+ * education budget; see research.ts). Known Ideas are seeded into the realm's settlements and keep
+ * spreading along contact as the glowing fronts; a realm that sees an Idea arrive in its settlements
+ * gets up to +75% points on it. The first realm to research an Idea is its inventor (Legado). The AI
+ * picks its research itself; the player sends `{ kind: "research" }`. The M3 notes below describe the
+ * fronts (spontaneous invention and adoption-by-a-third were replaced by research).
  *
  * 24 Ideas (catalog.ts) are invented where the conditions exist (stage, latitude, prerequisites,
  * Lume for the schools) and spread settlement by settlement along contact (nearby places, faster
@@ -17,8 +25,11 @@ import { readJson, writeJson } from "../save/codec";
 import { fnvWord } from "../world/math";
 import type { PolityId, PolityStage, SettlementId, StateCodec, StateReader, StateWriter } from "../types";
 import { IDEAS, IDEA_COUNT, KIND_MASK, NEEDS_MASK, type IdeaEffect } from "./catalog";
+import { IDEA_COST, MAX_SPREAD_BONUS, researchPoints, unitAllowed, type ResearchOrder } from "./research";
+import type { OrderRejectReason } from "../types";
 
 export * from "./catalog";
+export * from "./research";
 
 /** Narrow view of a live settlement (society/model Settlement satisfies it). */
 export interface IdeaSettlement {
@@ -38,6 +49,42 @@ export interface IdeasDeps {
   lume(polity: PolityId): number;
   addLoyalty(id: SettlementId, delta: number): void;
   addPop(id: SettlementId, delta: number): void;
+  // ---- M5 research inputs (optional: tests / tools run without them) ----
+  /** Letrados of the realm (people; economy realm strataPop[2]). */
+  letrados?(polity: PolityId): number;
+  /** Realm Instrução 0..1. */
+  instrucao?(polity: PolityId): number;
+  /** Education budget level 0..1 (econ.budgetLevel(p, "education"); default 0.6). */
+  education?(polity: PolityId): number;
+  /** True for the player's realm (the AI does not pick research for it). */
+  isPlayer?(polity: PolityId): boolean;
+}
+
+/** Research view for the player (`SimSnapshot.ideas.research`). */
+export interface ResearchSnapshot {
+  /** Idea being researched (−1 none). */
+  current: number;
+  /** Queued next Idea (−1 none). */
+  next: number;
+  /** Points put into `current`. */
+  progress: number;
+  /** Cost of `current` (0 when none). */
+  cost: number;
+  /** Points per month before the diffusion bonus. */
+  perMonth: number;
+  /** Points banked while nothing is being researched (spent on the next choice). */
+  banked: number;
+  known: number[];
+  /** Ideas whose prerequisites are met and not yet known. */
+  available: number[];
+  /** Idea → diffusion bonus 0..0.75 (fronts arriving through neighbours). */
+  spreadBonus: Record<number, number>;
+  /** Idea → points already put into it (switching keeps them). */
+  partial: Record<number, number>;
+  /** Cost of every Idea (catalog order). */
+  costs: readonly number[];
+  /** Why an Idea is locked beyond its prerequisites: idea → "stage" | "lume" | "lean". */
+  blocked: Record<number, "stage" | "lume" | "lean">;
 }
 
 export type IdeaEvent =
@@ -67,6 +114,8 @@ export interface IdeasSnapshot {
   realms: number[] | null;
   /** First inventor polity per Idea (0 = not yet invented), catalog order. */
   firstBy: number[];
+  /** M5: the viewer's research (absent in spectator mode). */
+  research?: ResearchSnapshot;
 }
 
 export interface IdeasApi {
@@ -88,6 +137,17 @@ export interface IdeasApi {
   legado(polity: PolityId): number;
   drainEvents(): IdeaEvent[];
   snapshot(viewer: PolityId): IdeasSnapshot;
+  // ---- M5 research ----
+  /** Known (researched) Ideas mask; same as adopted(). */
+  known(polity: PolityId): number;
+  /** Research points per month (before the diffusion bonus), as of the last monthly tick. */
+  points(polity: PolityId): number;
+  /** sim-units: may this realm build `unitKind`? (unknown kinds: true). */
+  unitUnlocked(polity: PolityId, unitKind: string): boolean;
+  /** M5 integration: the AI's pick for an idle realm (-1 when it is researching or nothing is open). Pure. */
+  suggestResearch(polity: PolityId): number;
+  /** `{ kind: "research" }` order (player or AI): null when applied, else the reject reason. */
+  applyOrder(order: ResearchOrder): OrderRejectReason | null;
   checksum(h: number): number;
   codec: StateCodec;
 }
@@ -105,9 +165,24 @@ interface IdeasState {
   /** Flat [lon, lat, idea, yearIndex]. */
   fronts: number[];
   lastYear: number;
+  /** M5: research per realm, ascending polity. */
+  research: ResearchRec[];
+  /** M5: flat [polity, idea, bonus×1000] diffusion bonuses (from the last yearly step). */
+  spread: number[];
 }
 
-const MAX_ORIGINS = 3;
+interface ResearchRec {
+  p: number;
+  cur: number;
+  next: number;
+  /** Banked points (idle realm; overflow of a finished Idea). */
+  bank: number;
+  /** Points per month at the last tick. */
+  ppm: number;
+  /** Flat [idea, progress] of started Ideas. */
+  prog: number[];
+}
+
 const FRONT_YEARS = 3;
 const MAX_FRONTS = 3000;
 const BUCKET_DEG = 3;
@@ -116,6 +191,14 @@ const BH = 180 / BUCKET_DEG;
 const CONTACT_KM = 420;
 const BASE_SPREAD = 0.2;
 const LEGADO_FIRST = 300;
+/** A realm seen for the first time inherits the Ideas held by this share of its settlements. */
+const INHERIT_SHARE = 2 / 3;
+/** Yearly chance a settlement of a knowing realm takes one of its known Ideas (seeds the fronts). */
+const SEED_CHANCE = 0.3;
+/** Idle banking cap, in months of points. */
+const BANK_MONTHS = 24;
+/** Perf (M5): AI realms research every RESEARCH_STRIDE months (with that many months of points). */
+const RESEARCH_STRIDE = 3;
 const KM_PER_DEG = 111.2;
 
 const popcount = (x: number) => {
@@ -136,6 +219,8 @@ function emptyState(): IdeasState {
     legado: [],
     fronts: [],
     lastYear: -1,
+    research: [],
+    spread: [],
   };
 }
 
@@ -174,12 +259,16 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
   let cultCount = new Map<number, number>();
   let heldMap = new Map<number, number>();
   let sentYear = -2;
+  let recMap = new Map<number, ResearchRec>();
+  let spreadMap = new Map<number, Map<number, number>>();
 
   const rebuild = () => {
     maskMap = new Map(s.masks);
     leanMap = new Map(s.lean);
     adoptedMap = new Map(s.adopted);
     legadoMap = new Map(s.legado);
+    recMap = new Map(s.research.map((r) => [r.p, r]));
+    rebuildSpread();
   };
   const sortedPairs = (m: Map<number, number>): [number, number][] => [...m.entries()].sort((a, b) => a[0] - b[0]);
 
@@ -187,7 +276,6 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     const year = Math.floor(day / DAYS_PER_YEAR);
     if (year === s.lastYear) return;
     s.lastYear = year;
-    const yearAS = START_YEAR_AS - year;
 
     // ---- 1. live settlements (ascending id) ----
     const list: IdeaSettlement[] = [];
@@ -230,56 +318,43 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     }
     leanMap = newLean;
     const leanOf = (p: number) => leanMap.get(p) ?? 0;
+    // Perf (M5): per-settlement lean / Lume flags (the diffusion reads them per contact).
+    const leanArr = new Float64Array(n);
+    const lumeOk = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = list[i].polity;
+      leanArr[i] = leanOf(p);
+      lumeOk[i] = (lumeCache.get(p) ?? 0) > 0 ? 1 : 0;
+    }
 
     const fresh: number[] = [];
     const markFront = (i: number, idea: number) => {
       fresh.push(list[i].lon, list[i].lat, idea, year);
     };
 
-    // ---- 3. invention where the conditions exist ----
-    let weights: Float64Array | null = null; // one buffer reused by every Idea rolled this year
-    for (const d of IDEAS) {
-      if (s.inventions[d.index] >= MAX_ORIGINS || yearAS > d.fromYearAS) continue;
-      const rng = createRng(mixSeed(deps.seed, "ideas", "inv", d.index, year));
-      if (rng.next() >= d.rate) continue;
-      const bit = 1 << d.index;
-      const need = NEEDS_MASK[d.index];
-      let total = 0;
-      if (!weights) weights = new Float64Array(n);
-      else weights.fill(0);
+    // ---- 3. M5: known (researched) Ideas take root in the realm's settlements (seed the fronts) ----
+    {
+      const rng = createRng(mixSeed(deps.seed, "ideas", "seed", year));
       for (let i = 0; i < n; i++) {
-        const x = list[i];
-        if (masks[i] & bit || (masks[i] & need) !== need || stage[i] < d.minStage) continue;
-        const al = Math.abs(x.lat);
-        if (al < d.latMin || al > d.latMax) continue;
-        if (d.kind === "escola" && (lumeCache.get(x.polity) ?? 0) <= 0) continue;
-        if (d.kind === "engenho" && leanOf(x.polity) > 0.3) continue;
-        const w = Math.sqrt(Math.max(1, x.pop));
-        weights[i] = w;
-        total += w;
-      }
-      if (total <= 0) continue;
-      let pick = rng.next() * total;
-      let at = -1;
-      for (let i = 0; i < n; i++) {
-        if (!weights[i]) continue;
-        pick -= weights[i];
-        if (pick <= 0) {
-          at = i;
-          break;
+        const k = adoptedMap.get(list[i].polity) ?? 0;
+        let miss = k & ~masks[i];
+        const u = rng.next();
+        if (!miss || u >= SEED_CHANCE) continue;
+        // one Idea per settlement and year (lowest missing whose needs the place holds; else the lowest)
+        let pick = -1;
+        while (miss) {
+          const bb = 31 - Math.clz32(miss & -miss);
+          miss &= ~(1 << bb);
+          if ((masks[i] & NEEDS_MASK[bb]) === NEEDS_MASK[bb]) {
+            pick = bb;
+            break;
+          }
+          if (pick < 0) pick = bb;
         }
+        if (pick < 0) continue;
+        masks[i] |= 1 << pick;
+        markFront(i, pick);
       }
-      if (at < 0) continue;
-      masks[at] |= bit;
-      const first = s.inventions[d.index] === 0;
-      s.inventions[d.index]++;
-      const x = list[at];
-      if (first) {
-        s.firstBy[d.index] = x.polity;
-        legadoMap.set(x.polity, (legadoMap.get(x.polity) ?? 0) + LEGADO_FIRST);
-      }
-      markFront(at, d.index);
-      events.push({ type: "invented", idea: d.index, polityId: x.polity, settlementId: x.id, lon: x.lon, lat: x.lat, day, first });
     }
 
     // ---- 4. diffusion along contact ----
@@ -309,7 +384,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     for (let i = 0; i < n; i++) {
       const src = masks[i];
       const x = list[i];
-      const cult = popcount(src & KIND_MASK.engenho) >= 2 && leanOf(x.polity) < 0;
+      const cult = popcount(src & KIND_MASK.engenho) >= 2 && leanArr[i] < 0;
       if (cult) cults.set(x.polity, (cults.get(x.polity) ?? 0) + 1);
       if (!src) continue;
       const r = reach(x.polity);
@@ -356,12 +431,14 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
         const y = list[j];
         let dLon = Math.abs(y.lon - x.lon);
         if (dLon > 180) dLon = 360 - dLon;
-        const km = Math.hypot(dLon * cosLat, y.lat - x.lat) * KM_PER_DEG;
+        const ex = dLon * cosLat;
+        const ey = y.lat - x.lat;
+        const km = Math.sqrt(ex * ex + ey * ey) * KM_PER_DEG;
         if (km > maxKm) continue;
         const dst = masks[j] | gain[j];
         let cand = src & ~dst;
         if (!cand) continue;
-        const ld = leanOf(y.polity);
+        const ld = leanArr[j];
         const same = y.polity === x.polity ? 2 : 1;
         const near = 1 - (0.5 * km) / maxKm;
         // One roll per contact, carried across the candidate Ideas (cheap and stable).
@@ -372,7 +449,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
           const d = IDEAS[b];
           if ((dst & NEEDS_MASK[b]) !== NEEDS_MASK[b] || stage[j] < d.minStage - 1) continue;
           let f = 1;
-          if (d.kind === "escola") f = (1 + 0.8 * ld) * ((lumeCache.get(y.polity) ?? 0) > 0 ? 1 : 0.3);
+          if (d.kind === "escola") f = (1 + 0.8 * ld) * (lumeOk[j] ? 1 : 0.3);
           else if (d.kind === "engenho") f = (1 - 0.8 * ld) * (cult ? 2 : 1);
           const p = BASE_SPREAD * same * near * f;
           if (roll < p) {
@@ -395,7 +472,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     }
     cultCount = cults;
 
-    // ---- 5. adoption by realm (a third of its settlements) ----
+    // ---- 5. M5: held-but-unknown Ideas give a research bonus (fronts arriving through neighbours) ----
     const count = new Map<number, number>();
     const holders = new Map<number, Int32Array>();
     const held = new Map<number, number>();
@@ -403,10 +480,11 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       const p = list[i].polity;
       count.set(p, (count.get(p) ?? 0) + 1);
       held.set(p, (held.get(p) ?? 0) | masks[i]);
-      if (!masks[i]) continue;
+      const m0 = masks[i] & ~(adoptedMap.get(p) ?? 0);
+      if (!m0) continue;
       let h = holders.get(p);
       if (!h) holders.set(p, (h = new Int32Array(IDEA_COUNT)));
-      let m = masks[i];
+      let m = m0;
       while (m) {
         const b = 31 - Math.clz32(m);
         m &= ~(1 << b);
@@ -414,24 +492,18 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       }
     }
     heldMap = held;
-    const newAdopted = new Map<number, number>();
-    for (const p of [...count.keys()].sort((a, b) => a - b)) {
-      const h = holders.get(p);
-      if (!h) continue;
+    const spread: number[] = [];
+    for (const p of [...holders.keys()].sort((a, b) => a - b)) {
+      const h = holders.get(p)!;
       const c = count.get(p)!;
-      let mask = 0;
-      for (let b = 0; b < IDEA_COUNT; b++) if (h[b] * 3 >= c) mask |= 1 << b;
-      if (!mask) continue;
-      newAdopted.set(p, mask);
-      const gained = mask & ~(adoptedPrev.get(p) ?? 0);
-      let m = gained;
-      while (m) {
-        const b = 31 - Math.clz32(m);
-        m &= ~(1 << b);
-        events.push({ type: "adopted", idea: b, polityId: p, day });
+      for (let b = 0; b < IDEA_COUNT; b++) {
+        if (!h[b]) continue;
+        const bonus = Math.min(MAX_SPREAD_BONUS, 0.25 + (1.5 * h[b]) / c);
+        spread.push(p, b, Math.round(bonus * 1000));
       }
     }
-    adoptedMap = newAdopted;
+    s.spread = spread;
+    rebuildSpread();
 
     // ---- 6. effects applied here: growth and loyalty ----
     const eff = new Map<number, IdeaEffect>();
@@ -457,18 +529,330 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     for (let i = 0; i < s.fronts.length; i += 4) if (year - s.fronts[i + 3] < FRONT_YEARS) kept.push(s.fronts[i], s.fronts[i + 1], s.fronts[i + 2], s.fronts[i + 3]);
     for (const v of fresh) kept.push(v);
     s.fronts = kept.length > MAX_FRONTS * 4 ? kept.slice(kept.length - MAX_FRONTS * 4) : kept;
-    s.masks = sortedPairs(maskMap);
-    s.lean = sortedPairs(leanMap).filter((p) => p[1] !== 0);
-    s.adopted = sortedPairs(adoptedMap);
-    s.legado = sortedPairs(legadoMap);
+    // saved arrays (masks, lean, legado) are rebuilt lazily by sync() (checksum / save)
+    commitResearch();
   }
 
-  const isEmpty = () => s.lastYear < 0;
+  // ---------------------------------------------------------------------------------------------
+  // M5 research (monthly)
+  // ---------------------------------------------------------------------------------------------
+  function rebuildSpread(): void {
+    spreadMap = new Map();
+    const sp = s.spread;
+    for (let i = 0; i < sp.length; i += 3) {
+      let m = spreadMap.get(sp[i]);
+      if (!m) spreadMap.set(sp[i], (m = new Map()));
+      m.set(sp[i + 1], sp[i + 2] / 1000);
+    }
+  }
+  const bonusOf = (p: number, idea: number) => spreadMap.get(p)?.get(idea) ?? 0;
+  const progOf = (r: ResearchRec, idea: number) => {
+    for (let i = 0; i < r.prog.length; i += 2) if (r.prog[i] === idea) return r.prog[i + 1];
+    return 0;
+  };
+  const setProg = (r: ResearchRec, idea: number, v: number) => {
+    for (let i = 0; i < r.prog.length; i += 2)
+      if (r.prog[i] === idea) {
+        if (v > 0) r.prog[i + 1] = v;
+        else r.prog.splice(i, 2);
+        return;
+      }
+    if (v > 0) r.prog.push(idea, v);
+  };
+  const recOf = (p: number): ResearchRec => {
+    let r = recMap.get(p);
+    if (!r) {
+      r = { p, cur: -1, next: -1, bank: 0, ppm: 0, prog: [] };
+      recMap.set(p, r);
+    }
+    return r;
+  };
+  /** Why `idea` (needs met or not) is closed to the realm beyond its prerequisites (null = open). */
+  function gate(p: number, idea: number, stIdx: number, lumeStock: number): "stage" | "lume" | "lean" | null {
+    const d = IDEAS[idea];
+    if (stIdx < d.minStage) return "stage";
+    if (d.kind === "escola" && lumeStock <= 0) return "lume";
+    if (d.kind === "engenho" && (leanMap.get(p) ?? 0) > 0.3) return "lean";
+    return null;
+  }
+  function availableMask(p: number, known: number, stIdx: number, lumeStock: number): number {
+    let m = 0;
+    for (let b = 0; b < IDEA_COUNT; b++) {
+      const bit = 1 << b;
+      if (known & bit || (known & NEEDS_MASK[b]) !== NEEDS_MASK[b]) continue;
+      if (gate(p, b, stIdx, lumeStock)) continue;
+      m |= bit;
+    }
+    return m;
+  }
+  const stageIdx = (p: number) => {
+    const st = deps.stageOf(p);
+    return st ? STAGE_IDX[st] : 0;
+  };
+  /** AI choice: the cheapest remaining Idea after its diffusion bonus, with a stable per-realm taste. */
+  function aiPick(r: ResearchRec, avail: number, stIdx: number): number {
+    let best = -1;
+    let bestScore = Infinity;
+    for (let b = 0; b < IDEA_COUNT; b++) {
+      if (!(avail & (1 << b))) continue;
+      const left = Math.max(1, IDEA_COST[b] - progOf(r, b));
+      const taste = 0.75 + ((fnvWord(fnvWord(0x811c9dc5, r.p), b) >>> 0) % 1000) / 2000;
+      let score = (left / (1 + bonusOf(r.p, b))) * taste;
+      if (IDEAS[b].unlocks && stIdx >= 2) score *= 0.85;
+      if (score < bestScore) {
+        bestScore = score;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  function researchMonthly(day: number): void {
+    // live realms: settlement count, capital (largest pop; ties → lowest id), inherited Ideas
+    // Perf (M5): per-polity scratch arrays indexed by polity id instead of Maps (one pass over ~4k towns).
+    const sc = scratch;
+    const touched = sc.touched;
+    touched.length = 0;
+    for (const p of recMap.keys()) markKnown(p);
+    for (const p of adoptedMap.keys()) markKnown(p);
+    const holdCount = new Map<number, Int32Array>();
+    deps.forEachSettlement((x) => {
+      const p = x.polity;
+      grow(p);
+      const c0 = sc.cnt[p];
+      sc.cnt[p] = c0 + 1;
+      if (c0 === 0) {
+        touched.push(p);
+        sc.cap[p] = x;
+      } else {
+        const c = sc.cap[p]!;
+        if (x.pop > c.pop || (x.pop === c.pop && x.id < c.id)) sc.cap[p] = x;
+      }
+      if (sc.known[p]) return;
+      const m0 = maskMap.get(x.id) ?? 0;
+      if (!m0) return;
+      let h = holdCount.get(p);
+      if (!h) holdCount.set(p, (h = new Int32Array(IDEA_COUNT)));
+      for (let m = m0; m; ) {
+        const b = 31 - Math.clz32(m);
+        m &= ~(1 << b);
+        h[b]++;
+      }
+    });
+    const alive = (p: number) => p < sc.cnt.length && sc.cnt[p] > 0;
+    // realms gone: drop their research (and knowledge)
+    for (const p of [...recMap.keys()]) if (!alive(p)) recMap.delete(p);
+    for (const p of [...adoptedMap.keys()]) if (!alive(p)) adoptedMap.delete(p);
+    const ps = touched.slice().sort((a, b) => a - b);
+    const cnt = { get: (p: number) => sc.cnt[p] };
+    const cap = { get: (p: number) => sc.cap[p] };
+    try {
+      researchRealms(day, ps, cnt, cap, holdCount);
+    } finally {
+      // reset the scratch for the next month (only the touched / flagged slots)
+      for (const p of touched) {
+        sc.cnt[p] = 0;
+        sc.cap[p] = null;
+      }
+      for (const p of sc.knownList) sc.known[p] = 0;
+      sc.knownList.length = 0;
+    }
+    // Nobody may drain the events (they are optional for the Chronicle): keep the buffer bounded.
+    if (events.length > 512) events = events.slice(events.length - 256);
+    commitResearch();
+  }
+  const scratch = {
+    cnt: new Int32Array(1024),
+    cap: [] as (IdeaSettlement | null)[],
+    known: new Uint8Array(1024),
+    knownList: [] as number[],
+    touched: [] as number[],
+  };
+  function grow(p: number): void {
+    if (p < scratch.cnt.length) return;
+    let n = scratch.cnt.length;
+    while (n <= p) n *= 2;
+    const c = new Int32Array(n);
+    c.set(scratch.cnt);
+    scratch.cnt = c;
+    const k = new Uint8Array(n);
+    k.set(scratch.known);
+    scratch.known = k;
+  }
+  function markKnown(p: number): void {
+    grow(p);
+    if (scratch.known[p]) return;
+    scratch.known[p] = 1;
+    scratch.knownList.push(p);
+  }
+  function researchRealms(
+    day: number,
+    ps: number[],
+    cnt: { get(p: number): number },
+    cap: { get(p: number): IdeaSettlement | null | undefined },
+    holdCount: Map<number, Int32Array>,
+  ): void {
+    const mi = Math.round((day * 12) / DAYS_PER_YEAR); // month index (month starts only)
+    for (const p of ps) {
+      let known = adoptedMap.get(p) ?? 0;
+      if (!recMap.has(p)) {
+        // a new realm (split, colony) keeps what most of its places already knew
+        const h = holdCount.get(p);
+        if (h && !known) {
+          const c = cnt.get(p)!;
+          for (let b = 0; b < IDEA_COUNT; b++) if (h[b] >= c * INHERIT_SHARE) known |= 1 << b;
+          if (known) adoptedMap.set(p, known);
+        }
+      }
+      // Perf (M5): an AI realm researches every third month with three months of points (staggered by
+      // id); the player's realm (and a new record) every month.
+      const player = deps.isPlayer?.(p) ?? false;
+      let mult = 1;
+      if (!player && recMap.has(p)) {
+        if ((p + mi) % RESEARCH_STRIDE !== 0) continue;
+        mult = RESEARCH_STRIDE;
+      }
+      const r = recOf(p);
+      const st = deps.stageOf(p);
+      const stIdx = st ? STAGE_IDX[st] : 0;
+      const lumeStock = deps.lume(p);
+      r.ppm = researchPoints(st, deps.letrados?.(p) ?? 0, deps.instrucao?.(p) ?? 0, deps.education?.(p) ?? 0.6);
+      const avail = availableMask(p, known, stIdx, lumeStock);
+      const ok = (i: number) => i >= 0 && (avail & (1 << i)) !== 0;
+      if (!ok(r.cur)) r.cur = -1;
+      if (r.next >= 0 && (known & (1 << r.next))) r.next = -1;
+      if (r.cur < 0 && ok(r.next)) {
+        r.cur = r.next;
+        r.next = -1;
+      }
+      if (r.cur < 0 && !player) r.cur = aiPick(r, avail, stIdx);
+      if (r.cur < 0) {
+        r.bank = q3(Math.min(r.bank + r.ppm * mult, r.ppm * BANK_MONTHS));
+        continue;
+      }
+      const cost = IDEA_COST[r.cur];
+      const v = progOf(r, r.cur) + r.ppm * mult * (1 + bonusOf(p, r.cur)) + r.bank;
+      r.bank = 0;
+      if (v < cost) {
+        setProg(r, r.cur, q3(v));
+        continue;
+      }
+      // ---- researched ----
+      const idea = r.cur;
+      setProg(r, idea, 0);
+      r.bank = q3(Math.min(v - cost, r.ppm * BANK_MONTHS));
+      r.cur = -1;
+      known |= 1 << idea;
+      adoptedMap.set(p, known);
+      const first = s.inventions[idea] === 0;
+      s.inventions[idea] = Math.min(1e6, s.inventions[idea] + 1);
+      const c = cap.get(p)!;
+      const bit = 1 << idea;
+      const m0 = maskMap.get(c.id) ?? 0;
+      if (!(m0 & bit)) {
+        maskMap.set(c.id, m0 | bit);
+        s.fronts.push(c.lon, c.lat, idea, Math.max(0, s.lastYear));
+        sentYear = -2; // the HUD / map get the new front with the next snapshot
+      }
+      if (first) {
+        s.firstBy[idea] = p;
+        legadoMap.set(p, (legadoMap.get(p) ?? 0) + LEGADO_FIRST);
+        events.push({ type: "invented", idea, polityId: p, settlementId: c.id, lon: c.lon, lat: c.lat, day, first: true });
+      } else events.push({ type: "adopted", idea, polityId: p, day });
+    }
+  }
+  /** Research changed the maps: the saved arrays are rebuilt lazily (checksum / save), not every month. */
+  let dirty = false;
+  function commitResearch(): void {
+    dirty = true;
+  }
+  function sync(): void {
+    if (!dirty) return;
+    dirty = false;
+    s.research = [...recMap.values()].sort((a, b) => a.p - b.p);
+    s.adopted = sortedPairs(adoptedMap);
+    s.masks = sortedPairs(maskMap);
+    s.legado = sortedPairs(legadoMap);
+    s.lean = sortedPairs(leanMap).filter((p) => p[1] !== 0);
+  }
+
+  function applyResearch(o: ResearchOrder): OrderRejectReason | null {
+    const p = o.polityId;
+    const idea = o.idea;
+    if (!Number.isInteger(idea) || idea < -1 || idea >= IDEA_COUNT) return "invalid";
+    const r = recOf(p);
+    const known = adoptedMap.get(p) ?? 0;
+    if (idea === -1) {
+      if (o.queue) r.next = -1;
+      else r.cur = -1;
+      commitResearch();
+      return null;
+    }
+    if (known & (1 << idea)) return "invalid";
+    const stIdx = stageIdx(p);
+    const lumeStock = deps.lume(p);
+    if (o.queue) {
+      // the next one may need the current one
+      const base = known | (r.cur >= 0 ? 1 << r.cur : 0);
+      if ((base & NEEDS_MASK[idea]) !== NEEDS_MASK[idea] || gate(p, idea, stIdx, lumeStock)) return "invalid";
+      r.next = idea === r.cur ? -1 : idea;
+    } else {
+      if (!(availableMask(p, known, stIdx, lumeStock) & (1 << idea))) return "invalid";
+      if (r.cur !== idea) {
+        if (r.next === idea) r.next = -1;
+        r.cur = idea;
+      }
+    }
+    commitResearch();
+    return null;
+  }
+
+  const isEmpty = () => s.lastYear < 0 && !s.research.length;
+
+  function researchView(p: number): ResearchSnapshot {
+    const r = recMap.get(p);
+    const known = adoptedMap.get(p) ?? 0;
+    const stIdx = stageIdx(p);
+    const lumeStock = deps.lume(p);
+    const avail = availableMask(p, known, stIdx, lumeStock);
+    const knownL: number[] = [];
+    const availL: number[] = [];
+    const blocked: Record<number, "stage" | "lume" | "lean"> = {};
+    for (let b = 0; b < IDEA_COUNT; b++) {
+      if (known & (1 << b)) knownL.push(b);
+      else if (avail & (1 << b)) availL.push(b);
+      else {
+        const g = gate(p, b, stIdx, lumeStock);
+        if (g) blocked[b] = g;
+      }
+    }
+    const spreadBonus: Record<number, number> = {};
+    const sm = spreadMap.get(p);
+    if (sm) for (const [i, v] of sm) if (!(known & (1 << i))) spreadBonus[i] = v;
+    const partial: Record<number, number> = {};
+    if (r) for (let i = 0; i < r.prog.length; i += 2) partial[r.prog[i]] = r.prog[i + 1];
+    const cur = r?.cur ?? -1;
+    return {
+      current: cur,
+      next: r?.next ?? -1,
+      progress: cur >= 0 && r ? progOf(r, cur) : 0,
+      cost: cur >= 0 ? IDEA_COST[cur] : 0,
+      perMonth: r?.ppm ?? 0,
+      banked: r?.bank ?? 0,
+      known: knownL,
+      available: availL,
+      spreadBonus,
+      partial,
+      costs: IDEA_COST,
+      blocked,
+    };
+  }
 
   const IDEAS_MONTH_DOY = 183; // month slot 6
   const api: IdeasApi = {
     yearly: () => {},
     monthly: (day) => {
+      researchMonthly(day);
       if (day % DAYS_PER_YEAR === IDEAS_MONTH_DOY) yearly(day);
     },
     step: yearly,
@@ -476,6 +860,17 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     effects: (p) => sumEffects(adoptedMap.get(p) ?? 0),
     lean: (p) => leanMap.get(p) ?? 0,
     legado: (p) => legadoMap.get(p) ?? 0,
+    known: (p) => adoptedMap.get(p) ?? 0,
+    points: (p) => recMap.get(p)?.ppm ?? 0,
+    unitUnlocked: (p, kind) => unitAllowed(adoptedMap.get(p) ?? 0, kind),
+    suggestResearch: (p) => {
+      // read-only: never create a record here (the bot calls this; replay runs without it)
+      const r = recMap.get(p) ?? { p, cur: -1, next: -1, bank: 0, ppm: 0, prog: [] };
+      if (r.cur >= 0 || r.next >= 0) return -1;
+      const stIdx = stageIdx(p);
+      return aiPick(r, availableMask(p, adoptedMap.get(p) ?? 0, stIdx, deps.lume(p)), stIdx);
+    },
+    applyOrder: (o) => applyResearch(o),
     drainEvents() {
       const e = events;
       events = [];
@@ -504,9 +899,11 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
         fronts: changed ? s.fronts.map((v, i) => (i % 4 === 3 ? s.lastYear - v : v)) : null,
         realms,
         firstBy: s.firstBy.slice(),
+        research: viewer ? researchView(viewer) : undefined,
       };
     },
     checksum(h) {
+      sync();
       if (isEmpty()) return h;
       h = fnvWord(h, s.lastYear);
       for (const [id, m] of s.masks) h = fnvWord(fnvWord(h, id), m);
@@ -515,15 +912,24 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       for (let i = 0; i < IDEA_COUNT; i++) h = fnvWord(fnvWord(h, s.inventions[i]), s.firstBy[i]);
       for (const [p, v] of s.legado) h = fnvWord(fnvWord(h, p), v);
       h = fnvWord(h, s.fronts.length);
+      for (const r of s.research) {
+        h = fnvWord(fnvWord(fnvWord(fnvWord(h, r.p), r.cur + 1), r.next + 1), Math.round(r.bank * 1000));
+        for (let i = 0; i < r.prog.length; i += 2) h = fnvWord(fnvWord(h, r.prog[i]), Math.round(r.prog[i + 1] * 1000));
+      }
+      for (const v of s.spread) h = fnvWord(h, v);
       return h;
     },
     codec: {
-      version: 1,
+      version: 2, // M5: research + spread
       save(w: StateWriter) {
+        sync();
         writeJson(w, s);
       },
       load(r: StateReader) {
         s = readJson<IdeasState>(r);
+        s.research ??= [];
+        s.spread ??= [];
+        dirty = false;
         events = [];
         sentYear = -2;
         rebuild();

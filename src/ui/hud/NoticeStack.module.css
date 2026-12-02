@@ -891,3 +891,134 @@
   transform: translateY(30px) scale(0.9);
   pointer-events: none;
 }
+
+/* ------------------------------------------------------------------ M5 notice icons (GDD §6c) */
+/* With a realm, notices are a row of medallion ICONS to the right of the realm card (TopBar publishes
+   its width in --realm-card-w), grand-strategy style: hovering one unfolds its parchment card below it,
+   a click opens the central decision modal, a right-swipe / Delete dismisses it. */
+.root[data-realm] .stack {
+  top: calc(var(--safe-top) + 12px);
+  left: calc(var(--safe-left) + 12px + var(--realm-card-w, 360px) + 14px);
+  right: calc(var(--safe-right) + 300px);
+  width: auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+}
+.root[data-realm][data-left] .stack {
+  left: calc(var(--safe-left) + 300px);
+  right: calc(var(--safe-right) + 12px + var(--realm-card-w, 360px) + 14px);
+  flex-direction: row-reverse;
+}
+.root[data-realm] .slot {
+  overflow: visible;
+  flex: none;
+}
+.root[data-realm] .card {
+  display: block;
+  position: relative;
+  width: 40px;
+  height: 40px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  filter: drop-shadow(0 4px 7px rgba(0, 0, 0, 0.45));
+  animation: m5-icon-in 0.46s cubic-bezier(0.2, 1.5, 0.4, 1) both;
+}
+@keyframes m5-icon-in {
+  from { transform: scale(0.2) rotate(-25deg); opacity: 0; }
+  to { transform: scale(1) rotate(0); opacity: 1; }
+}
+.root[data-realm] .card::after,
+.root[data-realm] .card .paper,
+.root[data-realm] .card .life {
+  display: none;
+}
+.root[data-realm] .card .medallion {
+  width: 40px;
+  height: 40px;
+}
+.root[data-realm] .card:hover {
+  transform: translateY(-2px) scale(1.08);
+  z-index: 5;
+}
+.root[data-realm] .card .seal {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  top: auto;
+  width: 17px;
+  height: 17px;
+  z-index: 2;
+}
+.root[data-realm] .card .rollCount {
+  z-index: 3;
+}
+/* The hover card: the notice text unfolds as a parchment folio under the icon. */
+.root[data-realm] .card .text {
+  position: absolute;
+  top: 50px;
+  left: -14px;
+  width: 270px;
+  padding: 10px 13px 11px;
+  border-radius: 10px;
+  background: linear-gradient(#f8eed6, #ead9b2);
+  border: 1px solid rgba(138, 100, 33, 0.65);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px) scale(0.97);
+  transform-origin: 26px 0;
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.2), visibility 0s linear 0.2s;
+  pointer-events: none;
+  z-index: 6;
+}
+.root[data-realm] .card .text::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 28px;
+  width: 12px;
+  height: 12px;
+  rotate: 45deg;
+  background: #f8eed6;
+  border-left: 1px solid rgba(138, 100, 33, 0.65);
+  border-top: 1px solid rgba(138, 100, 33, 0.65);
+}
+.root[data-realm][data-left] .card .text {
+  left: auto;
+  right: -14px;
+  transform-origin: calc(100% - 26px) 0;
+}
+.root[data-realm][data-left] .card .text::before {
+  left: auto;
+  right: 28px;
+}
+.root[data-realm] .card:hover .text,
+.root[data-realm] .card:focus-visible .text {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.2), visibility 0s;
+}
+.root[data-realm] .card:hover .body {
+  display: block;
+  -webkit-line-clamp: 6;
+}
+.root[data-realm] .more {
+  align-self: center;
+  margin: 0 0 0 4px;
+}
+.root[data-realm]:has(.card:hover),
+.root[data-realm]:has(.card:focus-visible) {
+  z-index: 35;
+}
+.root[data-realm] .card .text .title,
+.root[data-realm] .card .text .body {
+  white-space: normal;
+  overflow: visible;
+  display: block;
+  -webkit-line-clamp: unset;
+}

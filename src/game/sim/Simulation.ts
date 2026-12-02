@@ -54,6 +54,7 @@ import {
   type LabelWriter,
   type SimDataSource,
 } from "./world";
+import { createFogKnowledge, type FogKnowledge } from "./world/fog"; // M5 sim-explore
 import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
 import { createWar, type WarLumeHooks } from "./war";
@@ -61,7 +62,8 @@ import { createCrown, type CrownImpl } from "./crown";
 import { createFaith, type FaithApi } from "./faith";
 import { createLume, isLumeOrder, type LumeApi, type LumeArmyView, type LumeEvent, type KnownIntent, type LumeRascunhoView } from "./lume";
 import { createEras, type ErasApi } from "./eras";
-import { createIdeas, type IdeasApi, type IdeaSettlement } from "./ideas";
+import { IDEAS } from "./ideas/catalog";
+import { createIdeas, isResearchOrder, type IdeasApi, type IdeaSettlement } from "./ideas";
 import { createEconomy, type EconomyImpl } from "./economy";
 import { wireEconomy, isEconOrder, econEventToChronicle } from "./economy/wire";
 import { WAR_REACH_DAYS } from "./crown/reach";
@@ -174,6 +176,12 @@ export class Simulation {
   readonly ideas: IdeasApi;
   /** M4 "O Mercado" (econ-integration): goods, strata, Feiras, taxes, treaties (economy/index.ts). */
   readonly economy: EconomyImpl;
+  /** M5 sim-explore: who knows whom + unit/treaty cloud reveals (also `world.fog`). */
+  readonly knowledge: FogKnowledge;
+  private sentKnownRev = -1;
+  private sentKnownFor = 0;
+  private knownCache: PolityId[] | undefined = undefined;
+  private mergedViewRev = -1;
   /** M3 ui-silence: per-century ownership frames (saved, not checksummed: observation only). */
   readonly timelapse = new TimelapseRecorder();
   /** Lume events since the last snapshot (view state). */
@@ -229,9 +237,17 @@ export class Simulation {
       ? { influence: [], war: [], crownDaily: [], warMonthly: [], crownMonthly: [], faithIdeasMonthly: [], tickEmit: [], tickField: [], tickAfter: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 }
       : null;
     const dayOf = () => this.worldDay;
+    this.knowledge = createFogKnowledge({
+      grid,
+      owner: () => field.owner,
+      lineageOf: (p) => this.society.lineageOf(p),
+      alive: () => this.society.polities().map((p) => p.id),
+      viewLineage: () => this.fogLineage,
+    });
     const world: SimWorldApi = {
       grid,
       field,
+      fog: this.knowledge,
       seed: this.seed,
       seedText: this.seedText,
       get day() {
@@ -257,6 +273,9 @@ export class Simulation {
       warsOf: (p: PolityId) => crownRef?.warsOf(p) ?? 0,
       weariness: (p: PolityId) => crownRef?.weariness(p) ?? 0,
       warMode: (w: number): WarMode => crownRef?.warMode(w) ?? "abstract",
+      // M5 sim-diplo: borders (own / war / open borders / alliance) and allies.
+      canEnter: (a: PolityId, b: PolityId) => crownRef?.canEnter(a, b) ?? true,
+      isAlly: (a: PolityId, b: PolityId) => crownRef?.isAlly(a, b) ?? false,
       get playerPolity() {
         return crownRef?.playerPolity ?? 0;
       },
@@ -267,6 +286,22 @@ export class Simulation {
     this.war = createWar({ world, field, society: this.society, bridge, diplomacy });
     this.crown = createCrown({ world, field, society: this.society, bridge, war: this.war });
     crownRef = this.crown;
+    // M5 sim-diplo: ranking inputs (Ideas known, Tesouro; the crown adds people); reveal/knows come from world.fog.
+    this.crown.setDiploHooks({
+      ideas: (p) => {
+        let m = (this.ideas ? this.ideas.adopted(p) : 0) >>> 0;
+        let n = 0;
+        while (m) {
+          m &= m - 1;
+          n++;
+        }
+        return n;
+      },
+      economy: (p) => {
+        const eng = (this.war as unknown as { engine?: { S: { econ: Map<number, { riqueza: number }> } } }).engine;
+        return Math.max(0, eng?.S.econ.get(p)?.riqueza ?? 0);
+      },
+    });
     this.lume = this.createLumeModule(bridge);
     this.faith = createFaith({ seed: world.seed, society: this.society, field, bridge });
     this.crown.attachLume(this.lume); // M2b: AI heroes + dev scenarios (sim-crown)
@@ -279,7 +314,26 @@ export class Simulation {
       lume: (p) => ib?.lume?.(p) ?? 0,
       addLoyalty: (id, d) => bridge?.addLoyalty(id, d),
       addPop: (id, d) => bridge?.addPop(id, d),
+      // M5 sim-research: points from letrados / Instrução / education budget (economy built just below)
+      letrados: (p) => this.economy?.realmView(p)?.strataPop[2] ?? 0,
+      instrucao: (p) => this.economy?.realmView(p)?.instr ?? 0,
+      education: (p) => this.economy?.budgetLevel?.(p, "education") ?? 0.6,
+      isPlayer: (p) => {
+        const c = this.crown as unknown as { playerPolity: number; bot?: boolean; realmDelegated?: boolean };
+        // `bot` is not in the order log: the bot picks through a logged `research` order instead (monthly).
+        return p !== 0 && p === c.playerPolity && !c.realmDelegated;
+      },
     });
+    {
+      // M5 sim-research: `research` orders ride the crown's validator + replay log like the economy's.
+      const warApply = this.war.applyOrder;
+      const ideas = this.ideas;
+      this.war.applyOrder = (order, day, source) => {
+        if (!isResearchOrder(order)) return warApply(order, day, source);
+        const r = ideas.applyOrder(order);
+        return r ? { ok: false, reason: r } : { ok: true };
+      };
+    }
     // M4: the economy (orders ride the crown's validator + replay log through war.applyOrder, like the Lume).
     this.economy = createEconomy();
     {
@@ -290,6 +344,25 @@ export class Simulation {
         const r = econ.applyOrder(order, day, source === "ai" ? "ai" : "player");
         return r ? { ok: false, reason: r } : { ok: true };
       };
+    }
+    {
+      // M5 sim-units: war/units.ts UnitHooks (borders from sim-diplo, sight from sim-explore, unit
+      // unlocks from sim-research; the budget tier is installed by economy/wire.ts). Lazy + optional.
+      const w = this.war as WarApi & { setUnitHooks?(h: Record<string, unknown>): void };
+      w.setUnitHooks?.({
+        canEnter: (a: number, b: number) => {
+          const c = this.crown as unknown as { canEnter?(a: number, b: number): boolean };
+          return typeof c.canEnter === "function" ? c.canEnter(a, b) : true;
+        },
+        revealAround: (p: number, lon: number, lat: number, km: number) => {
+          const k = this.knowledge as unknown as { revealAround?(v: number, lon: number, lat: number, km: number): void } | undefined;
+          k?.revealAround?.(p, lon, lat, km);
+        },
+        unitUnlocked: (p: number, kind: string) => {
+          const i = this.ideas as unknown as { unitUnlocked?(p: number, kind: string): boolean } | undefined;
+          return i?.unitUnlocked ? i.unitUnlocked(p, kind) : true;
+        },
+      });
     }
     if (opts.bot) this.crown.setBot(true);
     if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
@@ -391,6 +464,7 @@ export class Simulation {
       this.crown.daily(d);
     }
     this.economy.daily(d); // M4: one settlement/realm slot per day (amortised)
+    this.knowledge.daily(d); // M5 sim-explore: border contacts (1/120 of the map per day)
     this.drainEconomy(d);
     if (d % INFLUENCE_EVERY_DAYS === 0) {
       const t0 = this.now();
@@ -422,6 +496,12 @@ export class Simulation {
       const t3 = prof ? this.now() : 0;
       this.faith.monthly(d); // M3 sim-faith: Fé field
       this.ideas.monthly(d); // M3 perf: the ideas year step runs in month 6
+      this.drainIdeas(d);
+      if (this.crown.bot && this.crown.playerPolity) {
+        // M5: the headless bot researches through the logged order path (replay runs with the bot off).
+        const idea = this.ideas.suggestResearch(this.crown.playerPolity);
+        if (idea >= 0) this.crown.submitBot({ kind: "research", polityId: this.crown.playerPolity, idea });
+      }
       if (prof) {
         const t4 = this.now();
         prof.monthly.push(t4 - t0);
@@ -440,6 +520,7 @@ export class Simulation {
       this.ideas.yearly(d); // M3 sim-ideas
       this.faith.yearly(d); // M3 sim-faith: pantheons + loyalty effects
       this.economy.yearly(START_YEAR_AS - d / DAYS_PER_YEAR, d); // M4: LOD tiers, compaction
+      this.knowledge.yearly(); // M5 sim-explore: forget dead realms
       this.drainLume(d);
       // M2a modules fold after the society (the no-op stubs return h unchanged: M1 checksums hold).
       // M2b: the lume module folds nothing while it is untouched (spectator stays bit-identical).
@@ -554,6 +635,7 @@ export class Simulation {
       ideas: this.ideas.codec,
       timelapse: this.timelapse.codec,
       economy: this.economy.codec,
+      fog: this.knowledge.codec,
     };
   }
 
@@ -748,6 +830,18 @@ export class Simulation {
       this.fog.setLineage(lineage);
       changed = full = true;
     }
+    // M5 sim-explore: unit sight / revealed realms (view stamps of the same lineage).
+    this.knowledge.syncView();
+    const rows = this.knowledge.takeViewRows();
+    if (full || rows) {
+      const seen = this.fog.seen;
+      const vm = this.knowledge.viewMask;
+      const c0 = full ? 0 : rows![0] * SIM_W;
+      const c1 = full ? SIM_CELLS : rows![1] * SIM_W;
+      for (let c = c0; c < c1; c++) if (vm[c] > seen[c]) seen[c] = vm[c];
+      if (this.knowledge.viewRev !== this.mergedViewRev) changed = true;
+      this.mergedViewRev = this.knowledge.viewRev;
+    }
     if (fold || changed) {
       const lin = this.isLineage;
       lin.fill(0);
@@ -884,6 +978,7 @@ export class Simulation {
       follow: { polityId: this.followPolity, lineageId: this.followLineage },
       perf: { msPerDay: this.perfMsPerDay, msPerInfluenceTick: this.perfMsPerTick, lagDays: 0 },
       ...this.crownSnapshot(take),
+      known: this.knownSnapshot(),
     };
     this.pendingEvents = [];
     this.pendingAlerts = [];
@@ -894,6 +989,25 @@ export class Simulation {
     this.yearsSinceSnapshot = 0;
     if (this.profile) this.profile.snapshot.push(this.now() - t0);
     return snap;
+  }
+
+  /** M5 sim-units: build queues + supply (used / limit) of the player realm. */
+  private unitsSnapshot(player: PolityId): { unitBuilds?: import("./war/units").UnitBuildInfo[]; unitSupply?: { used: number; limit: number } } {
+    const w = this.war as WarApi & { unitBuilds?(p: number): import("./war/units").UnitBuildInfo[]; supplyOf?(p: number): { used: number; limit: number } };
+    if (!player || !w.unitBuilds || !w.supplyOf) return {};
+    return { unitBuilds: w.unitBuilds(player), unitSupply: w.supplyOf(player) };
+  }
+
+  /** M5 sim-explore: the player's discovered realms (rebuilt only when knowledge changed). */
+  private knownSnapshot(): PolityId[] | undefined {
+    const p = this.crown.playerPolity;
+    if (!p) return undefined;
+    if (p !== this.sentKnownFor || this.knowledge.rev !== this.sentKnownRev || this.labelsDirty) {
+      this.knownCache = this.knowledge.known(p);
+      this.sentKnownFor = p;
+      this.sentKnownRev = this.knowledge.rev;
+    }
+    return this.knownCache;
   }
 
   /**
@@ -941,8 +1055,14 @@ export class Simulation {
       era: this.eras.view(this.day),
       ideas: this.ideas.snapshot(player),
       economy: this.economy.snapshot(player, this.day), // M4
+      // M5 sim-units: the player's build queues (city window) and supply limit (unit panel).
+      ...this.unitsSnapshot(player),
       // M3 sim-crown: AI letters to the player (marriage / federation) and a pretender's ultimatum.
       ...(player ? (crown.letters(this.day) ?? { proposals: [], civilWar: null }) : {}),
+      // M5 sim-diplo: relations/treaties, ranking of powers, the pending decision event.
+      diplo: player ? crown.diploView(this.day) : null,
+      ...crown.rankingView(player, this.day),
+      pendingEvent: player ? crown.pendingEvent(this.day) : null,
     };
   }
 
@@ -964,6 +1084,37 @@ export class Simulation {
     for (const e of ev) {
       const c = econEventToChronicle(e, day, player, bridge, (p) => this.society.lineageOf(p));
       if (c) bridge.emitEvent(c);
+    }
+  }
+
+  /** M5 research: the player's finished Ideas → Chronicle ("Pesquisa concluída"); others are dropped. */
+  private drainIdeas(day: number): void {
+    const ev = this.ideas.drainEvents();
+    const player = this.crown.playerPolity;
+    const bridge = this.society.bridge ?? null;
+    if (!ev.length || !player || !bridge) return;
+    for (const e of ev) {
+      if (e.polityId !== player) continue;
+      const name = IDEAS[e.idea]?.name ?? "uma Ideia";
+      const lineage = this.society.lineageOf(player);
+      const first = e.type === "invented" && e.first;
+      const realm = (bridge as unknown as { shortName?(p: PolityId): string }).shortName?.(player) || "o reino";
+      bridge.emitEvent({
+        day,
+        yearAS: START_YEAR_AS - day / DAYS_PER_YEAR,
+        type: "researchDone",
+        actors: [player],
+        actorNames: [realm],
+        lineages: lineage ? [lineage] : [],
+        place: { lon: e.type === "invented" ? e.lon : 0, lat: e.type === "invented" ? e.lat : 0, name: "" },
+        causes: [{ kind: "culture", text: "a pesquisa", weight: 1 }],
+        title: `Pesquisa concluída: ${name}`,
+        text: first
+          ? `Os sábios de ${realm} concluem ${name}, a primeira vez que alguém em Iomar chega lá: o Legado é nosso.`
+          : `Os sábios de ${realm} concluem ${name}.`,
+        importance: 2,
+        category: "idea",
+      });
     }
   }
 

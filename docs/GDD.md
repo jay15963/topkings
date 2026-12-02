@@ -2,7 +2,7 @@
 
 > Título provisório. Subtítulo do protótipo: **A Era do Lume**.
 > Este arquivo é a fonte da verdade do projeto. Toda decisão nova entra aqui antes de virar código.
-> Última revisão: 2026-12-01.
+> Última revisão: 2026-12-02.
 
 ---
 
@@ -17,6 +17,7 @@
 | **M2** | A Coroa | Jogar como dinastia; exércitos com rota/ETA/confirmação, HPA* + splines, zonas de controle, posturas; bolha e cartão de batalha com Tormenta/Tremor; cercos; ocupação hachurada; colonos; economia (Comida, Riqueza, Mão de obra, Autoridade); IA de guerra com as mesmas ordens do jogador; Profecia; Rei-Nume e Mandato; Heróis e Semideuses; caçar/domar Rascunhos; Relicários; Juramento do Silêncio | uma campanha de 1000 anos jogável de ponta a ponta no celular | **concluída** (2026-12-02; pendências levadas para a M3: picos de desempenho da coroa, muralhas que caem pouco, sons próprios dos momentos do Lume) |
 | **M3** | Profundidade | Ideias como frentes (24), Escolas × Engenho × Mãos Nuas; sucessão e guerra civil, casamento e união pessoal, federações, independência colonial; panteões completos, Cisma, sincretismo, Numes Apagados; campo de Fé na GPU; suprimento, estações e atrito; Saara Verde; Minguante, Elipse, Século Calado; cinemática completa do Silêncio, Desmandato e Juízo; Livro do Silêncio com timelapse exportável; save/load; build Android | protótipo completo 4000 a.S. → Ano 0 | **em andamento** (iniciada 2026-12-02, sprint de 1 hora pedido pelo usuário) |
 | **M4** | O Mercado | Economia viva de grand strategy (§6b): 30 bens, jazidas no mapa, celeiros por cidade e total do reino, lotes e construções com métodos de produção ligados às Ideias, salários e empregos, 3 camadas com cestas de consumo e padrão de vida, Feiras com preço por oferta e demanda, comércio orgânico e tratados comerciais, imposto/incentivo por bem (−500% a +500%), investimento orgânico, exército consumindo bens, Livro de Contas com muitos gráficos e modos de mapa | economia jogável e legível de ponta a ponta no PC, sem travadas; todo bem tem destino; 1000 anos determinísticos | **em andamento** (iniciada 2026-12-02 03:00, prazo 12:30) |
+| **M5** | Hostes, Mar e Diplomacia | §6c: unidades construídas nas cidades (soldo + bens), exércitos que se separam/juntam e grupos no painel de unidades, suprimento por cidade e barra de desgaste, colono e explorador, névoa revelada por unidades e tratados, fronteiras fechadas, diplomacia com relações, tratados e alianças, árvore de pesquisa, orçamento por setor, ranking de potências, tooltips em camadas e Enciclopédia com Tutorial, gerador de bandeiras, nomes melhores; Passada B: marinha completa, estoque de frota e criação de civilização | as duas passadas jogáveis no PC, a IA usando tudo, 1000 anos determinísticos | **em andamento** (Passada A iniciada 2026-12-02) |
 
 **M1 sem dinastia (decisão 2026-11-29):** na M1 o jogador ainda não governa. Ao entrar no mapa ele **escolhe um bando para acompanhar** (toque num bando; "Escolher por mim" pega o mais fértil). O **mar de nuvens** se abre sobre o que a linhagem desse bando (ele e todas as civs que descendem dele) já controlou ou avistou (~300 km além da fronteira). A câmera não é limitada pela névoa; no menu há "Revelar o mundo" (modo espectador). Na M2 o bando acompanhado vira a dinastia.
 
@@ -186,7 +187,7 @@ Você começa como os anciãos de um bando de ~800 pessoas num vale que escolhe.
 - **Recursos:** Comida (local), Riqueza, Mão de obra, Autoridade (capital político) e **Lume** (magia).
 - **Recursos estratégicos** seguem a geologia: cobre e ferro em cordilheiras, **estanho raríssimo** (6–10 jazidas), cavalos na estepe, madeira, sal, incenso.
 - **Assentamentos:** Acampamento 200 → Aldeia 1k → Vila 5k → Cidade 20k → Grande Cidade 80k; crescimento logístico limitado pela comida da área (raio ≈ 30 km × √nível). Um **foco** por cidade (Crescer/Construir/Recrutar) e uma **Grande Obra** por nível (Celeiro, Muralhas, Templo, Porto, Biblioteca). Sem fila de construção.
-- **Ideias em vez de árvore:** ~24 (Cobre, Irrigação, Escrita, Bronze, Carro de guerra, Vela, Ferro, Moeda, Alfabeto, Falange, Estradas, Arco montado, Filosofia…) inventadas onde há condições e **espalhadas pelo mapa como frentes brilhantes**. Fechar fronteiras protege a tradição e atrasa.
+- **Ideias em vez de árvore** (substituído pela árvore de pesquisa da M5, §6c): ~24 (Cobre, Irrigação, Escrita, Bronze, Carro de guerra, Vela, Ferro, Moeda, Alfabeto, Falange, Estradas, Arco montado, Filosofia…) inventadas onde há condições e **espalhadas pelo mapa como frentes brilhantes**. Fechar fronteiras protege a tradição e atrasa.
 - **Rotas do Estanho:** caravanas e navios visíveis; cortá-las enfraquece exércitos de bronze e alimenta o **Grande Colapso** (~1200 a.S.).
 - **Pulso da Estepe:** ciclos de seca lançam hordas nômades.
 - **Saara Verde:** bioma alternativo que seca entre ~3500 e 2500 a.S., ligado ao Lume.
@@ -215,6 +216,74 @@ Mecânicas de grand strategy econômico com nomes e forma próprios do TopKings 
 - **Crônica econômica:** fomes, picos de preço, rotas fechadas, primeira chegada de um bem.
 - **Interfaces:** **Livro de Contas do Reino** (Estoque, Produção com cadeia, Mercado com preços e oferta×demanda, Impostos e incentivos, População e instrução, Orçamento, Tratados), gráficos de histórico de tudo, cartão de cidade com lotes, modos de mapa Recursos, Feiras, Prosperidade e Instrução.
 - **Nível de detalhe:** reinos distantes do jogador têm a economia somada no nível do reino.
+
+---
+
+## 6c. Hostes, Mar e Diplomacia (M5) — decisões do usuário, 2026-12-02
+
+Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios do TopKings. Entrega em duas passadas de ~2 h: **Passada A** (tudo abaixo menos o que está marcado B) e **Passada B** (marinha, estoque de frota, IA logística, criação de civilização).
+
+**Pesquisa (substitui "Ideias em vez de árvore")**
+- As Ideias viram uma **árvore de pesquisa**: cada reino pesquisa a Ideia que quiser, desde que tenha os pré-requisitos; não precisa estar perto de onde ela nasceu.
+- Pontos de pesquisa vêm dos **Letrados** e da **Instrução** (e do orçamento de educação).
+- A difusão por frentes continua, como em EU4, mas só dá **bônus alto de pesquisa** (até ~+75%) naquela Ideia para quem a vê chegar pelos vizinhos.
+- Ideias liberam métodos de produção (M4), **tipos de unidade terrestre e naval**. Navios de alto mar (caravela) ficam fora do escopo (~1400).
+
+**Unidades e exércitos (substitui "Erguer hoste")**
+- Cada cidade **constrói unidades** (custam bens, Riqueza, mão de obra e tempo; mantêm-se com soldo e bens por mês). Tipos iniciais: Lanceiros, Arqueiros, Cavaleiros (com cavalos), depois os liberados por Ideias; **Colono** e **Explorador**.
+- Um exército é um grupo de unidades; existe até morrer ou ser dissolvido. Separar, juntar, dissolver unidade por unidade.
+- Cada unidade tem **homens sãos, feridos e mortos**: feridos voltam com tempo, mortos não.
+- **Painel de unidades** no canto superior direito: todas as unidades/exércitos de terra e mar, rolagem vertical, arrastar para criar **grupos** com ícone e cor; clicar seleciona e voa até eles.
+
+**Suprimento e desgaste**
+- Cada cidade **sustenta** um número de unidades militares proporcional à população; acima disso há desgaste. Longe de cidades também há desgaste. Reabastece em cidades próprias, de **aliados** e de quem tem **fronteiras abertas**.
+- **Barra de desgaste** em toda unidade (terra e mar): **vermelho** perde homens; **amarelo** estável; **verde** recupera feridos. A cor final é a **pior** entre a do orçamento e a do suprimento.
+- **Ícone do motivo** sobre a unidade de terra em desgaste, com tooltip (ex.: "a cidade não sustenta 4 unidades, limite 2"; "longe de cidades"; "território fechado"; "orçamento cortado").
+- Exploradores também se desgastam: um limite natural de até onde chegam a pé.
+
+**Orçamento por setor (Paradox)**
+- Controles no Orçamento para **exército, marinha, construção, educação e corte** (setores do Estado; economia privada fica para a fase de sociedade, leis, partidos e governos).
+- Exército/marinha: corte → vermelho (perdas lentas, não catastróficas), pequeno → amarelo, bom → verde. Construção: ritmo das obras. Educação: Instrução e pesquisa.
+
+**Colonização (Civ6)**
+- O **Colono** é construído numa cidade (tira população dela) e come muita comida por mês até colonizar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército e tem a ação **Colonizar**, que funda uma aldeia. Ícone de **terra** ou **mar** acima dele diz se o lugar terá acesso ao mar. A IA usa o mesmo sistema.
+
+**Exploração e névoa**
+- Unidades revelam o mar de nuvens em volta. O **Explorador** é rápido e enxerga longe.
+- Tratado com um reino ou guerra contra ele revela todo o seu território; existe o tratado de **compartilhar mapas**.
+- Reinos não descobertos não aparecem em listas (tratados, ranking mostra "?" e "Desconhecida" no lugar da bandeira).
+
+**Fronteiras**
+- Não se entra em território alheio sem **fronteiras abertas** (vale para os dois lados) ou guerra. A fronteira também cobre uma **zona marítima** invisível que bloqueia navios (B). Ao apontar um destino bloqueado, o cursor explica o motivo.
+
+**Diplomacia**
+- **Relações** (−100 a +100) entre cada par de reinos: sobem com presentes, tratados, casamentos e "melhorar relações"; caem com guerras, fronteiras, recusas e rivalidade. A IA tem interesses e muda relações sozinha.
+- **Relutância** trava tratados: comércio, mapas, fronteiras abertas, portos compartilhados (B) e **aliança**.
+- **Aliança:** o aliado é chamado para guerras **defensivas e ofensivas** e precisa aceitar; recusar custa relação. Placas de cidade: verde nas próprias, azul nas aliadas, vermelho em guerra.
+- **Cartão diplomático** ao clicar num reino: tratados, melhorar relações, aliança, declarar guerra, etc.
+
+**Ranking de potências (Victoria 3)**
+- Pontuação geral soma exército, marinha, tecnologia, qualidade de vida, tamanho, população e economia. **Top 10 ouro** (grandes potências), **11–32 prata**, **33+ bronze**. O cartão do reino mostra bandeira e posição.
+
+**Interface**
+- Uma **janela única de cidade** com todas as informações e ações.
+- Lume, Ideias (árvore) e Livro de Contas descem para uma barra **abaixo do cartão do reino**; avisos viram **ícones (medalhões) à direita** dele, como num grand strategy: passar o mouse desdobra o cartão do aviso; clicar abre um **modal de decisão** no centro.
+- **Eventos de decisão** (estilo Paradox) pausam o jogo.
+- **Placas de cidade** com nome, bandeira e população (fundo verde nas cidades próprias, vermelho em guerra, azul aliado); bandeira ao lado das unidades.
+- **Tooltips em tudo**: depois de 3 s o tooltip trava e aceita o mouse; termos sublinhados abrem outro tooltip; até 3 abertos. Nome do recurso ao passar o mouse nos depósitos.
+- **Enciclopédia** com busca e aba de **Tutorial**. **Regra de ouro:** toda atualização do jogo atualiza a Enciclopédia e o Tutorial.
+
+**Identidade**
+- **Gerador de bandeiras** com 500+ cargas e símbolos, divisões, bordas e brasões; filtro contra símbolos reais.
+- **Nomes** melhores: nada de "Nova X" genérico para colônias; títulos de Estado variados (Império, República, Principado, Liga, Confederação…) e raízes próprias.
+- **Cada mundo novo tem uma seed nova** (32 bits).
+- **Criar civilização** no início (B): bandeira, cor, nome, cultura, lugar escolhido ou sorteado.
+
+**Marinha (Passada B)**
+- Cidade portuária constrói navios; alguns exigem **Estaleiro**; barcos pequenos em cidades de rio com saída para o mar. Manutenção em bens (madeira), não soldo, sempre paga pelo dono.
+- Desgaste lento na costa, rápido em alto mar. Reparo só com a barra verde, perto de cidade própria, aliada ou com **portos compartilhados**. No vermelho a frota perde navios de vez.
+- Capacidade de transporte soma na frota; **Embarcar** mostra quantos sobem e quantos ficam. Colonos e exploradores embarcam.
+- **Estoque da frota**: carregar/descarregar bens; tropas por perto se abastecem dele; ícone discreto de nível de suprimento (vermelho crítico). A IA entende esse sistema.
 
 ---
 

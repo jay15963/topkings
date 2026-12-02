@@ -571,3 +571,223 @@
     z-index: 19;
   }
 }
+
+/* ---- M5 army actions (ui-windows): next to the ArmyBar, bottom-left. ---- */
+.armyActs {
+  position: absolute;
+  z-index: 17;
+  left: calc(var(--safe-left, 0px) + 16px + 404px + 12px);
+  bottom: calc(var(--safe-bottom, 0px) + 8px);
+  width: 330px;
+  max-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  color: var(--ink, #2a1a06);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbf1d8, #ecd8ac);
+  box-shadow: 0 0 0 1.5px #8a6421, 0 0 0 3.5px #3c2508, 0 14px 34px rgba(0, 0, 0, 0.45);
+  animation: actsIn 0.38s cubic-bezier(0.2, 0.85, 0.25, 1.15) both;
+  pointer-events: auto;
+}
+@keyframes actsIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+}
+.actsHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.attr {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.attr i {
+  width: 34px;
+  height: 7px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(60, 37, 8, 0.6);
+}
+.attr[data-tier="green"] i {
+  background: #4f9a46;
+}
+.attr[data-tier="yellow"] i {
+  background: #d9b03a;
+}
+.attr[data-tier="red"] i {
+  background: #c2381f;
+  animation: attrPulse 1s ease-in-out infinite;
+}
+.attr small {
+  opacity: 0.75;
+}
+@keyframes attrPulse {
+  50% {
+    box-shadow: 0 0 0 1px #6a1508, 0 0 8px rgba(194, 56, 31, 0.9);
+  }
+}
+.actsEmpty {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.75;
+}
+.units {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  overflow-y: auto;
+}
+.unit {
+  display: flex;
+  gap: 4px;
+  animation: actsIn 0.3s ease-out both;
+}
+.unitPick {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  color: inherit;
+  background: rgba(255, 250, 230, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.35);
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.unit[data-picked] .unitPick {
+  background: rgba(246, 217, 138, 0.7);
+  box-shadow: inset 0 0 0 1.5px #a8792a;
+}
+.unitName {
+  font-weight: 600;
+}
+.coast {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-style: normal;
+  color: #fff;
+  background: #3f6b8a;
+}
+.menBar {
+  grid-column: 1 / -1;
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(60, 37, 8, 0.18);
+}
+.menBar i {
+  display: block;
+  height: 100%;
+  background: #4f7a3a;
+  transition: width 0.5s;
+}
+.menBar i[data-w] {
+  background: #d9a03a;
+}
+.unitPick small {
+  grid-row: 1;
+  grid-column: 2;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.unitX {
+  width: 30px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  color: #6a1508;
+  background: rgba(255, 250, 230, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.35);
+}
+.unitX[data-armed] {
+  color: #fff;
+  background: #a8321e;
+}
+.actsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.actBtn {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 15px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink, #2a1a06);
+  background: rgba(255, 250, 230, 0.9);
+  box-shadow: inset 0 0 0 1px #8a6421;
+  transition: transform 0.15s, filter 0.2s;
+}
+.actBtn[data-gold] {
+  font-weight: 600;
+  background: linear-gradient(180deg, #f6d98a, #d4a94a 60%, #a8792a);
+  box-shadow: 0 0 0 1px #6b4a1c, 0 2px 5px rgba(60, 37, 8, 0.35);
+}
+.actBtn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.actBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.borderWarn {
+  position: absolute;
+  z-index: 40;
+  top: 38%;
+  left: 50%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: min(420px, 90vw);
+  padding: 10px 14px;
+  color: #fff1e6;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #a8321e, #6a1508);
+  box-shadow: 0 0 0 1.5px #f6d98a, 0 12px 30px rgba(0, 0, 0, 0.5);
+  transform: translateX(-50%);
+  animation: warnIn 0.4s cubic-bezier(0.2, 0.85, 0.25, 1.3) both;
+  pointer-events: none;
+}
+.borderWarn span {
+  display: flex;
+  flex-direction: column;
+}
+.borderWarn small {
+  font-size: 12px;
+  opacity: 0.9;
+}
+@keyframes warnIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px) scale(0.92);
+  }
+}
+@media (max-width: 900px) {
+  .armyActs {
+    left: auto;
+    right: calc(var(--safe-right, 0px) + 8px);
+    width: 280px;
+  }
+}

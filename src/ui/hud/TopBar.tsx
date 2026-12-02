@@ -19,6 +19,7 @@ import { attachSimHud, useSimEvents, useSimState, useSimWorld } from "./simHud";
 import { attachCrown, useCrownData } from "./crown/crownStore";
 import RealmLine from "./crown/RealmLine";
 import Flag from "./flags/Flag";
+import ShellBar, { RankBadge } from "./shell/ShellBar";
 import styles from "./TopBar.module.css";
 
 export interface TopBarProps {
@@ -188,6 +189,22 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
   // Never leave the shared store thinking a menu is open after the HUD goes away.
   useEffect(() => () => hud.setMenuOpen(false), []);
 
+  // M5: notices sit as balloons to the right of the realm card; publish its width for them.
+  useEffect(() => {
+    const el = plateRef.current;
+    const root = document.documentElement;
+    if (!el || !realmMode) {
+      root.style.removeProperty("--realm-card-w");
+      return;
+    }
+    const ro = new ResizeObserver(() => root.style.setProperty("--realm-card-w", `${Math.ceil(el.getBoundingClientRect().width)}px`));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty("--realm-card-w");
+    };
+  }, [realmMode]);
+
   // After the Silêncio the world has ended, not paused: the ribbon rolls up for good.
   const pauseText = paused && reason && !simHud.ended ? PAUSE_TEXT[reason] : undefined;
 
@@ -203,6 +220,7 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
               onClick={() => bus.emit("civSelect", { polityId: dynasty.polityId })}
             />
           )}
+          {realmMode && <RankBadge bus={bus} />}
           <span ref={capitalRef} className={styles.capital} aria-hidden>
             <svg viewBox="-16 -16 32 32" width="100%" height="100%">
               <defs>
@@ -244,6 +262,7 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
             {realmMode && <RealmLine realm={crown.data.realm!} />}
           </span>
         </div>
+        {realmMode && <ShellBar bus={bus} />}
         <div className={styles.ribbon} data-show={!!pauseText || undefined} data-auto={reason === "auto" || undefined} aria-live="polite">
           <span className={styles.ribbonText}>{pauseText ?? ""}</span>
         </div>

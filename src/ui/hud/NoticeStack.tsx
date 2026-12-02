@@ -25,6 +25,7 @@ import { EventGlyph } from "./eventGlyphs";
 import { haptic, hud, prefersReducedMotion, useLeftHanded } from "./hudStore";
 import { attachSimHud } from "./simHud";
 import { attachCrown, useCrownView } from "./crown/crownStore";
+import { attachShell } from "./shell/shellStore";
 import { CATEGORY_LABEL, CATEGORY_SHORT } from "./labels";
 import { flyWidthFor } from "./fly";
 import { isArrivalKind } from "@/game/demo/simEvents";
@@ -468,6 +469,34 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
             item={it}
             left={left}
             onTap={(n) => {
+              // M5: with a realm, a balloon opens the central decision modal (GDD §6c).
+              if (realmMode) {
+                const hasPlace = n.lon !== undefined && n.lat !== undefined;
+                attachShell(bus).pushDecision({
+                  key: `notice:${n.id}`,
+                  kicker: CATEGORY_LABEL[n.category] ?? "Aviso",
+                  title: n.title,
+                  body: n.body ?? "",
+                  glyph: n.kind ?? n.category,
+                  choices: [
+                    ...(hasPlace || n.polityId
+                      ? [
+                          {
+                            label: hasPlace ? "Ir até lá" : "Ver o reino",
+                            tone: "gold" as const,
+                            pick: () => {
+                              flyTo(n);
+                              if (n.polityId) bus.emit("civSelect", { polityId: n.polityId });
+                              dismiss(n.id, "next");
+                            },
+                          },
+                        ]
+                      : []),
+                    { label: "Entendido", tone: "ink" as const, pick: () => dismiss(n.id, "swipe") },
+                  ],
+                });
+                return;
+              }
               if (!flyTo(n)) bus.emit("sfx", { name: "tick" });
               if (n.polityId) bus.emit("civSelect", { polityId: n.polityId });
             }}

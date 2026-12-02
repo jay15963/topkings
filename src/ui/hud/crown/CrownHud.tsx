@@ -36,7 +36,10 @@ import AudioReadout, { audioReadoutRequested } from "./AudioReadout";
 import DepthHud from "./m3/DepthHud";
 import EconHud from "../economy/EconHud";
 import { ColonistBar, SiegeCard, WarsButton, WarsPanel } from "./WarSheets";
-import { DivineCeremony, HuntBar, LumeButton, LumeCards, LumePanel, MandateCard, useLumeDemo } from "./LumeSheets";
+import { DivineCeremony, HuntBar, LumeCards, LumePanel, MandateCard, useLumeDemo } from "./LumeSheets";
+import UnitPanel from "../shell/UnitPanel";
+import RankingWindow from "../shell/RankingWindow";
+import DecisionModal from "../shell/DecisionModal";
 
 export interface CrownHudProps {
   bus: Bus;
@@ -396,7 +399,6 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <WarsPanel bus={bus} store={store} />
       <SiegeCard bus={bus} store={store} />
       <ColonistBar bus={bus} store={store} />
-      <LumeButton bus={bus} store={store} />
       <LumePanel bus={bus} store={store} />
       <HuntBar bus={bus} store={store} />
       <MandateCard bus={bus} store={store} />
@@ -404,6 +406,10 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <DivineCeremony bus={bus} store={store} />
       <DepthHud bus={bus} store={store} time={time} />
       <EconHud bus={bus} store={store} sim={sim} />
+      {/* M5 shell (Lume moved to the button row under the realm card, TopBar/ShellBar). */}
+      <UnitPanel bus={bus} />
+      <RankingWindow bus={bus} />
+      <DecisionModal bus={bus} time={time} />
       {audioDebug && <AudioReadout />}
     </>
   );

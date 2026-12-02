@@ -1,0 +1,112 @@
+/**
+ * Tutorial tab of the Enciclopédia: the first hour, step by step (GDD §6c golden rule:
+ * every game update updates the Tutorial too). Text uses the same [[id|label]] markup.
+ */
+export interface TutorialStep {
+  id: string;
+  title: string;
+  /** Short line under the title in the step list. */
+  lead: string;
+  body: string;
+  /** Entry to open with "Ler mais". */
+  entry?: string;
+}
+
+export const TUTORIAL: readonly TutorialStep[] = [
+  {
+    id: "nasce-um-povo",
+    title: "Nasce um povo",
+    lead: "Escolha o vale e una os clãs.",
+    body:
+      "Você começa como os anciãos de um bando de ~800 pessoas. Escolha um vale fértil (rios e costa ajudam) e celebre a cerimônia **Nasce um povo**: nome, estandarte e língua. Seu bando sai dela já como tribo.\n\nDica: perto de um rio a comida cresce mais, e as [[nascentes|Nascentes]] por perto dão [[lume|Lume]].",
+    entry: "dinastia",
+  },
+  {
+    id: "tempo",
+    title: "Domine o tempo",
+    lead: "Pausa, as cinco luas e as Leis do Tempo.",
+    body:
+      "O [[astrolabio|Astrolábio]], no canto inferior direito, controla o tempo. **Espaço** pausa; **1 a 5** escolhem a lua. Pause sempre que precisar pensar: todas as ordens funcionam pausado.\n\nAs [[leis-do-tempo|Leis do Tempo]] pausam o jogo sozinhas quando algo importante acontece (eventos, guerras, batalhas). Comece na 3ª lua (1 mês/s) para sentir o ritmo.",
+    entry: "astrolabio",
+  },
+  {
+    id: "olhar",
+    title: "Leia o mapa e os tooltips",
+    lead: "Passe o mouse em tudo; segure 3 s para fixar.",
+    body:
+      "Arraste para mover a câmera e use a roda para o zoom. A tecla **M** troca o [[modos-de-mapa|modo de mapa]]: Recursos mostra as [[recursos|jazidas]] perto de você.\n\nTodo número tem um tooltip. Espere o anel dourado completar (**3 s**) e o tooltip [[tooltips|trava]]: aí leve o mouse para dentro e passe nas palavras sublinhadas para abrir outro por cima.",
+    entry: "tooltips",
+  },
+  {
+    id: "cidade",
+    title: "Cuide da primeira cidade",
+    lead: "Abra a janela da cidade e construa nos lotes.",
+    body:
+      "Clique na sua aldeia para abrir a **janela da cidade**. Veja as [[camadas]] e o [[padrao-de-vida|padrão de vida]], o [[celeiro]] e os [[lotes]] livres.\n\nComece pela comida (Fazenda, Pesqueiro) e por materiais (Lenhadores, Pedreira): toda obra pede pedra, madeira e ferramentas. Escolha o [[foco]] **Crescer** no começo.",
+    entry: "assentamentos",
+  },
+  {
+    id: "dinheiro",
+    title: "Equilibre o Tesouro",
+    lead: "Livro de Contas, impostos e Orçamento.",
+    body:
+      "Abra o [[livro-de-contas|Livro de Contas]] na barra abaixo do cartão do reino. Em **Impostos**, mantenha níveis moderados: impostos altos derrubam a [[lealdade]]. Em **Orçamento**, veja as entradas e saídas do [[tesouro|Tesouro]] e os controles por setor.\n\nNo começo, deixe **educação** e **construção** altas e o **exército** médio; corte a **corte** se o dinheiro apertar.",
+    entry: "orcamento",
+  },
+  {
+    id: "pesquisa",
+    title: "Escolha uma pesquisa",
+    lead: "A árvore de Ideias e o bônus de difusão.",
+    body:
+      "Abra a [[pesquisa|Pesquisa]] e escolha uma Ideia disponível. Os pontos vêm dos letrados e da [[instrucao|Instrução]]. Ideias que já chegam pelos vizinhos (frentes brilhantes) ficam até ~75% mais baratas: o [[difusao|bônus de difusão]].\n\nBoas primeiras escolhas: Cerâmica e Tecelagem (crescimento e lealdade), Cobre (o primeiro metal) e Calendário.",
+    entry: "pesquisa",
+  },
+  {
+    id: "explorar",
+    title: "Explore o mar de nuvens",
+    lead: "Construa um Explorador e descubra os vizinhos.",
+    body:
+      "O mundo fora do seu reino está sob o [[nevoa|mar de nuvens]]. Na janela da cidade, construa um [[explorador|Explorador]]: ele enxerga longe. Selecione-o, clique num destino e confirme.\n\nObserve a [[desgaste|barra de desgaste]]: longe de cidades ela fica vermelha e o explorador perde homens. Volte antes que ele se acabe.",
+    entry: "explorador",
+  },
+  {
+    id: "expandir",
+    title: "Funde uma aldeia nova",
+    lead: "O Colono e a ação Colonizar.",
+    body:
+      "Um [[colono|Colono]] tira gente da cidade e come bastante comida por mês: veja o custo antes de construir. Leve-o a uma terra fértil e livre e use **Colonizar**. O ícone acima dele mostra **terra** ou **mar** (se a aldeia terá costa).\n\nMais aldeias = mais comida, mais [[lotes]] e mais [[suprimento]] para o exército.",
+    entry: "colono",
+  },
+  {
+    id: "exercito",
+    title: "Erga um exército",
+    lead: "Unidades, suprimento e desgaste.",
+    body:
+      "Construa [[lanceiros|Lanceiros]] e [[arqueiros|Arqueiros]] na janela da cidade. Unidades prontas formam um [[exercito|exército]], que aparece no [[painel-unidades|painel de unidades]] (canto superior direito).\n\nCada cidade sustenta poucas unidades: acima do [[suprimento|limite]] a barra fica vermelha. Espalhe os exércitos entre cidades e mantenha o setor **exército** do Orçamento verde.",
+    entry: "unidades",
+  },
+  {
+    id: "vizinhos",
+    title: "Faça amigos (e rivais)",
+    lead: "Relações, tratados e alianças.",
+    body:
+      "Clique num reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]]. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.",
+    entry: "diplomacia",
+  },
+  {
+    id: "guerra",
+    title: "A primeira guerra",
+    lead: "Declarar, marchar, cercar.",
+    body:
+      "Declare [[guerra]] pelo cartão diplomático. Seus aliados são chamados. Marche até o inimigo: a rota mostra os trechos de desgaste. Nas [[batalhas]], decida entre **Comprometer reservas** ou **Recuar**. Tome cidades com [[cerco|cercos]].\n\nO cansaço de guerra pesa na lealdade: não lute para sempre.",
+    entry: "guerra",
+  },
+  {
+    id: "eventos",
+    title: "Decisões e ranking",
+    lead: "Eventos que pausam e a sua posição entre as potências.",
+    body:
+      "[[eventos|Eventos de decisão]] pausam o jogo e abrem um modal: passe o mouse em cada escolha para ver o efeito. Avisos chegam como balões à direita do cartão do reino.\n\nNo [[ranking]], mire o **ouro** (top 10). E lembre: em 4000 anos vem o [[silencio|Silêncio]]. Boa Era do Lume!",
+    entry: "ranking",
+  },
+];

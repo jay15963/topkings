@@ -4,8 +4,9 @@
 .dock {
   position: absolute;
   z-index: 16;
-  top: calc(var(--safe-top) + 118px);
-  right: calc(var(--safe-right) + 70px);
+  /* M5: the unit panel owns the top-right column; the save button sits beside the menu buttons. */
+  top: calc(var(--safe-top) + 12px);
+  right: calc(var(--safe-right) + 124px);
   display: flex;
   flex-direction: column;
   gap: 8px;

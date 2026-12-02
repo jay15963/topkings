@@ -10,6 +10,7 @@ import { useId, type ReactElement } from "react";
 import { FLAG_TINCTURES, type FlagCharge, type FlagSpec } from "@/game/sim/types";
 import { isFlagAcceptable } from "./filter";
 import { GlyphShape } from "./glyphShapes";
+import { ArmsPaint, BorderPaint, OrdinaryPaint, SymbolPaint } from "./heraldry";
 
 export interface FlagProps {
   spec: FlagSpec;
@@ -177,7 +178,8 @@ function Charge({ charge, scale = 1 }: { charge: FlagCharge; scale?: number }): 
   const slot = CHARGE_SLOTS[charge.position] ?? CHARGE_SLOTS.center;
   const fill = tinctureCss(charge.tincture);
   const n = charge.count;
-  const s = slot.s * scale * (n === 1 ? 1 : n === 2 ? 0.72 : 0.6);
+  // Procedural symbols are fitted a little tighter than the legacy glyphs: scale them up to match.
+  const s = slot.s * scale * (n === 1 ? 1 : n === 2 ? 0.72 : 0.6) * (charge.sym !== undefined ? 1.12 : 1);
   let spots: [number, number][];
   if (n === 1) spots = [[slot.x, slot.y]];
   else if (n === 2) spots = [[slot.x - slot.dx * 0.62, slot.y], [slot.x + slot.dx * 0.62, slot.y]];
@@ -187,7 +189,7 @@ function Charge({ charge, scale = 1 }: { charge: FlagCharge; scale?: number }): 
     <>
       {spots.map(([x, y], i) => (
         <g key={i} transform={`translate(${x} ${y}) scale(${s})`}>
-          <GlyphShape glyph={charge.glyph} fill={fill} />
+          {charge.sym !== undefined ? <SymbolPaint sym={charge.sym} fill={fill} /> : <GlyphShape glyph={charge.glyph} fill={fill} />}
         </g>
       ))}
     </>
@@ -195,7 +197,7 @@ function Charge({ charge, scale = 1 }: { charge: FlagCharge; scale?: number }): 
 }
 
 /** The whole 30×20 flag face (division, quarters, canton, charge) without frame. */
-function Face({ spec }: { spec: FlagSpec }): ReactElement {
+function Face({ spec, id }: { spec: FlagSpec; id: string }): ReactElement {
   const quarters = spec.quarters && spec.quarters.length >= 2 ? spec.quarters : null;
   return (
     <>
@@ -209,24 +211,34 @@ function Face({ spec }: { spec: FlagSpec }): ReactElement {
           return (
             <svg key={i} x={x} y={y} width={w} height={h} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
               <Division spec={q} />
+              {q.ordinary && <OrdinaryPaint o={q.ordinary} fill={tinctureCss(q.ordinary.tincture)} />}
               {q.charge && <Charge charge={{ ...q.charge, position: "center" }} />}
             </svg>
           );
         })
       ) : (
-        <Division spec={spec} />
+        <>
+          <Division spec={spec} />
+          {spec.ordinary && <OrdinaryPaint o={spec.ordinary} fill={tinctureCss(spec.ordinary.tincture)} />}
+        </>
       )}
+      {spec.border && !quarters && <BorderPaint b={spec.border} fill={tinctureCss(spec.border.tincture)} fill2={tinctureCss(spec.border.tincture2)} />}
       {quarters && <path d={`M${W / 2} 0 L${W / 2} ${H} ${quarters.length > 2 ? `M0 ${H / 2} L${W} ${H / 2}` : ""}`} stroke="rgba(226,178,64,.9)" strokeWidth={0.7} />}
       {spec.canton && (
         <g>
           <svg x={0} y={0} width={W * 0.44} height={H * 0.5} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             <Division spec={spec.canton} />
+            {spec.canton.ordinary && <OrdinaryPaint o={spec.canton.ordinary} fill={tinctureCss(spec.canton.ordinary.tincture)} />}
             {spec.canton.charge && <Charge charge={{ ...spec.canton.charge, position: "center" }} />}
           </svg>
           <rect width={W * 0.44} height={H * 0.5} fill="none" stroke="rgba(226,178,64,.95)" strokeWidth={0.6} />
         </g>
       )}
-      {spec.charge && !quarters && <Charge charge={spec.canton && spec.charge.position === "canton" ? { ...spec.charge, position: "fly" } : spec.charge} />}
+      {spec.arms && !quarters ? (
+        <ArmsPaint arms={spec.arms} charge={spec.charge} tincture={tinctureCss} id={id} scale={spec.canton ? 0.9 : 1} />
+      ) : (
+        spec.charge && !quarters && <Charge charge={spec.canton && spec.charge.position === "canton" ? { ...spec.charge, position: "fly" } : spec.charge} />
+      )}
     </>
   );
 }
@@ -282,6 +294,7 @@ export default function Flag({ spec, size = 24, title, className, animated }: Fl
         <g clipPath={`url(#${id}-clip)`}>
           <svg x={3.8} y={5.6} width={14.8} height={10.8} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             <Division spec={s} />
+            {s.ordinary && <OrdinaryPaint o={s.ordinary} fill={tinctureCss(s.ordinary.tincture)} />}
           </svg>
           <rect x={3.8} y={5.6} width={14.8} height={10.8} fill={`url(#${id}-sheen)`} />
         </g>
@@ -292,7 +305,11 @@ export default function Flag({ spec, size = 24, title, className, animated }: Fl
         <circle cx={3.25} cy={3} r={2.9} fill={`url(#${id}-gold)`} stroke="rgba(40,24,10,.8)" strokeWidth={0.4} />
         {s.charge && (
           <g transform="translate(3.25 3) scale(0.22)">
-            <GlyphShape glyph={s.charge.glyph} fill={tinctureCss(s.charge.tincture === 0 ? 7 : s.charge.tincture)} inkWidth={1} />
+            {s.charge.sym !== undefined ? (
+              <SymbolPaint sym={s.charge.sym} fill={tinctureCss(s.charge.tincture === 0 ? 7 : s.charge.tincture)} inkWidth={1.6} />
+            ) : (
+              <GlyphShape glyph={s.charge.glyph} fill={tinctureCss(s.charge.tincture === 0 ? 7 : s.charge.tincture)} inkWidth={1} />
+            )}
           </g>
         )}
       </svg>
@@ -307,7 +324,7 @@ export default function Flag({ spec, size = 24, title, className, animated }: Fl
         <rect width={W} height={H} rx={0.8} />
       </clipPath>
       <g clipPath={`url(#${id}-clip)`}>
-        <Face spec={s} />
+        <Face spec={s} id={id} />
         <rect width={W} height={H} fill={`url(#${id}-sheen)`} style={{ mixBlendMode: "soft-light" }} />
         <rect width={W} height={H} fill={`url(#${id}-sheen)`} opacity={0.45} />
       </g>

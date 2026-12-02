@@ -31,7 +31,7 @@ import type { AiArmy } from "../ai/host";
 import { fnvWord } from "../world/math";
 import { kmBetween } from "../society/dmath";
 import { readJson, writeJson } from "../save/codec";
-import { CrownShared } from "./shared";
+import { CrownShared, monthOf, yearPhrase } from "./shared";
 import { Diplomacy, OFFER_FROM_PLAYER_ANSWER_DAYS, PLAYER_BREATH_YEARS, WEAR_LOSS, winnersOf, type WarRec } from "./diplomacy";
 import { Dynasty } from "./dynasty";
 import { MarchReach } from "./reach";
@@ -41,6 +41,22 @@ import { Realms, type RealmStats } from "./realm";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
 import { deathHazard } from "./dynasty";
 import type { KnownIntent } from "../lume/types";
+import { DIPLO_TREATIES, REL_JOIN_WAR, REL_REFUSE_CALL, REL_REFUSE_PROPOSAL, Relations, TREATY_BREAK_HIT, TREATY_NAME, type DiploSnapshot, type DiploTreaty } from "./relations";
+import { Ranking, type RankEntry } from "./ranking";
+import { CALL_TO_ARMS_KEY, Events, PACT_OFFER_KEY, type EventRec, type PendingEventView } from "./events";
+
+/** M5 (sim-diplo): hooks Simulation installs (sim-explore reveal/knows, ranking inputs). */
+export interface DiploHooks {
+  /** sim-explore: reveal all of `target`'s territory to `viewer` (treaty / war). */
+  reveal?(viewer: PolityId, target: PolityId): void;
+  /** sim-explore: `viewer` has discovered `target`. Default: true. */
+  knows?(viewer: PolityId, target: PolityId): boolean;
+  /** Ranking inputs (defaults: 0 / legitimacy·cohesion / population). */
+  ideas?(p: PolityId): number;
+  navy?(p: PolityId): number;
+  living?(p: PolityId): number;
+  economy?(p: PolityId): number;
+}
 
 /** The lume module as the crown sees it (attachLume; Simulation owns it). */
 export interface CrownLumeView {
@@ -78,6 +94,8 @@ export interface CrownStats {
   firstPlayerWarDay?: number;
   /** M3: civil wars, marriages, unions, federations, independences. */
   realm?: RealmStats;
+  /** M5: allies' answers to calls to arms. */
+  allyCalls?: { joined: number; refused: number };
 }
 
 /** The crown with the worker/harness-side extras (Simulation types it this way). */
@@ -89,6 +107,8 @@ export interface CrownImpl extends CrownApi {
   readonly bot: boolean;
   /** Apply the bot's queued orders before `beforeDay` (Simulation, end of each day). */
   flushBot(beforeDay: number): void;
+  /** Queue a bot order for the player's realm (logged when flushed). */
+  submitBot(order: Order): void;
   /** A decision for the player appeared since the last call (exact halt; fixed pause). */
   takeDecisionHalt(): boolean;
   /** Restore the order log of a checkpoint (save/resume). */
@@ -109,6 +129,18 @@ export interface CrownImpl extends CrownApi {
   readonly divine: Divine;
   /** M3: AI letters to the player (snapshot `proposals` / `civilWar`; null = none ever sent). */
   letters(day: number): ReturnType<Realms["view"]> | null;
+  // ---- M5 diplomacy, ranking, events (sim-diplo) ----
+  /** Own land, war, open borders or alliance (sim-units movement; render). */
+  canEnter(a: PolityId, b: PolityId): boolean;
+  isAlly(a: PolityId, b: PolityId): boolean;
+  /** The player's diplomacy view (relations, treaties, envoy, allies); null before a dynasty. */
+  diploView(day: number): DiploSnapshot | null;
+  /** Ranking of powers for the viewer (known flags from sim-explore) and the viewer's entry. */
+  rankingView(viewer: PolityId, day: number): { ranking: RankEntry[]; myRank: RankEntry | null };
+  /** The pending decision event of the player (null = none). */
+  pendingEvent(day: number): PendingEventView | null;
+  setDiploHooks(h: DiploHooks): void;
+  readonly relations: Relations;
 }
 
 export function createCrown(ctx: CrownContext): CrownImpl {
@@ -225,7 +257,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     reach,
     // Same "cooldown" rules declareWar applies (marriage, the dynasty's breathing truce / one front),
     // so an AI intent is never held a whole year only to be refused at the declaration.
-    warBlocked: (att, def, day) => realms.married(att, def) || (def === playerPolity() && playerBreathing(day, true)),
+    warBlocked: (att, def, day) => realms.married(att, def) || rel.isAlly(att, def) || (def === playerPolity() && playerBreathing(day, true)),
   };
   const ai = createWarAi(host);
   // M3: after extinction the war LOD stays anchored on the line's last realm (while it lives).
@@ -244,6 +276,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (p && stats.firstPlayerWarDay === undefined && (w.attackers.includes(p) || w.defenders.includes(p))) stats.firstPlayerWarDay = w.startDay;
     ai.wake([...w.attackers, ...w.defenders]);
     realms.onWar(w.attackers[0], w.defenders[0], w.startDay, playerPolity());
+    diploOnWar(w);
   };
   // M3: rebels and league allies go to war without the Autoridade charge (still capped worldwide).
   realms.declare = (att, def, day, rebel) => {
@@ -258,6 +291,308 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   dip.onWarEnded = (_w, cause) => {
     stats.peaces[cause] = (stats.peaces[cause] ?? 0) + 1;
   };
+
+  // ---------------------------------------------------------------------------------------------
+  // M5 diplomacy (sim-diplo): relations, treaties, alliances (call to arms), ranking, decision events
+  // ---------------------------------------------------------------------------------------------
+
+  const rel = new Relations(sh);
+  const ranking = new Ranking();
+  const events = new Events(sh);
+  let hooks: DiploHooks = {};
+  let diploCache: { key: string; view: DiploSnapshot } | null = null;
+  let rankCache: { key: string; view: { ranking: RankEntry[]; myRank: RankEntry | null } } | null = null;
+  /** warId·65536 + ally: allies that already answered a call for that war (no second call). */
+  let calledAllies: number[] = [];
+  // sim-explore's knowledge (world.fog, deterministic sim state); hooks override (tests / stand-ins).
+  const fogApi = () => (ctx.world as { fog?: { knows(a: number, b: number): boolean; revealPolity(a: number, b: number): void } }).fog ?? null;
+  const knows = (a: PolityId, b: PolityId) => {
+    if (!a || !b || a === b) return true;
+    if (hooks.knows) return hooks.knows(a, b);
+    const f = fogApi();
+    return f ? f.knows(a, b) : true;
+  };
+  const reveal = (viewer: PolityId, target: PolityId) => {
+    if (!viewer || !target || viewer === target) return;
+    if (hooks.reveal) hooks.reveal(viewer, target);
+    else fogApi()?.revealPolity(viewer, target);
+  };
+  const canEnter = (a: PolityId, b: PolityId) => !a || !b || a === b || dip.atWar(a, b) || (rel.treatyMask(a, b) & 6) !== 0;
+  rel.enemies = (p) => dip.enemiesOf(p, false, []);
+  rel.host = {
+    borders: () => host.borders(0),
+    married: (a, b) => realms.married(a, b),
+    atWar: (a, b) => dip.atWar(a, b),
+    hasTruce: (a, b, day) => dip.hasTruce(a, b, day),
+    player: () => playerPolity(),
+    aiForPlayer: () => realmDelegated,
+    reveal,
+    submit(kind, from, to, treaty, day) {
+      const order: Order =
+        kind === "improve"
+          ? { kind: "improveRelations", polityId: from, targetId: to }
+          : kind === "propose"
+            ? { kind: "proposePact", polityId: from, targetId: to, treaty: treaty! }
+            : { kind: "breakPact", polityId: from, targetId: to, treaty: treaty! };
+      applyAi(order, day, from === playerPolity());
+    },
+  };
+  events.host = {
+    neighbour(p, day, atWarOnly, salt) {
+      const nb: PolityId[] = [];
+      for (const k of host.borders(day)) {
+        const lo = Math.floor(k / 65536);
+        const hi = k % 65536;
+        const o = lo === p ? hi : hi === p ? lo : 0;
+        if (!o || !sh.isAlive(o) || dip.atWar(p, o)) continue;
+        if (atWarOnly && !dip.warsOf(o)) continue;
+        nb.push(o);
+      }
+      if (!nb.length) return 0;
+      nb.sort((x, y) => x - y);
+      return nb[salt % nb.length];
+    },
+    stageIndex: (p) => {
+      const st = ctx.bridge?.stageOf(p);
+      return st === "empire" ? 4 : st === "kingdom" ? 3 : st === "chiefdom" ? 2 : st === "tribe" ? 1 : 0;
+    },
+    treasury: (p) => ctx.war.economy(p)?.riqueza ?? 0,
+    addTreasury: (p, v) => (ctx.war as { addRiqueza?: (p: number, v: number) => void }).addRiqueza?.(p, v),
+    addRel: (a, b, v, day) => rel.add(a, b, v, day),
+    joinWar: (warId, p, leader, day) => {
+      const w = dip.war(warId);
+      if (!w) return false;
+      return allyJoins(w, p, leader, day);
+    },
+    refuseCall: (warId, p, leader, day) => allyRefuses(warId, p, leader, day),
+    warName: (warId) => dip.war(warId)?.name ?? "guerra",
+    warAlive: (warId) => !!dip.war(warId),
+    answerPact: (rec, accept, day) => {
+      if (!rec.treaty || !sh.isAlive(rec.other)) return;
+      if (accept) signPact(rec.other, rec.polity, rec.treaty, day);
+      else {
+        rel.add(rec.polity, rec.other, REL_REFUSE_PROPOSAL, day);
+        rel.markProposal(rec.other, rec.polity, rec.treaty, day);
+      }
+    },
+  };
+
+  /** A new war: relations sour, territories revealed, both leaders call their allies. */
+  function diploOnWar(w: WarRec): void {
+    const day = w.startDay;
+    const att = w.attackers[0];
+    const def = w.defenders[0];
+    rel.onWar(att, def, day);
+    reveal(att, def);
+    reveal(def, att);
+    callAllies(w, def, day);
+    callAllies(w, att, day);
+  }
+
+  /** `caller` (a belligerent of w) calls its allies to its side; AI allies answer at once, the player by a decision. */
+  function callAllies(w: WarRec, caller: PolityId, day: number): number {
+    const side: 0 | 1 = w.attackers.includes(caller) ? 0 : 1;
+    const foes = side === 0 ? w.defenders : w.attackers;
+    const p0 = playerPolity();
+    let n = 0;
+    for (const ally of rel.alliesOf(caller)) {
+      if (w.attackers.includes(ally) || w.defenders.includes(ally) || !sh.isAlive(ally)) continue;
+      if (calledAllies.includes(w.id * 65536 + ally)) continue;
+      // An ally of both sides stays out (no call, no penalty).
+      if (foes.some((f) => rel.isAlly(ally, f) || realms.married(ally, f))) continue;
+      n++;
+      if (ally === p0) {
+        events.callToArms(ally, caller, w.id, side === 0, day);
+        continue;
+      }
+      if (aiAcceptsCall(ally, caller, foes[0], day)) allyJoins(w, ally, caller, day);
+      else allyRefuses(w.id, ally, caller, day);
+    }
+    return n;
+  }
+
+  /** The AI ally's answer: same rule for defensive and offensive wars (user decision 2026-12-02). */
+  function aiAcceptsCall(ally: PolityId, leader: PolityId, enemy: PolityId, day: number): boolean {
+    const info = sh.polity(ally, day);
+    if (!info || info.stage === "band") return false;
+    if (dip.warsOf(ally) >= 2 || dip.weariness(ally) >= 0.5) return false;
+    const v = rel.get(ally, leader, day) + rel.interest(ally, leader, day) - 0.3 * rel.get(ally, enemy, day);
+    return v >= 40;
+  }
+
+  function allyJoins(w: WarRec, p: PolityId, leader: PolityId, day: number): boolean {
+    calledAllies.push(w.id * 65536 + p);
+    const side: 0 | 1 = w.attackers.includes(leader) ? 0 : 1;
+    if (!dip.joinWar(w, p, side, day, playerPolity())) return false;
+    rel.add(p, leader, REL_JOIN_WAR, day);
+    for (const f of side === 0 ? w.defenders : w.attackers) {
+      reveal(p, f);
+      reveal(f, p);
+      rel.add(p, f, -20, day);
+    }
+    stats.allyCalls = stats.allyCalls ?? { joined: 0, refused: 0 };
+    stats.allyCalls.joined++;
+    ai.wake([p]);
+    sh.dirtyPolities();
+    return true;
+  }
+
+  function allyRefuses(warId: number, p: PolityId, leader: PolityId, day: number): void {
+    if (!calledAllies.includes(warId * 65536 + p)) calledAllies.push(warId * 65536 + p);
+    rel.add(p, leader, REL_REFUSE_CALL, day);
+    stats.allyCalls = stats.allyCalls ?? { joined: 0, refused: 0 };
+    stats.allyCalls.refused++;
+    const p0 = playerPolity();
+    if (p === p0 || leader === p0)
+      sh.emit(
+        day,
+        "allianceCall",
+        2,
+        "distant",
+        [p, leader],
+        sh.placeOf(p, day),
+        [{ kind: "treaty", text: "chamado recusado", weight: 1 }],
+        `${sh.shortName(p, day)} recusa o chamado`,
+        `${sh.fullName(p, day)} recusou o chamado às armas de ${sh.fullName(leader, day)}; a aliança esfriou.`,
+      );
+  }
+
+  function signPact(a: PolityId, b: PolityId, t: DiploTreaty, day: number): void {
+    rel.sign(a, b, t);
+    rel.add(a, b, 5, day);
+    // Any treaty reveals the other's land; map sharing is the explicit one.
+    reveal(a, b);
+    reveal(b, a);
+    const p0 = playerPolity();
+    const mine = a === p0 || b === p0;
+    if (mine || t === "alliance")
+      sh.emit(
+        day,
+        "diploTreaty",
+        mine ? 2 : 1,
+        "distant",
+        [a, b],
+        sh.placeOf(b, day),
+        [{ kind: "treaty", text: TREATY_NAME[t].toLowerCase(), weight: 1 }],
+        `${TREATY_NAME[t]}: ${sh.shortName(a, day)} e ${sh.shortName(b, day)}`,
+        `${yearPhrase(day)}, ${sh.fullName(a, day)} e ${sh.fullName(b, day)} assinaram um tratado: ${TREATY_NAME[t].toLowerCase()}.`,
+      );
+  }
+
+  /** Validation shared by the pact orders: a living, non-band realm other than oneself. */
+  function pactTarget(from: PolityId, to: PolityId, day: number, byPlayer: boolean): OrderRejectReason | null {
+    if (!to || to === from || !sh.isAlive(to)) return "invalid";
+    const ti = sh.polity(to, day);
+    const fi = sh.polity(from, day);
+    if (!ti || !fi || ti.stage === "band" || fi.stage === "band") return "invalid";
+    if (byPlayer && !knows(from, to)) return "unknownRealm";
+    return null;
+  }
+
+  function applyDiplo(order: Order, day: number, byPlayer: boolean): Res | null {
+    switch (order.kind) {
+      case "improveRelations": {
+        const why = pactTarget(order.polityId, order.targetId, day, byPlayer);
+        if (why) return rej(why);
+        if (dip.atWar(order.polityId, order.targetId)) return rej("alreadyAtWar");
+        rel.sendEnvoy(order.polityId, order.targetId, day);
+        return OK;
+      }
+      case "proposePact": {
+        const { polityId: from, targetId: to, treaty: t } = order;
+        if (!DIPLO_TREATIES.includes(t)) return rej("invalid");
+        const why = pactTarget(from, to, day, byPlayer);
+        if (why) return rej(why);
+        if (dip.atWar(from, to)) return rej("alreadyAtWar");
+        if (rel.has(from, to, t)) return rej("busy");
+        if (rel.proposalCooldown(from, to, t, day)) return rej("cooldown");
+        if (to === playerPolity()) {
+          // A letter to the player (answered by answerEvent; the bot/delegated realm through the same order).
+          rel.markProposal(from, to, t, day);
+          events.pactOffer(to, from, t, day);
+          return OK;
+        }
+        if (rel.margin(from, to, t, day) >= 0) {
+          signPact(from, to, t, day);
+          return { ok: true, createdId: 1 };
+        }
+        rel.markProposal(from, to, t, day);
+        rel.add(from, to, REL_REFUSE_PROPOSAL, day);
+        return rej("refused");
+      }
+      case "breakPact": {
+        const { polityId: from, targetId: to, treaty: t } = order;
+        if (!DIPLO_TREATIES.includes(t) || !rel.unsign(from, to, t)) return rej("invalid");
+        rel.add(from, to, -TREATY_BREAK_HIT[t], day);
+        const p0 = playerPolity();
+        if (from === p0 || to === p0 || t === "alliance")
+          sh.emit(
+            day,
+            "diploTreaty",
+            from === p0 || to === p0 ? 2 : 1,
+            "distant",
+            [from, to],
+            sh.placeOf(to, day),
+            [{ kind: "treaty", text: "tratado rompido", weight: 1 }],
+            `${sh.shortName(from, day)} rompe: ${TREATY_NAME[t].toLowerCase()}`,
+            `${yearPhrase(day)}, ${sh.fullName(from, day)} rompeu o tratado (${TREATY_NAME[t].toLowerCase()}) com ${sh.fullName(to, day)}.`,
+          );
+        return OK;
+      }
+      case "callAllies": {
+        const w = dip.war(order.warId);
+        if (!w) return rej("notAtWar");
+        if (!w.attackers.includes(order.polityId) && !w.defenders.includes(order.polityId)) return rej("notAtWar");
+        const n = callAllies(w, order.polityId, day);
+        sh.dirtyPolities();
+        return n ? { ok: true, createdId: n } : rej("noAllies");
+      }
+      case "answerEvent": {
+        const pe = events.pending;
+        if (!pe || pe.id !== order.eventId) return rej("ended");
+        if (pe.polity !== order.polityId) return rej("notYours");
+        const why = events.answer(order.eventId, order.choice, day);
+        sh.dirtyPolities();
+        return why ? rej(why) : OK;
+      }
+      case "proposeTreaty": {
+        // M4 trade treaty (economy): only with a realm the player has discovered (M5 névoa).
+        if (byPlayer && !knows(order.polityId, order.targetId)) return rej("unknownRealm");
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** AI answer to a pending decision of the player's realm (call to arms / pact / event). */
+  const eventAccept = (rec: EventRec): boolean => {
+    if (rec.key === CALL_TO_ARMS_KEY) {
+      const w = rec.warId ? dip.war(rec.warId) : null;
+      if (!w || !rec.leader) return false;
+      const foes = w.attackers.includes(rec.leader) ? w.defenders : w.attackers;
+      return aiAcceptsCall(rec.polity, rec.leader, foes[0], events.pending?.day ?? 0);
+    }
+    if (rec.key === PACT_OFFER_KEY && rec.treaty) return rel.margin(rec.other, rec.polity, rec.treaty, rec.day) >= 0;
+    return false;
+  };
+
+  /** Ranking inputs: army men per realm from today's army list. */
+  function computeRanking(day: number): void {
+    const men = new Map<number, number>();
+    for (const a of host.armiesToday(day)) if (a.kind === "army") men.set(a.polityId, (men.get(a.polityId) ?? 0) + a.men);
+    ranking.compute(
+      sh.polities(day, 30),
+      {
+        army: (p) => men.get(p) ?? 0,
+        navy: (p) => hooks.navy?.(p) ?? 0,
+        ideas: (p) => hooks.ideas?.(p) ?? 0,
+        living: (p) => (hooks.living ? hooks.living(p.id) : (0.5 * p.legitimacy + 0.5 * p.cohesion) / 100),
+        economy: (p) => (hooks.economy ? hooks.economy(p.id) + 0.05 * p.pop : p.pop),
+      },
+      day,
+    );
+  }
   // War score field balance (§2.8 M2a-1): Σ men × quality × (½ + ½ morale) of each side's hosts today.
   dip.strength = (w, day) => {
     const out: [number, number] = [0, 0];
@@ -335,6 +670,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   }
 
   function apply(order: Order, day: number, byPlayer: boolean): Res {
+    const dr = applyDiplo(order, day, byPlayer);
+    if (dr) return dr;
     switch (order.kind) {
       case "foundDynasty":
         return rej("invalid");
@@ -481,6 +818,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (dip.atWar(att, def)) return rej("alreadyAtWar");
     if (dip.hasTruce(att, def, day)) return rej("cooldown");
     if (realms.married(att, def)) return rej("cooldown");
+    // M5: the AI never stabs an ally (the player may: the war ends the alliance, crown/relations.ts onWar).
+    if (!byPlayer && rel.isAlly(att, def)) return rej("cooldown");
     // The dynasty's realm gets its breathing truce after every peace (M3 fix: no war right after a war).
     if (!byPlayer && def === playerPolity() && playerBreathing(day, true)) return rej("cooldown");
     if (!byPlayer && dip.wars.length >= MAX_WARS_WORLD) return rej("limit");
@@ -692,9 +1031,13 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   // The API
   // ---------------------------------------------------------------------------------------------
 
-  const CROWN_CODEC_VERSION = 1;
+  /** v2 (M5 sim-diplo): relations, treaties, envoys, decision events, called allies. */
+  const CROWN_CODEC_VERSION = 2;
 
   const crown: CrownImpl = {
+    submitBot(order: Order) {
+      if (bot) botQueue.push(order);
+    },
     get playerPolity() {
       return playerPolity();
     },
@@ -745,6 +1088,13 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         for (const o of dip.offers.slice())
           if (o.to === p && o.day < day) applyAi({ kind: "answerPeace", polityId: p, offerId: o.id, accept: dip.aiAccepts(o, day) }, day, true);
       }
+      // M5: the bot / a delegated realm answers the player's pending decision (same logged order path).
+      const pe = events.pending;
+      if (pe && p && pe.polity === p && pe.day < day && (bot || realmDelegated)) {
+        const order: Order = { kind: "answerEvent", polityId: p, eventId: pe.id, choice: events.aiChoice(day, eventAccept) };
+        if (bot) botQueue.push(order);
+        else applyAi(order, day, true);
+      }
       ai.daily(day);
       if (div.mandato && (div.mandato.state === "crisis" || div.mandato.state === "seeking")) div.daily(day, host.armiesToday(day));
     },
@@ -764,8 +1114,19 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       // Only a delegated realm (a logged order) acts for the player here: the headless bot is not in the
       // order log, so letting it marry through this unlogged path broke replay (run C diverged at 3386 a.S.).
       if (warsEnabled()) realms.monthly(day, playerPolity(), realmDelegated, host.borders(day));
+      // M5 (sim-diplo): relations drift + AI treaties, decision events, ranking of powers.
+      if (warsEnabled()) {
+        rel.monthly(day);
+        if (calledAllies.length) calledAllies = calledAllies.filter((k) => dip.war(Math.floor(k / 65536)) !== null);
+        events.monthly(day, playerPolity());
+        // Perf (M5): the ranking is a view (no sim decision reads it): refreshed every third month.
+        if (ranking.day < 0 || monthOf(day) % 3 === 0) computeRanking(day);
+      }
       // A delegated realm answers its own letters: no fixed pause for them.
-      if (realmDelegated && !bot) dip.decisionPending = false;
+      if (realmDelegated && !bot) {
+        dip.decisionPending = false;
+        events.decisionPending = false;
+      }
     },
 
     yearly(day) {
@@ -821,6 +1182,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       if (realmDelegated) h = fnvWord(h, 0xde1e);
       h = div.checksum(h);
       if (!realms.empty) h = realms.checksum(h);
+      if (!rel.empty) h = rel.checksum(h);
+      if (!events.empty) h = events.checksum(h);
       return ai.checksum(h);
     },
 
@@ -843,6 +1206,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           realmDelegated,
           realms: realms.empty ? undefined : realms.save(),
           divine: div.empty ? undefined : { divine: div.divine, mandato: div.mandato, oath: div.oath, oathOpen: div.oathOpen, decisionPending: div.decisionPending },
+          diplo: { rel: rel.save(), events: events.save(), calledAllies },
         });
       },
       load(r) {
@@ -862,7 +1226,12 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           realmDelegated?: boolean;
           realms?: ReturnType<Realms["save"]>;
           divine?: { divine: Divine["divine"]; mandato: Divine["mandato"]; oath: Divine["oath"]; oathOpen: boolean; decisionPending: boolean };
+          diplo?: { rel: ReturnType<Relations["save"]>; events: ReturnType<Events["save"]>; calledAllies: number[] };
         }>(r);
+        rel.load(s.diplo?.rel);
+        events.load(s.diplo?.events);
+        calledAllies = (s.diplo?.calledAllies ?? []).slice();
+        ranking.day = -1;
         div.divine = s.divine?.divine ?? [];
         div.mandato = s.divine?.mandato ?? null;
         div.oath = s.divine?.oath ?? null;
@@ -898,7 +1267,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       for (const order of q) crown.submit({ seq: botSeq++, order }, beforeDay);
     },
     takeDecisionHalt() {
-      const any = dip.decisionPending || dyn.decisionPending || div.decisionPending;
+      const any = dip.decisionPending || dyn.decisionPending || div.decisionPending || events.decisionPending;
+      events.decisionPending = false;
       div.decisionPending = false;
       dip.decisionPending = false;
       dyn.decisionPending = false;
@@ -919,6 +1289,42 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     knownIntents,
     attachLume(l) {
       lumeMod = l;
+    },
+    // ---- M5 (sim-diplo) ----
+    canEnter,
+    isAlly: (a, b) => rel.isAlly(a, b),
+    relations: rel,
+    setDiploHooks(h) {
+      hooks = h;
+    },
+    diploView(day) {
+      const p = playerPolity();
+      if (!p) return null;
+      // View only: the society's list directly (never the AI's polity cache), cached per day + revision.
+      const key = `${p}:${day}:${rel.rev}:${dip.wars.length}`;
+      if (diploCache && diploCache.key === key) return diploCache.view;
+      const list = ctx.society.polities().filter((x) => knows(p, x.id));
+      const view = rel.view(p, day, list, canEnter);
+      diploCache = { key, view };
+      return view;
+    },
+    rankingView(viewer, _day) {
+      void _day;
+      const fr = (fogApi() as { rev?: number } | null)?.rev ?? 0;
+      const key = `${viewer}:${ranking.day}:${fr}`;
+      if (rankCache && rankCache.key === key) return rankCache.view;
+      const list = ranking.view(viewer, knows);
+      const view = { ranking: list, myRank: list.find((e) => e.id === viewer) ?? null };
+      rankCache = { key, view };
+      return view;
+    },
+    pendingEvent(day) {
+      const pe = events.pending;
+      if (!pe || pe.polity !== playerPolity()) return null;
+      return events.view(day, (id) => {
+        const d = ctx.society.polityDetail(id)?.polity;
+        return d ? { name: d.name || d.shortName, shortName: d.shortName || d.name, lume: d.lume } : null;
+      });
     },
   };
   return crown;

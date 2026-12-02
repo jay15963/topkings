@@ -300,7 +300,7 @@ async function main() {
   if (!ready) console.error(`shot: world not ready after ${maxWait} ms (last probe: ${JSON.stringify(last)}); capturing anyway.`);
 
   if (evalJs) {
-    const r = await S("Runtime.evaluate", { expression: evalJs, awaitPromise: true, returnByValue: true }, 30000);
+    const r = await S("Runtime.evaluate", { expression: evalJs, awaitPromise: true, returnByValue: true }, Number(opt("eval-timeout", "30000")));
     if (r.exceptionDetails) console.error("shot: --eval threw:", r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
   }
   if (settle > 0) await sleep(settle);

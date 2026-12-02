@@ -17,8 +17,6 @@ import type { Bus } from "@/game/core/bus";
 import {
   ARMY_FLAG,
   FOCUS_LABEL,
-  MIN_ARMY_MEN,
-  ORDER_COST,
   PEACE_TERMS_LABEL,
   POLITY_STAGE_LABEL,
   SETTLEMENT_STAGE_LABEL,
@@ -27,7 +25,6 @@ import {
   type PolityId,
   type PolityInfo,
   type SettlementFocus,
-  type SettlementId,
 } from "@/game/sim/types";
 import Flag from "../flags/Flag";
 import { haptic } from "../hudStore";
@@ -36,8 +33,9 @@ import { attachCrown, useCrownData, useCrownView } from "./crownStore";
 import { ageYears, fmtDelta, fmtK, rulerTitle } from "./format";
 import { Envoy } from "./PeaceAnswer";
 import { MAX_LISTED, marchNeighbours, marchText, reachDays } from "./marchNeighbours";
-import { ReliquaryChip } from "./LumeSheets";
 import styles from "./RealmSection.module.css";
+import { attachEcon } from "../economy/econStore";
+import { openDiplomacy } from "../diplo/m5View";
 import { FaithRow } from "./m3/DepthBits";
 
 export interface RealmSectionProps {
@@ -46,7 +44,6 @@ export interface RealmSectionProps {
   detail: PolityDetail | null;
 }
 
-const FOCI: SettlementFocus[] = ["crescer", "construir", "recrutar"];
 
 function FocusGlyph({ f }: { f: SettlementFocus }) {
   const s = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
@@ -70,17 +67,6 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
   const ruler = dy.ruler;
   const own = store.own();
   const cities = detail?.cities ?? [];
-  const atLimit = !!r && r.armies >= r.armyLimit;
-
-  const focus = (sid: SettlementId, f: SettlementFocus) => {
-    haptic(8);
-    void store.submit({ kind: "setFocus", polityId: pid, settlementId: sid, focus: f }, "cityGrow").then((res) => {
-      if (res.ok) {
-        store.focus.set(sid, f);
-        store.bumpView();
-      }
-    });
-  };
 
   // "Delegar o reino" (M2a-3): every host to the generals (the war AI, same orders). Until the sim has a
   // realm-wide switch, it flips each host's delegation; new hosts follow the realm's choice (CrownHud).
@@ -184,72 +170,38 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
 
       {cities.length > 0 && (
         <>
-          <h4 className={styles.h}>Cidades</h4>
+          <h4 className={styles.h}>
+            Cidades <small>clique para abrir a janela da cidade</small>
+          </h4>
           <ul className={styles.list}>
-            {cities.map((c) => {
+            {cities.map((c, i) => {
               const f = store.focus.get(c.id);
               return (
-                <li key={c.id} className={styles.city}>
-                  <div className={styles.cityHead}>
-                    <span className={styles.cityName}>{c.name}</span>
-                    <span className={styles.cityMeta}>
-                      {SETTLEMENT_STAGE_LABEL[c.stage]} · {fmtPeople(c.pop)}
+                <li key={c.id} className={styles.nbItem} style={{ animationDelay: `${0.05 * i}s` }}>
+                  <button
+                    type="button"
+                    className={styles.armyRow}
+                    aria-label={`Abrir ${c.name}`}
+                    onClick={() => {
+                      haptic(8);
+                      attachEcon(bus).setCity(c.id);
+                    }}
+                  >
+                    <span className={styles.armyName}>
+                      {c.name}
+                      <small className={styles.cityMeta}>
+                        {" "}
+                        {SETTLEMENT_STAGE_LABEL[c.stage]} · {fmtPeople(c.pop)}
+                      </small>
                     </span>
-                  </div>
-                  <div className={styles.row} role="radiogroup" aria-label={`Foco de ${c.name}`}>
-                    {FOCI.map((k) => (
-                      <button key={k} type="button" role="radio" aria-checked={f === k} className={styles.chip} data-on={f === k || undefined} onClick={() => focus(c.id, k)}>
-                        <svg viewBox="-12 -12 24 24" width="15" height="15" aria-hidden>
-                          <FocusGlyph f={k} />
+                    <span className={styles.armyMen}>
+                      {f && (
+                        <svg viewBox="-12 -12 24 24" width="15" height="15" aria-label={FOCUS_LABEL[f]}>
+                          <FocusGlyph f={f} />
                         </svg>
-                        {FOCUS_LABEL[k]}
-                      </button>
-                    ))}
-                    <ReliquaryChip bus={bus} store={store} settlementId={c.id} stage={c.stage} className={styles.chip} />
-                    {(c.stage >= 1 || store.fake) && (
-                      <button
-                        type="button"
-                        className={styles.chip}
-                        data-raise
-                        data-on={store.raiseFor === c.id || undefined}
-                        disabled={atLimit}
-                        title={atLimit ? "Limite de hostes alcançado" : `Erguer hoste em ${c.name}`}
-                        aria-label={`Erguer hoste em ${c.name}`}
-                        onClick={() => {
-                          bus.emit("sfx", { name: "tick" });
-                          store.setRaise(store.raiseFor === c.id ? 0 : c.id);
-                        }}
-                      >
-                        <svg viewBox="-12 -12 24 24" width="15" height="15" aria-hidden>
-                          <RaiseGlyph />
-                        </svg>
-                        Erguer aqui
-                      </button>
-                    )}
-                    {(c.stage >= 2 || store.fake) && (
-                      <button
-                        type="button"
-                        className={styles.chip}
-                        data-on={store.colonistFrom === c.id || undefined}
-                        disabled={c.pop < 3000 || (!!r && r.riqueza < ORDER_COST.colonistsRiqueza)}
-                        title={c.pop < 3000 ? "Precisa de 3 mil almas para enviar colonos" : `Enviar colonos de ${c.name}`}
-                        aria-label={`Enviar colonos de ${c.name}`}
-                        onClick={() => {
-                          bus.emit("sfx", { name: "colonists" });
-                          haptic([8, 20, 8]);
-                          store.setColonists(c.id, null, c.name);
-                          bus.emit("civSelect", { polityId: 0 });
-                          bus.emit("flyTo", { lon: polity.capitalLon, lat: polity.capitalLat, widthKm: 1800 });
-                          store.say("Toque onde fundar a aldeia", "gold", 3200);
-                        }}
-                      >
-                        <svg viewBox="-12 -12 24 24" width="15" height="15" aria-hidden>
-                          <path d="M-9 4 L5 4 L7 -2 L-7 -2 Z M-5 -2 C-4 -7 3 -7 4 -2 M-5 7 a2 2 0 1 0 0.1 0 M3 7 a2 2 0 1 0 0.1 0" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round" />
-                        </svg>
-                        Colonos
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </span>
+                  </button>
                 </li>
               );
             })}
@@ -368,7 +320,6 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
   const hud = useMemo(() => attachSimHud(bus), [bus]);
   useCrownData(store);
   useCrownView(store);
-  const [armedWar, setArmedWar] = useState(false);
   const [peaceOpen, setPeaceOpen] = useState(false);
 
   const dy = store.data.dynasty;
@@ -382,27 +333,6 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
     const near = marchNeighbours(hud, store.data.realm, pid, enemies).find((n) => n.polityId === polity.id);
     const reach = reachDays(store.data.realm);
     const isBand = polity.stage === "band";
-    const meBand = hud.polity(pid)?.stage === "band";
-    // Out of reach is only certain with the sim's own list; an estimate leaves the judgement to the sim.
-    const exactList = !!(store.data.realm as { marchNeighbours?: unknown } | null)?.marchNeighbours;
-    const outOfReach = !near && exactList;
-    const blockWhy = isBand ? "Bandos não podem ser atacados." : meBand ? "Um bando não declara guerras." : outOfReach ? `Longe demais: mais de ${reach} dias de marcha.` : "";
-    const declare = () => {
-      if (blockWhy) {
-        bus.emit("sfx", { name: "orderRejected" });
-        store.say(blockWhy, "vermilion");
-        return;
-      }
-      if (!armedWar) {
-        setArmedWar(true);
-        bus.emit("sfx", { name: "tick" });
-        haptic(10);
-        return;
-      }
-      setArmedWar(false);
-      haptic([20, 50, 30]);
-      void store.submit({ kind: "declareWar", polityId: pid, targetId: polity.id }, "warDeclared");
-    };
     const offer = (terms: PeaceTerms) => {
       if (!war) return;
       setPeaceOpen(false);
@@ -466,103 +396,45 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
         ) : (
           <button
             type="button"
-            className={styles.war}
-            data-armed={armedWar || undefined}
-            data-blocked={blockWhy ? true : undefined}
-            aria-disabled={blockWhy ? true : undefined}
-            title={blockWhy || undefined}
-            onClick={declare}
+            className={styles.gold}
+            onClick={() => {
+              haptic(8);
+              openDiplomacy(polity.id, bus);
+            }}
           >
             <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
-              <path d="M-8 8 L6 -6 M3 -8 L8 -3 M-8 -8 L6 6 M3 8 L8 3" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+              <path d="M-8 -6 L8 -6 L8 6 L-8 6 Z M-8 -6 L0 1 L8 -6" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+              <circle cx={5} cy={5} r={3} fill="#c2381f" />
             </svg>
-            {armedWar ? "Confirmar a guerra" : "Declarar guerra"}
-            <small>{blockWhy || `${ORDER_COST.declareWarAutoridade} de Autoridade`}</small>
+            Carta diplomática
+            <small>tratados, alianças, guerra</small>
           </button>
         )}
       </div>
     );
   }
 
-  const r = store.data.realm;
-  if (!r || r.armyLimit === 0) return null;
   const cities = (detail?.cities ?? []).filter((c) => c.stage >= 1 || store.fake);
   const capital = cities.find((c) => c.id === polity.capitalId) ?? cities[0];
-  const city = cities.find((c) => c.id === store.raiseFor) ?? null;
-  const atLimit = r.armies >= r.armyLimit;
-  const maxMen = Math.max(MIN_ARMY_MEN, Math.floor(r.maoDeObra / 100) * 100);
-  const men = Math.min(Math.max(MIN_ARMY_MEN, store.raiseMen), maxMen);
-  const cost = Math.ceil(men / 1000) * ORDER_COST.raisePer1000;
-
-  const raise = (settlementId: SettlementId) => {
-    haptic([12, 30, 12, 30, 12]);
-    void store.submit({ kind: "raiseArmy", polityId: pid, settlementId, men }, "armyRaised").then((res) => {
-      if (!res.ok) return;
-      store.setRaise(0);
-      if (res.createdId) store.select(res.createdId, { quiet: true });
-      bus.emit("civSelect", { polityId: 0 });
-    });
-  };
-
-  if (!city) {
-    return (
-      <div className={styles.dock}>
-        <button
-          type="button"
-          className={styles.cta}
-          disabled={atLimit || !capital}
-          onClick={() => {
-            if (!capital) return;
-            bus.emit("sfx", { name: "tick" });
-            haptic(8);
-            store.setRaise(capital.id);
-          }}
-        >
-          <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
-            <RaiseGlyph />
-          </svg>
-          Erguer hoste
-          <small>{atLimit ? `limite de ${r.armyLimit} alcançado` : capital ? `em ${capital.name}` : "nenhuma cidade pode"}</small>
-        </button>
-      </div>
-    );
-  }
-
+  if (!capital) return null;
+  // M5: "Erguer hoste" is gone — every city builds units in its own window (GDD §6c).
   return (
-    <div className={styles.dock} data-open>
-      <div className={styles.raise}>
-        <span className={styles.raiseWhere}>
-          Erguer hoste em <b>{city.name}</b>
-        </span>
-        <input
-          type="range"
-          min={MIN_ARMY_MEN}
-          max={maxMen}
-          step={100}
-          value={men}
-          aria-label="Homens"
-          onChange={(e) => store.setRaise(city.id, Number(e.target.value))}
-          className={styles.slider}
-        />
-        <span className={styles.raiseLine}>
-          <b>{fmtK(men)}</b> homens · {cost} de Riqueza · {ORDER_COST.raiseAutoridade} de Autoridade
-        </span>
-        <div className={styles.row} data-fill>
-          <button
-            type="button"
-            className={styles.btn}
-            onClick={() => {
-              bus.emit("sfx", { name: "close" });
-              store.setRaise(0);
-            }}
-          >
-            Cancelar
-          </button>
-          <button type="button" className={styles.gold} disabled={atLimit || men > r.maoDeObra || cost > r.riqueza} onClick={() => raise(city.id)}>
-            Erguer
-          </button>
-        </div>
-      </div>
+    <div className={styles.dock}>
+      <button
+        type="button"
+        className={styles.cta}
+        onClick={() => {
+          haptic(8);
+          bus.emit("sfx", { name: "tick" });
+          attachEcon(bus).setCity(capital.id);
+        }}
+      >
+        <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
+          <RaiseGlyph />
+        </svg>
+        Construir unidades
+        <small>na janela de {capital.name}</small>
+      </button>
     </div>
   );
 }

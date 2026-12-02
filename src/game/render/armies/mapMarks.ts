@@ -1,0 +1,403 @@
+/**
+ * render M5 "Mapa" (GDD §6c, docs/M5-SPEC.md "Mapa"): what the armies layer adds to the map overlay
+ * (mapOverlay.tsx) every frame —
+ *  - city nameplates (name + flag + population; red at war with the player, blue for allies, green
+ *    on the player's own), picked ~5×/s by a greedy screen-space declutter (player > capital > size),
+ *    explored land only, more of them as the view closes in (Atlas: great cities and capitals);
+ *  - a badge on every drawn host: realm flag, attrition bar (worst of supply and budget: red / yellow /
+ *    green), reason medallion when attriting, land / sea medallion over colonists.
+ * Reads the M5 snapshot fields loosely (ArmyInfo.attrition / .flag / .coastal, the player's allies):
+ * until sim-units / sim-diplo publish them, the M3 supply fields stand in.
+ */
+import * as THREE from "three";
+import type { FrameInfo, LayerContext } from "../core/contract";
+import { W, project } from "../core/contract";
+import { STAGE_FOOTPRINT_KM } from "../cities/layout";
+import { ARMY_FLAG, SETTLEMENT_FLAG, SIM_H, SIM_W, type ArmyInfo, type FlagSpec, type PolityInfo, type SimSnapshot } from "../../sim/types";
+import { fmtPop, getMapOverlay, releaseMapOverlay, type ArmyBadge, type AttrIcon, type AttrTier, type CityPlate, type MapOverlay } from "./mapOverlay";
+
+/** What the badge needs from a drawn host (armies/index.ts UnitRec). */
+export interface MarkUnit {
+  id: number;
+  info: ArmyInfo;
+  x: number;
+  y: number;
+  z: number;
+  alpha: number;
+  pin: number;
+  footPx: number;
+  visible: boolean;
+  keep: boolean;
+}
+
+/** M5 fields read loosely (sim-units / sim-diplo add them). */
+type ArmyM5 = ArmyInfo & {
+  attrition?: { tier?: AttrTier; reasons?: unknown[]; supplyUsed?: number; supplyLimit?: number } | null;
+  flag?: FlagSpec | null;
+  coastal?: boolean;
+  units?: { kind?: string }[];
+};
+
+const MAX_CITIES = 48;
+const PICK_EVERY_S = 0.2;
+/** Fallback "the village will reach the sea" distance to the coastline (km). */
+const COAST_KM = 14;
+
+const REASON_TEXT: Record<AttrIcon, string> = {
+  supply: "A cidade não sustenta tantas unidades",
+  far: "Longe de cidades: sem suprimento",
+  border: "Território fechado: sem suprimento",
+  budget: "Orçamento do exército cortado",
+  hunger: "Sem comida e sem forragem",
+  winter: "Inverno rigoroso",
+  other: "Desgaste",
+};
+
+function iconOfKey(k: string): AttrIcon {
+  const s = k.toLowerCase();
+  if (s.includes("budget") || s.includes("orc") || s.includes("orç") || s.includes("pay") || s.includes("soldo")) return "budget";
+  if (s.includes("border") || s.includes("closed") || s.includes("fronteira") || s.includes("territ")) return "border";
+  if (s.includes("starv") || s.includes("hunger") || s.includes("food") || s.includes("fome")) return "hunger";
+  if (s.includes("winter") || s.includes("season") || s.includes("monsoon") || s.includes("invern")) return "winter";
+  if (s.includes("limit") || s.includes("over") || s.includes("capacity") || s.includes("sustent") || s.includes("support")) return "supply";
+  if (s.includes("far") || s.includes("cut") || s.includes("longe") || s.includes("supply") || s.includes("distance")) return "far";
+  return "other";
+}
+
+/** sim/war/units.ts ATTRITION_REASON_TEXT (copied: render does not pull the sim module in). */
+const SIM_REASON_TEXT: Record<string, string> = {
+  overSupply: "As cidades do reino não sustentam tantas unidades",
+  farFromCities: "Longe de cidades que abasteçam",
+  closedTerritory: "Território fechado: ninguém abastece aqui",
+  budgetCut: "Orçamento do exército cortado",
+  budgetLow: "Orçamento do exército apertado",
+  starving: "Sem comida",
+  winter: "Inverno rigoroso",
+};
+
+/** AttritionReason as sim-units sends it: a string code or { kind, text?, units?, limit? }. */
+function reasonOf(x: unknown): { icon: AttrIcon; text: string } {
+  if (typeof x === "string") {
+    const icon = iconOfKey(x);
+    if (SIM_REASON_TEXT[x]) return { icon, text: SIM_REASON_TEXT[x] };
+    return { icon, text: icon === "other" && x.includes(" ") ? x : REASON_TEXT[icon] };
+  }
+  if (x && typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    const key = String(o.kind ?? o.code ?? o.type ?? "");
+    const icon = iconOfKey(key);
+    let text = typeof o.text === "string" ? o.text : typeof o.label === "string" ? o.label : REASON_TEXT[icon];
+    if (typeof o.text !== "string" && icon === "supply" && typeof o.units === "number" && typeof o.limit === "number")
+      text = `A cidade não sustenta ${o.units} unidades, limite ${o.limit}`;
+    return { icon, text };
+  }
+  return { icon: "other", text: REASON_TEXT.other };
+}
+
+/** The player's allies, from whichever M5 shape sim-diplo publishes. */
+function alliesOf(s: SimSnapshot, player: number): Set<number> {
+  const out = new Set<number>();
+  if (!player) return out;
+  const any = s as unknown as Record<string, unknown>;
+  const pick = (v: unknown) => {
+    if (Array.isArray(v)) for (const x of v) if (typeof x === "number") out.add(x);
+      else if (x && typeof x === "object") {
+        const o = x as Record<string, unknown>;
+        const id = o.id ?? o.polityId ?? o.targetId;
+        if (typeof id === "number" && (o.alliance === true || o.ally === true || o.treaty === "alliance" || o.kind === "alliance")) out.add(id);
+      }
+  };
+  pick(any.allies);
+  const d = (any.diplomacy ?? any.diplo ?? any.relations) as Record<string, unknown> | null | undefined;
+  if (d && typeof d === "object") {
+    pick(d.allies);
+    pick(d.treaties);
+    pick(d.relations);
+    pick(d.list);
+  }
+  const me = s.polities.find((p) => p.id === player) as (PolityInfo & { allies?: unknown }) | undefined;
+  if (me) pick(me.allies);
+  for (const p of s.polities as (PolityInfo & { ally?: boolean; allied?: boolean })[]) if (p.ally === true || p.allied === true) out.add(p.id);
+  out.delete(player);
+  return out;
+}
+
+function enemiesOf(s: SimSnapshot, player: number): Set<number> {
+  const out = new Set<number>();
+  if (!player) return out;
+  for (const w of s.wars ?? []) {
+    if (w.attackers.includes(player)) for (const d of w.defenders) out.add(d);
+    else if (w.defenders.includes(player)) for (const a of w.attackers) out.add(a);
+  }
+  return out;
+}
+
+export class MapMarks {
+  private ov: MapOverlay | null;
+  private canvas: HTMLCanvasElement;
+  private v3 = new THREE.Vector3();
+  private xz = { x: 0, z: 0 };
+  private version = -1;
+  // settlement copy (the snapshot's buffers are recycled after the frame)
+  private n = 0;
+  private sid = new Uint32Array(0);
+  private lon = new Float32Array(0);
+  private lat = new Float32Array(0);
+  private pop = new Float32Array(0);
+  private pol = new Uint16Array(0);
+  private stage = new Uint8Array(0);
+  private sflags = new Uint8Array(0);
+  private names = new Map<number, string>();
+  private fog: Uint8Array | null = null;
+  private polities = new Map<number, PolityInfo>();
+  private enemies = new Set<number>();
+  private allies = new Set<number>();
+  private player = 0;
+  private pickAt = -1e9;
+  /** Cities picked this round: index, scene x/y/z (y = ground), lift px. */
+  private picked: { i: number; x: number; y: number; z: number; lift: number; item: CityPlate }[] = [];
+  private cand: { i: number; sx: number; sy: number; w: number; pri: number; y: number }[] = [];
+  private plateCache = new Map<number, CityPlate>();
+  private badgeCache = new Map<number, ArmyBadge>();
+  stats = { cities: 0, badges: 0 };
+
+  constructor(private ctx: LayerContext) {
+    this.canvas = ctx.three.renderer.domElement;
+    this.ov = getMapOverlay(this.canvas);
+  }
+
+  private sync(s: SimSnapshot, player: number): void {
+    const b = s.settlements;
+    const n = b.count;
+    if (this.sid.length < n) {
+      const cap = Math.max(64, n * 2);
+      this.sid = new Uint32Array(cap);
+      this.lon = new Float32Array(cap);
+      this.lat = new Float32Array(cap);
+      this.pop = new Float32Array(cap);
+      this.pol = new Uint16Array(cap);
+      this.stage = new Uint8Array(cap);
+      this.sflags = new Uint8Array(cap);
+    }
+    this.n = n;
+    this.sid.set(b.id.subarray(0, n));
+    this.lon.set(b.lon.subarray(0, n));
+    this.lat.set(b.lat.subarray(0, n));
+    this.pop.set(b.pop.subarray(0, n));
+    this.pol.set(b.polityId.subarray(0, n));
+    this.stage.set(b.stage.subarray(0, n));
+    this.sflags.set(b.flags.subarray(0, n));
+    for (const nm of s.settlementNames) this.names.set(nm.id, nm.name);
+    if (s.fog) {
+      if (!this.fog || this.fog.length !== s.fog.length) this.fog = new Uint8Array(s.fog.length);
+      this.fog.set(s.fog);
+    }
+    this.polities.clear();
+    for (const p of s.polities) this.polities.set(p.id, p);
+    this.player = player;
+    this.enemies = enemiesOf(s, player);
+    this.allies = alliesOf(s, player);
+    this.plateCache.clear();
+    this.pickAt = -1e9;
+  }
+
+  private explored(lon: number, lat: number): boolean {
+    if (!this.fog || this.ctx.sim.reveal || !this.ctx.sim.followPolity) return true;
+    const x = Math.min(SIM_W - 1, Math.max(0, Math.floor(((lon + 180) / 360) * SIM_W)));
+    const y = Math.min(SIM_H - 1, Math.max(0, Math.floor(((90 - lat) / 180) * SIM_H)));
+    return this.fog[y * SIM_W + x] > 96;
+  }
+
+  private rel(polity: number): "war" | "ally" | "own" | "" {
+    if (!polity) return "";
+    if (polity === this.player) return "own";
+    if (this.enemies.has(polity)) return "war";
+    if (this.allies.has(polity)) return "ally";
+    return "";
+  }
+
+  /** Project scene (x, y, z) to canvas CSS px (x wrapped to the view); false when off screen. */
+  private toScreen(f: FrameInfo, x: number, y: number, z: number, out: { sx: number; sy: number }, margin = 1.1): boolean {
+    const xn = x + W * Math.round((f.view.centerX - x) / W);
+    this.v3.set(xn, y, z).project(f.camera3);
+    if (this.v3.z > 1 || Math.abs(this.v3.x) > margin || Math.abs(this.v3.y) > margin) return false;
+    out.sx = ((this.v3.x + 1) / 2) * f.view.viewportWidth;
+    out.sy = ((1 - this.v3.y) / 2) * f.view.viewportHeight;
+    return true;
+  }
+
+  private sxy = { sx: 0, sy: 0 };
+
+  private pickCities(f: FrameInfo): void {
+    const widthKm = f.view.widthKm;
+    const minStage = widthKm > 7000 ? 4 : widthKm > 3500 ? 3 : widthKm > 1500 ? 2 : 1;
+    const capitalsFrom = widthKm > 12000 ? 99 : 1;
+    const exag = f.uniforms.uExaggeration.value;
+    const seabed = f.uniforms.uSeabedScale.value;
+    const vb = f.view.visibleBoundsXZ;
+    const cand = this.cand;
+    cand.length = 0;
+    for (let i = 0; i < this.n; i++) {
+      const st = this.stage[i];
+      const fl = this.sflags[i];
+      const pol = this.pol[i];
+      const own = pol !== 0 && pol === this.player;
+      // The player's own camps and villages always get a plate (green), even at stage 0 / mobile.
+      if (!own && (st === 0 || (fl & SETTLEMENT_FLAG.mobile) !== 0)) continue;
+      const cap = (fl & SETTLEMENT_FLAG.capital) !== 0;
+      if (st < minStage && !(cap && st >= capitalsFrom && widthKm < 7000) && !(own && widthKm < 3500)) continue;
+      const lon = this.lon[i];
+      const lat = this.lat[i];
+      project(lon, lat, this.xz);
+      const xn = this.xz.x + W * Math.round((f.view.centerX - this.xz.x) / W);
+      if (xn < vb.minX || xn > vb.maxX || this.xz.z < vb.minZ || this.xz.z > vb.maxZ) continue;
+      if (!this.toScreen(f, this.xz.x, 0, this.xz.z, this.sxy, 1.0)) continue;
+      if (!this.explored(lon, lat)) continue;
+      const name = this.names.get(this.sid[i]) ?? "";
+      if (!name) continue;
+      let pri = this.pop[i] / 1e6 + st;
+      if (cap) pri += 6;
+      if (own) pri += 20;
+      const r = this.rel(pol);
+      if (r === "war") pri += 10;
+      else if (r === "ally") pri += 4;
+      cand.push({ i, sx: this.sxy.sx, sy: this.sxy.sy, w: name.length * 7 + 62, pri, y: 0 });
+    }
+    cand.sort((a, b) => b.pri - a.pri);
+    const kept: { sx: number; sy: number; w: number }[] = [];
+    const old = this.picked;
+    this.picked = [];
+    for (const c of cand) {
+      if (this.picked.length >= MAX_CITIES) break;
+      let ok = true;
+      for (const k of kept)
+        if (Math.abs(k.sx - c.sx) < (k.w + c.w) / 2 + 4 && Math.abs(k.sy - c.sy) < 22) {
+          ok = false;
+          break;
+        }
+      if (!ok) continue;
+      kept.push(c);
+      const i = c.i;
+      const id = this.sid[i];
+      let item = this.plateCache.get(id);
+      if (!item) {
+        const p = this.polities.get(this.pol[i]);
+        const st = this.stage[i];
+        item = {
+          kind: "city",
+          key: `c${id}`,
+          name: this.names.get(id) ?? "",
+          pop: fmtPop(this.pop[i]),
+          flag: p?.flag ?? null,
+          rel: this.rel(this.pol[i]),
+          capital: (this.sflags[i] & SETTLEMENT_FLAG.capital) !== 0,
+          size: st >= 4 ? 2 : st >= 3 ? 1 : 0,
+        };
+        this.plateCache.set(id, item);
+      }
+      project(this.lon[i], this.lat[i], this.xz);
+      const y = Math.max(0, this.ctx.assets.groundKmAt(this.lon[i], this.lat[i], widthKm, seabed)) * exag;
+      this.picked.push({ i, x: this.xz.x, y, z: this.xz.z, lift: 0, item });
+    }
+    old.length = 0;
+  }
+
+  update(f: FrameInfo, units: Iterable<MarkUnit>, player: number, selected: number): void {
+    const ov = this.ov;
+    if (!ov) return;
+    const s = this.ctx.sim.snapshot;
+    const real = f.uniforms.uRealTime.value;
+    if (s && (this.ctx.sim.version !== this.version || player !== this.player)) {
+      this.version = this.ctx.sim.version;
+      this.sync(s, player);
+    }
+    if (real - this.pickAt > PICK_EVERY_S) {
+      this.pickAt = real;
+      this.pickCities(f);
+    }
+    // cities
+    ov.begin("c");
+    const kmpp = Math.max(1e-6, f.view.kmPerPixel);
+    let nc = 0;
+    for (const p of this.picked) {
+      if (!this.toScreen(f, p.x, p.y, p.z, this.sxy, 1.15)) continue;
+      const foot = STAGE_FOOTPRINT_KM[this.stage[p.i]] ?? 5;
+      const lift = Math.min(40, (foot / kmpp) * 0.45) + 6;
+      ov.put(p.item, this.sxy.sx, this.sxy.sy - lift, 1, p.item.rel === "own" ? 3 : 2);
+      nc++;
+    }
+    ov.end("c", f.dt, real);
+    // army badges
+    ov.begin("a");
+    let na = 0;
+    for (const r of units) {
+      const want = r.alpha * r.pin;
+      if (!r.visible || !r.keep || want < 0.02) continue;
+      if (!this.toScreen(f, r.x, r.y, r.z, this.sxy, 1.1)) continue;
+      const a = r.info as ArmyM5;
+      const item = this.badge(a);
+      const miniPx = Math.min(r.footPx, 60);
+      const lift = 24 + miniPx * 0.55;
+      ov.put(item, this.sxy.sx, this.sxy.sy - lift, want, r.id === selected ? 6 : a.polityId === player ? 5 : 4);
+      na++;
+    }
+    ov.end("a", f.dt, real);
+    this.stats.cities = nc;
+    this.stats.badges = na;
+  }
+
+  private badge(a: ArmyM5): ArmyBadge {
+    let tier: AttrTier;
+    let reasons: { icon: AttrIcon; text: string }[] = [];
+    const at = a.attrition;
+    if (at && at.tier) {
+      tier = at.tier;
+      if (tier === "red")
+        reasons = (at.reasons ?? []).map((x) => {
+          const r = reasonOf(x);
+          if (x === "overSupply" && typeof at.supplyUsed === "number" && typeof at.supplyLimit === "number")
+            r.text = `As cidades não sustentam ${at.supplyUsed} unidades, limite ${at.supplyLimit}`;
+          return r;
+        });
+    } else {
+      const starving = (a.flags & ARMY_FLAG.starving) !== 0;
+      const cut = a.supply === "cut";
+      const harsh = a.season === "harshWinter" || a.season === "monsoon";
+      tier = starving || cut || (a.attritionDay ?? 0) > 0.002 ? "red" : a.supply === "supplied" || a.season === "winter" ? "yellow" : "green";
+      if (tier === "red") {
+        if (starving) reasons.push({ icon: "hunger", text: REASON_TEXT.hunger });
+        if (cut) reasons.push({ icon: "far", text: REASON_TEXT.far });
+        if (harsh) reasons.push({ icon: "winter", text: a.season === "monsoon" ? "Monção: chuvas e cheias" : REASON_TEXT.winter });
+        if (reasons.length === 0) reasons.push({ icon: "other", text: "Perdendo homens" });
+      }
+    }
+    if (tier === "red" && reasons.length === 0) reasons.push({ icon: "other", text: "Perdendo homens" });
+    const isColony = a.kind === "colonists" || (a.units?.some((u) => u.kind === "colono") ?? false);
+    // sim-units sends `coastal`; until then the coastline distance where the colonists stand stands in
+    const coastal = typeof a.coastal === "boolean" ? a.coastal : isColony ? this.ctx.assets.coastDistKm(a.lon, a.lat) < COAST_KM : false;
+    const colony: "land" | "sea" | "" = isColony ? (coastal ? "sea" : "land") : "";
+    const flag = a.flag ?? this.polities.get(a.polityId)?.flag ?? null;
+    const fill = a.menMax > 0 ? a.men / a.menMax : 1;
+    const prev = this.badgeCache.get(a.id);
+    // reuse the object while nothing visible changed (the overlay compares signatures anyway)
+    if (
+      prev &&
+      prev.tier === tier &&
+      prev.flag === flag &&
+      prev.colony === colony &&
+      Math.abs(prev.fill - fill) < 0.025 &&
+      prev.reasons.length === reasons.length &&
+      prev.reasons.every((r, i) => r.text === reasons[i].text)
+    )
+      return prev;
+    const item: ArmyBadge = { kind: "army", key: `a${a.id}`, flag, tier, fill, reasons, colony, rel: this.rel(a.polityId) };
+    this.badgeCache.set(a.id, item);
+    if (this.badgeCache.size > 600) this.badgeCache.clear();
+    return item;
+  }
+
+  dispose(): void {
+    if (this.ov) releaseMapOverlay(this.canvas);
+    this.ov = null;
+  }
+}

@@ -2,6 +2,7 @@
   position: fixed;
   inset: 0;
   overflow: hidden;
+  overflow: clip; /* never scrolls, even when focus lands on an off-screen element */
   background: #1b1410;
 }
 

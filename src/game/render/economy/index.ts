@@ -23,7 +23,8 @@ import { buildKits } from "./geometry";
 import { buildIconAtlas, feiraFallbackColor, GOOD_RGB, instrColor, KIT, KIT_COUNT, KIT_FOOTPRINT_KM, kitOfGood, solColor } from "./style";
 import { HEIGHT_K, ICON_FRAG, ICON_VERT, KIT_FRAG, KIT_VERT, RIBBON_FRAG, RIBBON_VERT, WASH_FRAG, WASH_VERT } from "./shaders";
 import { fakeDeposits, fakeFlows, fakeScalars, fakeWanted, type FakeScalars } from "./fake";
-import { BUILDINGS } from "../../sim/economy/catalog";
+import { BUILDINGS, goodName } from "../../sim/economy/catalog";
+import { getMapOverlay, releaseMapOverlay, type MapOverlay } from "../armies/mapOverlay";
 import type { CityEconView } from "../../sim/economy/types";
 import { realmFlows, realmHubs, type RealmFeiraHub } from "./realmFeiras";
 import { FeiraLabels, type LabelItem } from "./labels";
@@ -132,6 +133,12 @@ class EconomyLayer implements RenderLayer {
   readonly name = "economy";
   readonly object = new THREE.Group();
   private ctx: LayerContext;
+  /** M5: deposit hover tooltip (resource name) on the shared map overlay. */
+  private overlay: MapOverlay | null = null;
+  private hoverDep = -1;
+  private hoverAt = -1e9;
+  private hoverMouseV = -1;
+  private hv = new THREE.Vector3();
   private kitsBase: THREE.BufferGeometry[];
   private kitMats: THREE.ShaderMaterial[] = [];
   private batches: KitBatch[] = [];
@@ -214,6 +221,7 @@ class EconomyLayer implements RenderLayer {
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
+    this.overlay = getMapOverlay(ctx.three.renderer.domElement);
     this.object.name = "economy";
     this.kitsBase = buildKits();
     const u = ctx.uniforms as unknown as Record<string, THREE.IUniform>;
@@ -369,6 +377,84 @@ class EconomyLayer implements RenderLayer {
     for (const b of this.batches) b.begin();
     if (f.view.widthKm < MINIATURE_MAX_WIDTH_KM && this.kWorld > 0) this.instance(f);
     for (const b of this.batches) b.end();
+    this.hover(f, iconPx);
+  }
+
+  /** Canvas CSS px of deposit i (x wrapped to the view), or null off screen. */
+  private depScreen(f: FrameInfo, i: number, lift: number): { x: number; y: number } | null {
+    let x = this.depXZ[i * 2];
+    x += W * Math.round((f.view.centerX - x) / W);
+    const d = this.deposits[i];
+    const y = Math.max(0, this.ctx.assets.groundKmAt(d.lon, d.lat, f.view.widthKm, f.uniforms.uSeabedScale.value)) * f.uniforms.uExaggeration.value;
+    this.hv.set(x, y, this.depXZ[i * 2 + 1]).project(f.camera3);
+    if (this.hv.z > 1 || Math.abs(this.hv.x) > 1.05 || Math.abs(this.hv.y) > 1.05) return null;
+    return { x: ((this.hv.x + 1) / 2) * f.view.viewportWidth, y: ((1 - this.hv.y) / 2) * f.view.viewportHeight - lift };
+  }
+
+  /**
+   * M5 (GDD §6c "Nome do recurso ao passar o mouse nos depósitos"): the deposit under the pointer (its
+   * miniature, or its enamel icon in Recursos) gets a parchment tooltip with the good's name and state.
+   * Hit test ~10×/s or on pointer move; the tooltip follows the deposit every frame.
+   */
+  private hover(f: FrameInfo, iconPx: number): void {
+    const ov = this.overlay;
+    if (!ov) return;
+    const m = ov.mouse;
+    const d = this.deposits;
+    const minis = f.view.widthKm < MINIATURE_MAX_WIDTH_KM && this.kWorld > 0.5;
+    const icons = this.kIcons > 0.5;
+    if (!(m.x === m.x) || d.length === 0 || (!minis && !icons)) {
+      if (this.hoverDep >= 0) ov.setTip("", "", "", 0, 0);
+      this.hoverDep = -1;
+      return;
+    }
+    const real = f.uniforms.uRealTime.value;
+    const kmpp = Math.max(1e-6, f.view.kmPerPixel);
+    if (m.v !== this.hoverMouseV || real - this.hoverAt > 0.1) {
+      this.hoverMouseV = m.v;
+      this.hoverAt = real;
+      let best = -1;
+      let bestD = Infinity;
+      const vb = f.view.visibleBoundsXZ;
+      for (let i = 0; i < d.length; i++) {
+        if (icons && !minis && this.depFade[i] < 0.5) continue;
+        let x = this.depXZ[i * 2];
+        x += W * Math.round((f.view.centerX - x) / W);
+        const z = this.depXZ[i * 2 + 1];
+        if (x < vb.minX - 60 || x > vb.maxX + 60 || z < vb.minZ - 60 || z > vb.maxZ + 60) continue;
+        const p = this.depScreen(f, i, 0);
+        if (!p) continue;
+        const kit = kitOfGood(d[i].good);
+        const r = icons ? iconPx * 0.65 : Math.max(9, ((KIT_FOOTPRINT_KM[kit] * (0.8 + 0.2 * Math.min(2, d[i].richness))) / kmpp) * 0.6);
+        const dx = p.x - m.x;
+        const dy = p.y - m.y;
+        const dd = dx * dx + dy * dy;
+        if (dd < r * r && dd < bestD) {
+          bestD = dd;
+          best = i;
+        }
+      }
+      this.hoverDep = best;
+    }
+    const i = this.hoverDep;
+    if (i < 0 || i >= d.length) {
+      ov.setTip("", "", "", 0, 0);
+      return;
+    }
+    const dep = d[i];
+    const kit = kitOfGood(dep.good);
+    const lift = icons ? iconPx * 0.75 + 6 : Math.min(60, (KIT_FOOTPRINT_KM[kit] / kmpp) * 0.5) + 8;
+    const p = this.depScreen(f, i, lift);
+    if (!p) {
+      ov.setTip("", "", "", 0, 0);
+      return;
+    }
+    const name = goodName(dep.good);
+    const title = name.charAt(0).toUpperCase() + name.slice(1);
+    const state = dep.exhausted ? "Esgotado" : dep.exploited ? "Em exploração" : "Intocado";
+    const rich = dep.richness >= 1.4 ? " · rico" : dep.richness <= 0.6 ? " · pobre" : "";
+    const left = !dep.exhausted && dep.left < 0.999 ? ` · resta ${Math.round(dep.left * 100)}%` : "";
+    ov.setTip(`d${dep.id}`, title, `${state}${rich}${left}`, p.x, p.y);
   }
 
   // ------------------------------------------------------------------ data
@@ -898,6 +984,8 @@ class EconomyLayer implements RenderLayer {
     this.iconMat.dispose();
     this.iconTex?.dispose();
     this.labels.dispose();
+    if (this.overlay) releaseMapOverlay(this.ctx.three.renderer.domElement);
+    this.overlay = null;
     delete (window as unknown as { __topkingsEconRender?: unknown }).__topkingsEconRender;
   }
 }

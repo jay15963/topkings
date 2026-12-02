@@ -1,13 +1,25 @@
 "use client";
 
 /**
+ * City window (ui-windows M5: one window per city, replacing CityCard + the realm card's city rows).
+ * Top band: stage and people, focus (Crescer / Construir / Recrutar), relicário, and "Construir
+ * unidades" with every unit's cost (Riqueza, mão de obra, bens, tempo; colono: people taken and food
+ * per month) and the city's build queue. Below, as in M4:
+ *
  * City card (ui-econ): the settlement's lots as a grid of plots — each with its building, level,
  * method (with the Idea seal that unlocked it), staffing, efficiency and profit; an empty plot opens
  * the build menu (filtered by kind, with costs and what it needs); the method switcher shows locked
  * methods with the Idea that unlocks them. Side column: strata (pop, wage, employment, SoL),
  * instruction and the celeiro (stock with monthly balance).
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { FOCUS_LABEL, SETTLEMENT_STAGE_LABEL, type SettlementFocus } from "@/game/sim/types";
+import { attachCrown, useCrownData, type CrownStore } from "../crown/crownStore";
+import { ReliquaryChip } from "../crown/LumeSheets";
+import { attachSimHud } from "../simHud";
+import { Term, Tip } from "../codex/Tip";
+import { IDEAS } from "@/game/sim/ideas/catalog";
+import { M5Store, UNIT_DEFAULT_GLYPH, UNIT_GLYPH, attachM5, useM5, type UnitCost } from "../diplo/m5View";
 import { BUILDINGS, DEPOSIT_GOOD } from "@/game/sim/economy/catalog";
 import { AREA_POTENTIAL, GOOD_COUNT, STRATUM_LABEL, type BuildingDef, type BuildingKind, type CityEconView, type LotView, type MethodDef } from "@/game/sim/economy/types";
 import { Meter } from "./charts";
@@ -40,6 +52,7 @@ export default function CityCard({ store }: { store: EconStore }) {
         </div>
         <button type="button" className={styles.closeBtn} aria-label="Fechar" onClick={close}>✕</button>
       </header>
+      <CityActions store={store} sid={c.settlementId} name={c.name} />
       <div className={styles.cityBody}>
         <div>
           <div className={styles.lots}>
@@ -245,6 +258,128 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
         })}
       </div>
       <p className={styles.muted}>Custo por nível em bens do celeiro e pontos de obra. Botão direito num prédio: tabela de métodos.</p>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ M5: focus + unit building
+
+const FOCI: SettlementFocus[] = ["crescer", "construir", "recrutar"];
+
+function settlementOf(bus: EconStore["bus"], sid: number): { stage: number; pop: number } {
+  const b = attachSimHud(bus).settlements;
+  if (!b) return { stage: 0, pop: 0 };
+  for (let i = 0; i < b.count; i++) if (b.id[i] === sid) return { stage: b.stage[i], pop: b.pop[i] };
+  return { stage: 0, pop: 0 };
+}
+
+function CityActions({ store, sid, name }: { store: EconStore; sid: number; name: string }) {
+  const bus = store.bus;
+  const crown = useMemo(() => attachCrown(bus), [bus]);
+  const m5 = useMemo(() => attachM5(bus), [bus]);
+  useCrownData(crown);
+  useM5(m5);
+  const [open, setOpen] = useState<string>("");
+  const pid = crown.player;
+  if (!pid) return null;
+  const st = settlementOf(bus, sid);
+  const f = crown.focus.get(sid);
+  const r = crown.data.realm;
+  const queue = m5.queues.get(sid) ?? [];
+  const setFocus = (k: SettlementFocus) =>
+    void crown.submit({ kind: "setFocus", polityId: pid, settlementId: sid, focus: k }, "cityGrow").then((res) => {
+      if (res.ok) {
+        crown.focus.set(sid, k);
+        crown.bumpView();
+      }
+    });
+  const build = (u: UnitCost) =>
+    void crown.submit(M5Store.order({ kind: "buildUnit", polityId: pid, settlementId: sid, unitKind: u.kind }), u.kind === "colono" ? "colonists" : "armyRaised").then((res) => {
+      if (res.ok) crown.say(`${name}: ${u.label} na fila`, "gold", 2400);
+    });
+  return (
+    <div className={styles.cityActs}>
+      <span className={styles.cityStage}>
+        {SETTLEMENT_STAGE_LABEL[st.stage] ?? ""} · {fmtNum(st.pop)} almas
+      </span>
+      <div className={styles.cityFoci} role="radiogroup" aria-label={`Foco de ${name}`}>
+        <Term id="foco">Foco</Term>
+        {FOCI.map((k) => (
+          <button key={k} type="button" role="radio" aria-checked={f === k} className={styles.focusChip} data-on={f === k || undefined} onClick={() => setFocus(k)}>
+            {FOCUS_LABEL[k]}
+          </button>
+        ))}
+        <ReliquaryChip bus={bus} store={crown as CrownStore} settlementId={sid} stage={st.stage} className={styles.focusChip} />
+      </div>
+      <div className={styles.unitShop}>
+        <span className={styles.unitShopHead}>
+          <Term id="unidades">Construir unidades</Term>
+          {m5.supply && (
+            <Tip term="suprimento" text="Cada cidade sustenta unidades militares conforme a população; acima do limite, todas entram em desgaste.">
+              <small className={m5.supply.used > m5.supply.limit ? styles.bad : styles.muted}>
+                {" "}
+                · reino sustenta {m5.supply.used}/{m5.supply.limit} unidades
+              </small>
+            </Tip>
+          )}
+          {queue.length > 0 && (
+            <span className={styles.queue}>
+              Fila:{" "}
+              {queue.map((q, i) => (
+                <span key={i} className={styles.queueItem}>
+                  {m5.unitCatalog().find((u) => u.kind === q.kind)?.label ?? q.kind}
+                  <i style={{ width: `${Math.round(q.progress * 100)}%` }} />
+                </span>
+              ))}
+            </span>
+          )}
+        </span>
+        <div className={styles.unitList}>
+          {m5.unitCatalog().map((u, i) => {
+            const poor = !!r && (u.riqueza > r.riqueza || u.maoDeObra > r.maoDeObra);
+            const small = u.pop !== undefined && st.pop < u.pop * 2;
+            const why = !u.unlocked
+              ? `requer a Ideia ${u.idea !== undefined ? (IDEAS[u.idea]?.name ?? "") : ""}`
+              : u.minStage !== undefined && st.stage < u.minStage
+                ? `requer ${(SETTLEMENT_STAGE_LABEL[u.minStage] ?? "cidade maior").toLowerCase()}`
+                : poor ? "falta Riqueza ou mão de obra" : small ? `a cidade precisa de ${fmtNum(u.pop! * 2)} almas` : "";
+            const tip = `${u.blurb} Custa ${fmtNum(u.riqueza)} de Riqueza, ${fmtNum(u.maoDeObra)} de mão de obra${u.goods.length ? `, ${u.goods.map((g) => `${fmtNum(g.qty)} ${GOODS_UI[g.good]?.name.toLowerCase() ?? "bens"}`).join(", ")}` : ""} e ${u.days} dias.${u.pop ? ` Tira ${fmtNum(u.pop)} pessoas da cidade e come ${fmtNum(u.foodPerMonth ?? 0)} de comida por mês até colonizar.` : ""} Mantém-se com ${u.upkeep ? `${fmtNum(u.upkeep)} de [[soldo]]` : "[[soldo]]"} e bens por mês.`;
+            return (
+              <Tip key={u.kind} text={tip}>
+                <button
+                  type="button"
+                  className={styles.unitBuy}
+                  data-open={open === u.kind || undefined}
+                  disabled={!!why}
+                  title={why || undefined}
+                  style={{ animationDelay: `${0.04 * i}s` }}
+                  onClick={() => {
+                    if (open !== u.kind) {
+                      setOpen(u.kind);
+                      bus.emit("sfx", { name: "tick" });
+                      return;
+                    }
+                    setOpen("");
+                    build(u);
+                  }}
+                >
+                  <svg viewBox="-12 -12 24 24" width="22" height="22" aria-hidden>
+                    <path d={UNIT_GLYPH[u.kind] ?? UNIT_DEFAULT_GLYPH} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>
+                    <b>{open === u.kind ? `Construir ${u.label}` : u.label}</b>
+                    <small>
+                      {fmtNum(u.riqueza)} R · {fmtNum(u.maoDeObra)} homens · {u.days} d
+                      {u.pop ? ` · −${fmtNum(u.pop)} pop · ${fmtNum(u.foodPerMonth ?? 0)} comida/mês` : ""}
+                    </small>
+                    {why && <small className={styles.bad}>{why}</small>}
+                  </span>
+                </button>
+              </Tip>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

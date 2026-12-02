@@ -16,6 +16,8 @@ import { BUILDINGS_UI, GOODS_UI, GROUP_ORDER, KIND_COLOR, KIND_LABEL, TAX_LEVEL_
 import { LEDGER_TABS, type EconStore, type LedgerTab } from "./econStore";
 import { RangePicker } from "./Windows";
 import styles from "./Economy.module.css";
+import { attachM5, SECTOR_EFFECT, SECTOR_LABEL, useM5, type BudgetSector } from "../diplo/m5View";
+import { Tip } from "../codex/Tip";
 
 const STRATA_COLOR = ["#7fa35a", "#c9804a", "#5d7fa3"];
 const INCOME_LABEL: Record<string, [string, string]> = {
@@ -32,6 +34,8 @@ const EXPENSE_LABEL: Record<string, [string, string]> = {
   obras: ["Obras", "#8b5e34"],
   tratados: ["Tratados", "#b98ae0"],
   corte: ["Corte", "#5d3a6a"],
+  manutencao: ["Manutenção", "#6b6f7a"],
+  educacao: ["Educação", "#3f6fa0"],
 };
 
 type DonutItem = { label: string; color: string; value: number };
@@ -764,6 +768,63 @@ function People({ store, s }: { store: EconStore; s: EconSnapshot }) {
 
 // ------------------------------------------------------------------ VII. Orçamento
 
+const SECTORS: BudgetSector[] = ["army", "navy", "construction", "education", "court"];
+const tierOf = (v: number) => (v < 0.3 ? "red" : v < 0.5 ? "yellow" : "green");
+
+/** M5 sector budget (Paradox-style): one slider per state sector, 0–100% (default 60%), with its effect. */
+function SectorSliders({ store }: { store: EconStore }) {
+  const m5 = useMemo(() => attachM5(store.bus), [store.bus]);
+  useM5(m5);
+  const [local, setLocal] = useState<Partial<Record<BudgetSector, number>>>({});
+  const pid = store.player;
+  const commit = (sector: BudgetSector, level: number) => {
+    haptic(6);
+    void store.order({ kind: "setBudget", polityId: pid, sector, level }, "coins").then(() =>
+      setLocal((l) => {
+        const n = { ...l };
+        delete n[sector];
+        return n;
+      }),
+    );
+  };
+  return (
+    <div className={styles.sectors}>
+      {SECTORS.map((k, i) => {
+        const row = store.snap?.sectors?.find((x) => x.sector === k);
+        const v = local[k] ?? row?.level ?? m5.sectors?.[k] ?? 0.6;
+        const tier = tierOf(v);
+        return (
+          <div key={k} className={styles.sector} style={{ animationDelay: `${0.05 * i}s` }}>
+            <Tip term="orcamento" text={SECTOR_EFFECT[k]}>
+              <b>{SECTOR_LABEL[k]}</b>
+            </Tip>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(v * 100)}
+              aria-label={`Orçamento de ${SECTOR_LABEL[k]}`}
+              className={styles.sectorRange}
+              onChange={(e) => setLocal((l) => ({ ...l, [k]: Number(e.target.value) / 100 }))}
+              onPointerUp={(e) => commit(k, Number((e.target as HTMLInputElement).value) / 100)}
+              onKeyUp={(e) => commit(k, Number((e.target as HTMLInputElement).value) / 100)}
+            />
+            <span className={styles.sectorVal} data-tier={tier}>
+              {Math.round(v * 100)}%
+            </span>
+            <small>
+              {row ? `${fmtMoney(row.spend)}/mês · efeito ×${row.effect.toFixed(2)} · ` : ""}
+              {SECTOR_EFFECT[k]}
+            </small>
+          </div>
+        );
+      })}
+      {!m5.sectors && !store.snap?.sectors && <p className={styles.muted}>Os setores valem 60% até o reino ajustar.</p>}
+    </div>
+  );
+}
+
 /** Phone landscape (short screen): charts shrink so the cards below them are reachable. */
 function useShortScreen(): boolean {
   const [short, setShort] = useState(false);
@@ -790,7 +851,10 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
   if (h) for (let i = 0; i < n; i++) net[i] = h.income[i] - h.expense[i];
   return (
     <div className={styles.grid2}>
-      <Card title={`Receitas e despesas (${rangeTitle(store.range)})`} wide first>
+      <Card title="Orçamento por setor" wide first>
+        <SectorSliders store={store} />
+      </Card>
+      <Card title={`Receitas e despesas (${rangeTitle(store.range)})`} wide>
         <StackedArea
           series={h ? [{ label: "Despesas", color: "#a8321e", values: h.expense.subarray(0, n) }, { label: "Saldo", color: "#3f7a3a", values: net.map((v) => Math.max(0, v)) }] : []}
           height={short ? 96 : 180}
@@ -911,8 +975,10 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
     for (const f of s.feiras) if (f.polityId !== s.polityId && !ids.has(f.polityId)) ids.set(f.polityId, hud.polity(f.polityId)?.name ?? `Reino ${f.polityId}`);
     for (const p of hud.polities.slice(0, 40)) if (p.id !== s.polityId && !ids.has(p.id)) ids.set(p.id, p.name);
     if (initialTarget && !ids.has(initialTarget)) ids.set(initialTarget, hud.polity(initialTarget)?.name ?? `Reino ${initialTarget}`);
-    return [...ids.entries()];
-  }, [s, hud, initialTarget]);
+    // M5: undiscovered realms never appear in lists (GDD §6c "Exploração e névoa").
+    const m5 = attachM5(store.bus);
+    return [...ids.entries()].filter(([id]) => id === initialTarget || m5.knows(id));
+  }, [s, hud, initialTarget, store.bus]);
   const [target, setTarget] = useState(initialTarget || (partners[0]?.[0] ?? 0));
   const [good, setGood] = useState(store.proposeGood >= 0 ? store.proposeGood : store.good);
   const [qty, setQty] = useState(10);

@@ -528,3 +528,11 @@
     font-size: 14.5px;
   }
 }
+
+/* M5: the rank badge carries the realm's flag; the small line flag steps aside. */
+.plateWrap[data-realm] .houseFlag {
+  display: none;
+}
+.plateWrap[data-realm] .plate {
+  padding-left: 9px;
+}

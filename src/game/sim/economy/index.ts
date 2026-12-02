@@ -49,6 +49,8 @@ import {
 } from "./types";
 import type { EconBaseline } from "./baseline";
 import { createFeiraNet } from "./market";
+import { aiBudget, armySupplyMul, courtMul, EDU_SHARE, eduRateMul, eduTargetMul, newBudgetLevels, SECTOR_COUNT, SECTOR_INDEX, sectorEffect, wageMul } from "./budget";
+import { BUDGET_SECTORS, budgetTierOf, type BudgetSector, type BudgetSectorView, type BudgetTier } from "./types";
 
 export * from "./types";
 
@@ -176,6 +178,11 @@ interface Realm {
   feira: number;
   /** Trade tariffs since the last realm month (market.ts routes; booked into budget.income.comercio). */
   comCur: number;
+  /** M5 Orçamento por setor: level per sector in whole percents (BUDGET_SECTORS order; saved). */
+  budgetLv: Uint8Array;
+  /** M5: unit wages ("soldo") and unit/ship upkeep ("manutencao") booked since the last realm month (saved). */
+  soldoCur: number;
+  manutCur: number;
 }
 
 /** Default per-good rate % of a new realm (ai/economy.ts returns to it when a war subsidy ends). */
@@ -197,6 +204,9 @@ function newRealm(id: PolityId): Realm {
     price: new Float32Array(BASE_PRICE),
     feira: 0,
     comCur: 0,
+    budgetLv: newBudgetLevels(),
+    soldoCur: 0,
+    manutCur: 0,
     supCur: g(),
     demCur: g(),
     sup: g(),
@@ -321,6 +331,8 @@ export interface EconomyDepsExt extends EconomyDeps {
   landIncome?(polity: PolityId): number;
   /** Army upkeep last month (moedas), for the budget's "exército" line. */
   armyUpkeep?(polity: PolityId): number;
+  /** M5: wars the realm is in now (AI budget). */
+  warsOf?(polity: PolityId): number;
   polityName?(polity: PolityId): string;
   settlementName?(id: SettlementId): string;
   /** Settlement loyalty 0..100 (AI temple/tax choices). */
@@ -852,8 +864,10 @@ export function createEconomy(parts: EconParts = {}) {
       st.savings[i] += (income - tax) * (c === 0 ? 0.02 : c === 1 ? 0.1 : 0.2);
     }
     // Instruction: letrados teach slowly (schools in construction.ts raise the cap).
-    const target = Math.min(1, shL * 4 + (s.stage >= 3 ? 0.05 : 0));
-    st.instrucao[slot] += (target - st.instrucao[slot]) * 0.05;
+    // M5: the education sector scales the reach (target) and the pace (rate) of the teaching.
+    const eLv = r.budgetLv[3] / 100;
+    const target = Math.min(1, (shL * 4 + (s.stage >= 3 ? 0.05 : 0)) * eduTargetMul(eLv));
+    st.instrucao[slot] += (target - st.instrucao[slot]) * Math.min(0.2, 0.05 * eduRateMul(eLv));
     r.instrCur += st.instrucao[slot] * s.pop;
     // Spoilage + storage cap (a year of use).
     for (let g = 0; g < G; g++) {
@@ -1029,7 +1043,7 @@ export function createEconomy(parts: EconParts = {}) {
       r.armyNeed[i] = 0;
       r.armyGot[i] = 0;
     }
-    r.armySupply = wsum > 0 ? sup / wsum : 1;
+    r.armySupply = (wsum > 0 ? sup / wsum : 1) * armySupplyMul(r.budgetLv[0] / 100);
     const men = d.armyMen(r.id);
     r.armyPerKPop = r.pop > 0 ? men / 1000 / (r.pop / 1000) : 0;
     // Treaties of this realm settle in treatyMonth (own slot). Budget.
@@ -1040,7 +1054,10 @@ export function createEconomy(parts: EconParts = {}) {
     b.income.producao = r.prodTaxCur;
     b.income.terra = land * TERRA_WEIGHT;
     b.expense.subsidios = r.subsCur;
-    b.expense.exercito = d.armyUpkeep ? d.armyUpkeep(r.id) : 0;
+    // M5: unit wages booked by the war module ("soldo") join the army line; upkeep ("manutencao") has its own.
+    b.expense.exercito = (d.armyUpkeep ? d.armyUpkeep(r.id) : 0) + r.soldoCur / r.lodMonths;
+    b.expense.manutencao = r.manutCur / r.lodMonths;
+    r.soldoCur = r.manutCur = 0;
     // Subsidies without a Tesouro are cut (§4). Full-detail realms (econ-core) already paid their
     // producers against the Tesouro (construction.ts fiscal.pay caps by it), so their booked line is
     // always charged — cutting it here would leave the producers' money coming from nowhere.
@@ -1073,9 +1090,21 @@ export function createEconomy(parts: EconParts = {}) {
     // The court scales with the realm's whole income (§6b "proporcionais à renda"): the booked lines plus
     // the Tesouro inflows outside them (crown workshop profit, tribute and plunder).
     const incC = inc + (r.coroaCur + r.saqueCur) / mo;
+    // M5 education sector: masters, scribes and schools paid from the Tesouro (share of the income × level).
+    let edu = 0;
+    const eduLv = r.budgetLv[3] / 100;
+    const tEdu = d.treasury(r.id);
+    if (incC > 0 && tEdu > 0 && eduLv > 0) {
+      edu = EDU_SHARE * eduLv * incC * mo;
+      if (edu > tEdu) edu = tEdu;
+      d.addTreasury(r.id, -edu);
+    }
+    b.expense.educacao = edu / mo;
     const tNow = d.treasury(r.id);
+    const months = incC > 0 ? tNow / incC : tNow > 0 ? 99 : 0;
+    const courtK = courtMul(r.budgetLv[4] / 100);
     let pomp = 0;
-    if (tNow > 0 && incC > 0) {
+    if (tNow > 0 && incC > 0 && courtK > 0) {
       const inc = incC;
       const m = tNow / inc;
       const fill = m <= COURT_FLOOR_MONTHS ? 0 : m < COURT_LOW_MONTHS ? (m - COURT_FLOOR_MONTHS) / (COURT_LOW_MONTHS - COURT_FLOOR_MONTHS) : 1;
@@ -1089,10 +1118,12 @@ export function createEconomy(parts: EconParts = {}) {
         // would pile up its Tesouro without end; past ~80 months the 3 %/month excess rule runs uncapped).
         if (m > COURT_CAP_MONTHS) cap += COURT_CAP_SLOPE * (m - COURT_CAP_MONTHS);
       }
-      if (want > cap * inc) want = cap * inc;
+      // M5: the court sector level scales the pomp and its cap (60 % = the M4 rule).
+      want *= courtK;
+      if (want > cap * courtK * inc) want = cap * courtK * inc;
       want -= r.corteCur;
       if (m < COURT_CAP_MONTHS) {
-        const preNet = incC - (subs + b.expense.exercito + r.obrasCur + b.expense.tratados + r.corteCur);
+        const preNet = incC - (subs + b.expense.exercito + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0) + r.obrasCur + b.expense.tratados + r.corteCur);
         if (want > preNet) want = preNet;
       }
       if (want > 0) pomp = want * mo;
@@ -1103,7 +1134,7 @@ export function createEconomy(parts: EconParts = {}) {
     b.expense.corte = r.corteCur + pomp / mo;
     r.obrasCur = r.corteCur = 0;
     b.treasury = d.treasury(r.id);
-    const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
+    const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0);
     // Tesouro moves outside the lines (view only): crown workshops, loot, own orders, and the rest of
     // the real change since the last realm month ("outras"), so the month's net is what the Tesouro did.
     let x = b.extra;
@@ -1130,6 +1161,12 @@ export function createEconomy(parts: EconParts = {}) {
     // Head tax ≥ "Pesado" upsets the towns (§4): applied to the capital as a realm-wide proxy.
     const taxPain = (r.stratumTax[0] >= 3 ? 0.1 : 0) + (r.stratumTax[0] >= 4 ? 0.2 : 0);
     if (taxPain > 0) d.addLoyalty(d.capitalOf(r.id), -taxPain * 5 * mo);
+    // M5: a starved court sours the nobles of the capital; a lavish one buys some favour.
+    const courtLv = r.budgetLv[4];
+    if (courtLv < 35) d.addLoyalty(d.capitalOf(r.id), -((35 - courtLv) / 35) * 0.6 * mo);
+    else if (courtLv > 80 && pomp > 0) d.addLoyalty(d.capitalOf(r.id), ((courtLv - 80) / 20) * 0.3 * mo);
+    // M5 AI budget (deterministic): every realm but the player's sets its sectors from its Tesouro and wars.
+    if (r.id !== d.playerPolity()) aiBudget(r.budgetLv, months, d.warsOf ? d.warsOf(r.id) > 0 : false, false);
     // Next window: far realms sample one month in LOD_PERIOD; nearer realms every month.
     r.lodMonths = r.tier === 0 ? LOD_PERIOD : 1;
     r.lodWait = r.tier === 0 ? LOD_PERIOD - 1 : 0;
@@ -1160,7 +1197,7 @@ export function createEconomy(parts: EconParts = {}) {
     // Whole month, as the Orçamento donuts show it: the fixed lines plus budget.extra (crown workshops,
     // plunder, orders, the unbooked rest), so income − expense = net = the Tesouro's real move.
     let hi = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
-    let he = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
+    let he = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0);
     const x = b.extra;
     if (x) {
       hi += x.coroa + x.saques;
@@ -1339,6 +1376,13 @@ export function createEconomy(parts: EconParts = {}) {
         const t = treaties.find((x) => x.id === o.treatyId);
         if (!t || (t.fromId !== o.polityId && t.toId !== o.polityId) || (t.state !== "active" && t.state !== "proposed")) return "noTreaty";
         endTreaty(t, "cancelled", day);
+        break;
+      }
+      case "setBudget": {
+        // M5 Orçamento por setor: level 0..1, kept as whole percents.
+        const k = SECTOR_INDEX[o.sector];
+        if (k === undefined || !Number.isFinite(o.level)) return "invalid";
+        r.budgetLv[k] = Math.round(Math.max(0, Math.min(1, o.level)) * 100);
         break;
       }
       case "buildInLot":
@@ -1571,7 +1615,27 @@ export function createEconomy(parts: EconParts = {}) {
       map,
       unlocked: [],
       msPerDay: perfMs,
+      sectors: r ? sectorViews(r) : null,
     };
+  }
+  /** M5 Orçamento por setor rows for the UI (BUDGET_SECTORS order). */
+  function sectorViews(r: Realm): BudgetSectorView[] {
+    const e = r.bookTier === r.tier ? r.budget.expense : null;
+    const out: BudgetSectorView[] = [];
+    for (let k = 0; k < SECTOR_COUNT; k++) {
+      const sector = BUDGET_SECTORS[k];
+      const level = r.budgetLv[k] / 100;
+      let spend = 0;
+      if (e) {
+        if (sector === "army") spend = e.exercito;
+        else if (sector === "navy") spend = e.manutencao ?? 0;
+        else if (sector === "construction") spend = e.obras;
+        else if (sector === "education") spend = e.educacao ?? 0;
+        else spend = e.corte;
+      }
+      out.push({ sector, level, tier: budgetTierOf(level), spend, effect: sectorEffect(sector, level) });
+    }
+    return out;
   }
   function structuredBudget(b: BudgetView, treasury: number): BudgetView {
     const x = b.extra;
@@ -1673,6 +1737,7 @@ export function createEconomy(parts: EconParts = {}) {
       h = fnv(h, r.stratumTax[0] + r.stratumTax[1] * 8 + r.stratumTax[2] * 64);
       h = fnv(h, r.lodWait + r.lodMonths * 64 + r.tier * 4096);
       h = fnv(h, r.spikeMask);
+      for (let k = 0; k < SECTOR_COUNT; k++) h = fnv(h, r.budgetLv[k]);
     }
     for (const t of treaties) h = fnv(fnv(h, t.id), t.monthsDone + (t.state === "active" ? 1000 : 0));
     if (coreHook) h = fnv(h, coreHook.checksum());
@@ -1685,7 +1750,7 @@ export function createEconomy(parts: EconParts = {}) {
     [s.sid, s.pol, s.stock, s.produced, s.consumed, new Uint8Array(s.lotBuilding.buffer, s.lotBuilding.byteOffset, s.lotBuilding.length), s.lotLevel, s.lotMethod, s.lotDeposit, s.lotStaff, s.lotEff, s.lotProfit, s.lotBuild, s.lotOwner, s.strataShare, s.sol, s.wage, s.savings, s.employed, s.instrucao, s.obraCap, s.feira, s.famine, s.mark] as const;
 
   const codec: StateCodec = {
-    version: 5,
+    version: 6,
     save(w: StateWriter) {
       w.i32(st.cap);
       w.i32(st.n);
@@ -1734,6 +1799,10 @@ export function createEconomy(parts: EconParts = {}) {
         w.f64(r.saqueCur);
         w.f64(r.ordemCur);
         w.f64(r.tPrev);
+        // v6 (M5): Orçamento por setor levels and the month's booked unit wages / upkeep.
+        w.array(r.budgetLv);
+        w.f64(r.soldoCur);
+        w.f64(r.manutCur);
         // budget.extra is view only (it reads unsaved month accumulators): saved without it, net without it.
         w.str(JSON.stringify(savedBudget(r)));
       }
@@ -1803,6 +1872,9 @@ export function createEconomy(parts: EconParts = {}) {
         r.saqueCur = rd.f64();
         r.ordemCur = rd.f64();
         r.tPrev = rd.f64();
+        rd.arrayInto(r.budgetLv);
+        r.soldoCur = rd.f64();
+        r.manutCur = rd.f64();
         r.budget = JSON.parse(rd.str()) as BudgetView;
         r.budget.extra = { coroa: 0, saques: 0, ordens: 0, outras: 0 };
         r.baseNet = r.budget.net;
@@ -2006,12 +2078,31 @@ export function createEconomy(parts: EconParts = {}) {
      * "ordem": the realm's own order paid from the Tesouro (amount > 0 spent, < 0 refunded).
      * Anything not booked here still shows, as "outras", in the month's reconciliation.
      */
-    bookExternal(p: PolityId, kind: "saque" | "ordem", amount: number): void {
+    bookExternal(p: PolityId, kind: "saque" | "ordem" | "soldo" | "manutencao", amount: number): void {
       if (!Number.isFinite(amount) || amount === 0) return;
       const r = realms.get(p);
       if (!r) return;
       if (kind === "saque") r.saqueCur += amount;
+      else if (kind === "soldo") r.soldoCur += amount;
+      else if (kind === "manutencao") r.manutCur += amount;
       else r.ordemCur += amount;
+    },
+    /**
+     * M5 Orçamento por setor: level 0..1 of a sector (default 0.6 for unknown realms). War/research
+     * read it every day/month: O(1) map lookup.
+     */
+    budgetLevel(p: PolityId, sector: BudgetSector): number {
+      const r = realms.get(p);
+      const k = SECTOR_INDEX[sector];
+      return r && k !== undefined ? r.budgetLv[k] / 100 : 0.6;
+    },
+    /** < 0.35 red, < 0.7 yellow, else green. */
+    budgetTier(p: PolityId, sector: BudgetSector): BudgetTier {
+      return budgetTierOf(api.budgetLevel(p, sector));
+    },
+    /** Wage / upkeep multiplier of the army or navy sector (0.4× at 0 %, 1× at 60 %, 1.4× at 100 %): soldo × this. */
+    budgetWageMul(p: PolityId, sector: "army" | "navy" = "army"): number {
+      return wageMul(api.budgetLevel(p, sector));
     },
   };
   const checked: EconomyApi = api;

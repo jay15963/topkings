@@ -1,0 +1,106 @@
+.root {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  background: radial-gradient(ellipse at 30% 0%, #3a2a18 0%, #1b130b 55%, #0e0a06 100%);
+  color: #f1e2bf;
+  font-family: Georgia, "Times New Roman", serif;
+  padding: 24px 32px 64px;
+}
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.title {
+  font-size: 26px;
+  letter-spacing: 0.04em;
+  margin: 0;
+  color: #f6d98a;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+.meta {
+  font-size: 13px;
+  opacity: 0.75;
+}
+.section {
+  font-size: 17px;
+  color: #e9c46c;
+  margin: 26px 0 10px;
+  border-bottom: 1px solid rgba(233, 196, 108, 0.3);
+  padding-bottom: 4px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 12px;
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px 6px;
+  border-radius: 8px;
+  background: rgba(255, 240, 200, 0.04);
+  box-shadow: inset 0 0 0 1px rgba(233, 196, 108, 0.12);
+  transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  animation: rise 0.5s ease both;
+}
+.tile:hover {
+  transform: translateY(-3px) scale(1.04);
+  background: rgba(255, 240, 200, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(233, 196, 108, 0.45), 0 8px 18px rgba(0, 0, 0, 0.45);
+}
+.cap {
+  font-size: 10.5px;
+  line-height: 1.2;
+  text-align: center;
+  opacity: 0.82;
+  max-width: 112px;
+  min-height: 25px;
+}
+.tags {
+  font-size: 9px;
+  color: #e9c46c;
+  opacity: 0.8;
+}
+.chain {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.arrow {
+  opacity: 0.5;
+  font-size: 18px;
+}
+.symGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 6px;
+}
+.sym {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 9px;
+  text-align: center;
+  opacity: 0.9;
+  padding: 4px 2px;
+  border-radius: 6px;
+  background: rgba(38, 70, 158, 0.18);
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

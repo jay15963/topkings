@@ -91,6 +91,7 @@ import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
+import { ATTRITION_REASON_BIT, ATTRITION_REASONS, ATTRITION_TIERS, DEFAULT_UNIT_HOOKS, GREEN_HEAL_PER_DAY, MAX_BUILDS_PER_CITY, MAX_UNITS_PER_ARMY, MILITARY_KINDS, RED_DIE_PER_DAY, RED_WOUND_PER_DAY, settlementSupply, UNIT_CODE, UNIT_DEFS, UNIT_OF_CODE, unitDef, WOUNDED_SHARE, type AttritionInfo, type BuildRec, type UnitBuildInfo, type UnitHooks, type UnitInfo, type UnitOrder, type UnitRec, type UnitTypeId } from "./units";
 import { RASCUNHO_ACTS, RASCUNHO_EVENT_CHANCE, RASCUNHO_REACH_KM, SEASON, seasonAt, seasonAttrition, seasonMarch, SUPPLY_EVERY_DAYS, SUPPLY_FOOD_PER_DAY, SUPPLY_KM, UNSUPPLIED_LOSS_PER_DAY } from "./depth";
 
 /** Daily loss share of a host on mountain / glacier cells outside its realm (PROPOSED). */
@@ -378,6 +379,17 @@ interface WarState {
   supplyAt?: Int32Array;
   /** Rascunho events fired so far. */
   rascEvents?: number;
+  // ---- M5 sim-units (codec v3) ----
+  /** Units per army id. */
+  units: Map<number, UnitRec[]>;
+  nextUnitId: number;
+  /** Build queues (all settlements; per-city order = array order). */
+  builds: BuildRec[];
+  /** Per slot: attrition tier (0 green, 1 yellow, 2 red) and ATTRITION_REASON_BIT bits. */
+  attTier: Uint8Array;
+  attWhy: Int32Array;
+  /** Per polity: [military units, supply limit] (monthly). */
+  cap: Map<number, number[]>;
 }
 
 interface SiegeRec {
@@ -468,6 +480,12 @@ function newState(): WarState {
     supplyOk: new Uint8Array(MAX),
     supplyAt: new Int32Array(MAX).fill(-99999),
     rascEvents: 0,
+    units: new Map(),
+    nextUnitId: 1,
+    builds: [],
+    attTier: new Uint8Array(MAX),
+    attWhy: new Int32Array(MAX),
+    cap: new Map(),
   };
 }
 
@@ -534,6 +552,8 @@ export class WarEngine {
     onRecruit(polity: number, men: number): void;
     /** M4 ledger (view only): Tesouro moves made here, shown in the Orçamento. */
     book?(polity: number, kind: "saque" | "ordem", amount: number): void;
+    /** M5 Orçamento por setor: soldo multiplier of the army budget (sim-budget). */
+    budgetWageMul?(polity: number, sector: "army" | "navy"): number;
   } | null = null;
   readonly occupation = new Uint16Array(SIM_CELLS);
   private seed: number;
@@ -558,6 +578,8 @@ export class WarEngine {
    * fixed point of the day loop. Null in tests / before wiring (the war plays the same without heroes).
    */
   lumeHooks: WarLumeHooks | null = null;
+  /** M5 injected dependencies (diplomacy borders, fog, budget, research); permissive defaults. */
+  unitHooks: UnitHooks = DEFAULT_UNIT_HOOKS;
   /** Profile (harness; view only). */
   readonly prof = { playerPlanMs: [] as number[], planWork: 0 };
   now: () => number = () => 0;
@@ -661,6 +683,10 @@ export class WarEngine {
     this.sentRev[s] = 0;
     this.sentName[s] = "";
     this.sentId[s] = 0;
+    S.attTier[s] = 0;
+    S.attWhy[s] = 0;
+    this.quietMen[s] = NaN;
+    S.units.set(id, this.defaultUnits(kind, men, home));
     return s;
   }
 
@@ -668,6 +694,8 @@ export class WarEngine {
     const S = this.S;
     if (this.lumeHooks && S.kind[s] === 0) this.lumeHooks.armyGone(S.id[s], this.lastDay, S.men[s] < DEAD_MEN);
     S.used[s] = 0;
+    this.quietMen[s] = NaN;
+    S.units.delete(S.id[s]);
     this.slotOf.delete(S.id[s]);
     const i = S.order.indexOf(s);
     if (i >= 0) S.order.splice(i, 1);
@@ -721,7 +749,7 @@ export class WarEngine {
     // Lake shores are costly to PLAN through (routes go round), not slow to walk.
     const mc = this.planner.speedCost[cell];
     const k = mc >= 255 ? 10 : mc < 1 ? 1 : mc;
-    return ((this.march(day) * 10) / k) * (kind === 1 ? 0.8 : 1);
+    return ((this.march(day) * 10) / k) * (kind === 1 ? 0.8 : kind === 2 ? 1.8 : 1);
   }
 
   // ===========================================================================================
@@ -1048,6 +1076,7 @@ export class WarEngine {
     while (S.siegeEnded.length && S.siegeEnded[0].day < day - 1) S.siegeEnded.shift();
     while (S.clashes.length && day - S.clashes[0].day > CLASH_SEASON_DAYS) S.clashes.shift();
     while (S.wards.length && S.wards[0].until <= day) S.wards.shift();
+    if (S.builds.length) this.buildStep(day);
     if (!S.order.length && !S.queue.length && !S.battles.length) {
       S.budget = Math.min(PLAN_BUDGET_CARRY, S.budget + PLAN_BUDGET_PER_DAY);
       return;
@@ -1085,6 +1114,8 @@ export class WarEngine {
       const s = S.order[i];
       this.upkeepDay(s, day);
     }
+    // 6. M5 units: wounded/dead bookkeeping, attrition tiers, healing, vision.
+    this.unitsDay(day);
     for (let i = S.order.length - 1; i >= 0; i--) {
       const s = S.order[i];
       if (S.kind[s] === 0 && S.men[s] < DEAD_MEN && !S.battle[s]) this.kill(s);
@@ -1103,14 +1134,22 @@ export class WarEngine {
     for (let i = 0; i < pols.length; i++) foe[pols[i]] = 0;
     pols.length = 0;
     // distinct realms with hosts, in id order of first appearance (seen = 2 marks "listed")
+    // Realms at no war at all are never hostile to anyone: they stay unmarked and out of the pairs.
+    const dip = this.ctx.diplomacy;
     for (const s of S.order) {
       if (S.kind[s] !== 0) continue;
       const p = S.polity[s];
-      if (foe[p] === 2) continue;
-      foe[p] = 2;
+      if (foe[p] !== 0) continue;
+      foe[p] = dip.warsOf(p) > 0 ? 2 : 3;
       pols.push(p);
     }
-    for (let i = 0; i < pols.length; i++) foe[pols[i]] = 0;
+    let n = 0;
+    for (let i = 0; i < pols.length; i++) {
+      const p = pols[i];
+      if (foe[p] === 2) pols[n++] = p;
+      foe[p] = 0;
+    }
+    pols.length = n;
     for (let i = 0; i < pols.length; i++) {
       const a = pols[i];
       for (let j = i + 1; j < pols.length; j++) {
@@ -2886,19 +2925,37 @@ export class WarEngine {
       to = Math.min(list.length, from + Math.ceil(list.length / ECON_DAYS));
       S.econCursor = to;
     }
-    // Army upkeep per polity (few units) into the scratch array, zeroed after use.
-    const up = this.eInc;
-    for (const s of S.order) if (S.kind[s] === 0) up[S.polity[s]] += upkeepOf(S.men[s]);
+    // Realms of today's slice that still close their books this cycle (marked in eMark).
     const player = this.ctx.diplomacy.playerPolity;
     const econ = S.econ;
+    const mark = this.eMark;
+    const todo = this.eTodo;
+    todo.length = 0;
     for (let i = from; i < to; i++) {
       const p = list[i];
       if (p.died || (!final && p.id === player)) continue;
       const r = econ.get(p.id);
       if (r && r.month === cycle) continue;
-      this.closeBooks(p, r, cycle, up[p.id]);
+      todo.push(p);
+      mark[p.id] = 1;
     }
-    for (const s of S.order) up[S.polity[s]] = 0;
+    if (todo.length) {
+      // Army upkeep of the marked realms only (raw sum into the scratch array, zeroed after use).
+      // M5: colonos and exploradores cost a little too; the army budget scales the soldo (once per realm).
+      const up = this.eInc;
+      for (const s of S.order) {
+        const p = S.polity[s];
+        if (mark[p]) up[p] += S.kind[s] === 0 ? upkeepOf(S.men[s]) : 0.5 * upkeepOf(S.men[s]);
+      }
+      const wm = this.econHooks?.budgetWageMul;
+      for (const p of todo) {
+        const raw = up[p.id];
+        up[p.id] = 0;
+        mark[p.id] = 0;
+        this.closeBooks(p, econ.get(p.id), cycle, wm && raw ? raw * wm.call(this.econHooks, p.id, "army") : raw);
+      }
+      todo.length = 0;
+    }
     // Bankrupt AI realms disband their largest idle host (after the scratch is clean: kill edits S.order).
     if (this.bankrupt.length) {
       const list = this.bankrupt;
@@ -2917,6 +2974,9 @@ export class WarEngine {
 
   /** AI realms that hit the Riqueza floor this cycle (disband queue; drained in econStep, never saved across days). */
   private bankrupt: number[] = [];
+  /** econStep scratch: realms closing today (never saved). */
+  private eMark = new Uint8Array(65536);
+  private eTodo: Readonly<Polity>[] = [];
 
   /**
    * One realm's month (GDD §6): income over its own settlements (direct fields), Grão, Recrutar
@@ -3092,6 +3152,7 @@ export class WarEngine {
       if (!st || st.polity !== focusOwner(v)) S.focus.delete(sid);
     }
     if (S.order.length) this.sweepIdle(day);
+    this.unitsMonth(day);
     this.plunderMonth(day);
     if (S.ravaged.size) for (const [c, until] of S.ravaged) if (until <= day) {
       S.ravaged.delete(c);
@@ -3250,6 +3311,13 @@ export class WarEngine {
         this.endSiege(sg, "lifted", day);
         return { ok: true };
       }
+      case "buildUnit":
+      case "cancelBuild":
+      case "splitArmy":
+      case "mergeArmies":
+      case "disbandUnit":
+      case "colonize":
+        return this.unitOrder(order, day);
       case "sendColonists":
         return this.sendColonists(order.polityId, order.settlementId, order.toLon, order.toLat, day);
       case "prodigy":
@@ -3336,6 +3404,7 @@ export class WarEngine {
     const S = this.S;
     if (!Number.isFinite(toLon) || !Number.isFinite(toLat)) return { ok: false, reason: "invalid" };
     if (S.battle[s] || S.retreatUntil[s] > day) return { ok: false, reason: "busy" };
+    if (!this.mayEnter(polity, toLon, toLat)) return { ok: false, reason: "closedBorder" };
     // AI-driven hosts do not march back into a site their realm is warded off (own land excepted).
     if (S.wards.length && !this.isPlayerDriven(s) && this.wardAt(polity, toLon, toLat, day) >= 0 && this.ctx.field.owner[simCellOf(wrapLon(toLon), toLat)] !== polity)
       return { ok: false, reason: "cooldown" };
@@ -3406,6 +3475,9 @@ export class WarEngine {
     S.food[t] = Math.min(S.food[t], S.food[a]);
     S.men[t] = n;
     S.menMax[t] += S.menMax[a];
+    const ua = S.units.get(S.id[a]);
+    const ut = S.units.get(S.id[t]);
+    if (ua && ut) for (const u of ua) ut.push(u);
     this.kill(a);
     return { ok: true };
   }
@@ -3416,6 +3488,7 @@ export class WarEngine {
     if (!this.bridge || !this.planner.built) return fail("Ainda não é possível.");
     const s = this.slot(q.armyId);
     if (s < 0) return fail("Essa hoste não existe mais.");
+    if (!this.mayEnter(this.S.polity[s], q.toLon, q.toLat)) return fail("Fronteira fechada: é preciso guerra, aliança ou fronteiras abertas.");
     const r = this.planFor(s, q.toLon, q.toLat, day, false);
     if (typeof r === "string") return fail(r === "openSea" ? "Mar aberto exige navegação" : "Sem caminho por terra");
     return r.plan;
@@ -3779,7 +3852,7 @@ export class WarEngine {
       }
       out.push({
         id: S.id[s],
-        kind: S.kind[s] === 1 ? "colonists" : "army",
+        kind: S.kind[s] === 1 ? "colonists" : S.kind[s] === 2 ? "scout" : "army",
         polityId: S.polity[s],
         lineageId: this.bridge ? this.bridge.lineageOf(S.polity[s]) : 0,
         name: sendName ? name : "",
@@ -3808,6 +3881,9 @@ export class WarEngine {
         homeSettlementId: S.home[s],
         seen: this.seenBy(s, viewer),
         ...this.supplyView(s, day),
+        units: this.unitsView(s),
+        attrition: this.attritionView(s),
+        ...(S.kind[s] === 1 ? { coastal: this.coastalAt(S.cell[s]) } : null),
       });
     }
     return out;
@@ -3994,6 +4070,674 @@ export class WarEngine {
   // Checksum + codec
   // ===========================================================================================
 
+  // ===========================================================================================
+  // M5 "Unidades e suprimento" (sim-units; docs/M5-SPEC.md). Units ride on the host slots: a host's
+  // healthy men (S.men) always equal the sum of its units' men; losses taken elsewhere (battles,
+  // M3 attrition) are spread over the units each day, half of them as wounded.
+  // ===========================================================================================
+
+  private newUnit(kind: UnitTypeId, men: number, home: number): UnitRec {
+    const def = UNIT_DEFS[kind];
+    return { id: this.S.nextUnitId++, k: UNIT_CODE[kind], men, wounded: 0, maxMen: Math.max(def.men, men), home };
+  }
+
+  /** Units of a host created outside buildUnit (AI raiseArmy, colonists, tamed Rascunhos, splits). */
+  private defaultUnits(kind: number, men: number, home: number): UnitRec[] {
+    if (kind === 1) return [this.newUnit("colono", men, home)];
+    if (kind === 2) return [this.newUnit("explorador", men, home)];
+    let n = Math.max(1, Math.round(men / UNIT_DEFS.lanceiros.men));
+    if (n > MAX_UNITS_PER_ARMY) n = MAX_UNITS_PER_ARMY;
+    const out: UnitRec[] = [];
+    for (let i = 0; i < n; i++) out.push(this.newUnit("lanceiros", men / n, home));
+    return out;
+  }
+
+  private coastalAt(cell: number): boolean {
+    const k = this.ctx.world.grid.coastKm[cell];
+    return k >= 0 && k <= 15;
+  }
+
+  /** Borders (GDD §6c): a host may not march into a realm that does not let it in. */
+  private mayEnter(polity: number, lon: number, lat: number): boolean {
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return true;
+    const o = this.ctx.field.owner[simCellOf(wrapLon(lon), lat)];
+    if (!o || o === polity) return true;
+    if (this.hostile(polity, o)) return true;
+    return this.unitHooks.canEnter(polity, o);
+  }
+
+  private unlocked(polity: number, kind: UnitTypeId): boolean {
+    const f = this.unitHooks.unitUnlocked;
+    return f ? f.call(this.unitHooks, polity, kind) : true;
+  }
+
+  private buildsAt(sid: number): number {
+    let n = 0;
+    for (const b of this.S.builds) if (b.sid === sid) n++;
+    return n;
+  }
+
+  private unitOrder(order: UnitOrder, day: number): Result {
+    switch (order.kind) {
+      case "buildUnit":
+        return this.buildUnit(order.polityId, order.settlementId, order.unitKind, day);
+      case "cancelBuild":
+        return this.cancelBuild(order.polityId, order.settlementId, order.index);
+      case "splitArmy":
+        return this.splitArmy(order.polityId, order.armyId, order.unitIds, day);
+      case "mergeArmies":
+        return this.mergeArmies(order.polityId, order.armyId, order.intoArmyId);
+      case "disbandUnit":
+        return this.disbandUnit(order.polityId, order.unitId, day);
+      case "colonize":
+        return this.colonizeOrder(order.polityId, order.armyId ?? 0, order.unitId ?? 0, day);
+      default:
+        return { ok: false, reason: "notImplemented" };
+    }
+  }
+
+  private buildUnit(polity: number, sid: number, kind: UnitTypeId, day: number): Result {
+    const b = this.bridge!;
+    const def = unitDef(kind);
+    if (!def || def.domain !== "land") return { ok: false, reason: "invalid" };
+    const st = b.raw(sid);
+    if (!st) return { ok: false, reason: "invalid" };
+    if (st.polity !== polity) return { ok: false, reason: "notYours" };
+    if (st.mobile || st.stage < def.minStage) return { ok: false, reason: "invalid" };
+    if (!this.unlocked(polity, def.kind)) return { ok: false, reason: "unitLocked" };
+    if (this.buildsAt(sid) >= MAX_BUILDS_PER_CITY) return { ok: false, reason: "limit" };
+    const r = this.econOf(polity);
+    if (r.riqueza < def.riqueza) return { ok: false, reason: "noWealth" };
+    if (def.mao > r.mao) return { ok: false, reason: "noManpower" };
+    if (def.popCost && st.pop < def.popCost + 1000) return { ok: false, reason: "noManpower" };
+    r.riqueza -= def.riqueza;
+    this.econHooks?.book?.(polity, "ordem", def.riqueza);
+    r.mao -= def.mao;
+    if (def.popCost) b.addPop(sid, -def.popCost);
+    let start = day;
+    for (const q of this.S.builds) if (q.sid === sid && q.done > start) start = q.done;
+    this.S.builds.push({ sid, polity, k: UNIT_CODE[def.kind], start, done: start + def.days });
+    return { ok: true };
+  }
+
+  private cancelBuild(polity: number, sid: number, index: number): Result {
+    const S = this.S;
+    let n = 0;
+    for (let i = 0; i < S.builds.length; i++) {
+      const q = S.builds[i];
+      if (q.sid !== sid) continue;
+      if (n++ !== index) continue;
+      if (q.polity !== polity) return { ok: false, reason: "notYours" };
+      const def = UNIT_DEFS[UNIT_OF_CODE[q.k]];
+      const r = this.econOf(polity);
+      r.riqueza += def.riqueza * 0.5;
+      r.mao += def.mao;
+      if (def.popCost && this.bridge!.raw(sid)?.polity === polity) this.bridge!.addPop(sid, def.popCost);
+      S.builds.splice(i, 1);
+      // Later builds of this city move up.
+      let t = q.start;
+      for (const o of S.builds)
+        if (o.sid === sid && o.start >= q.start) {
+          const d = o.done - o.start;
+          o.start = Math.max(t, o.start - (q.done - q.start));
+          o.done = o.start + d;
+          t = o.done;
+        }
+      return { ok: true };
+    }
+    return { ok: false, reason: "invalid" };
+  }
+
+  private buildStep(day: number): void {
+    const S = this.S;
+    for (let i = 0; i < S.builds.length; i++) {
+      const q = S.builds[i];
+      if (q.done > day) continue;
+      S.builds.splice(i--, 1);
+      this.completeBuild(q, day);
+    }
+  }
+
+  private completeBuild(q: BuildRec, day: number): void {
+    const S = this.S;
+    const b = this.bridge;
+    if (!b) return;
+    const st = b.raw(q.sid);
+    if (!st || st.polity !== q.polity) return; // the town was lost: the unit never musters
+    const kind = UNIT_OF_CODE[q.k];
+    const def = UNIT_DEFS[kind];
+    const short = b.shortName(q.polity) || "Sem-Nome";
+    if (kind === "colono" || kind === "explorador") {
+      const sk = kind === "colono" ? 1 : 2;
+      const name = kind === "colono" ? colonistsName(short) : `Exploradores de ${short}`;
+      const s = this.spawn(sk, q.polity, def.men, st.cell, st.lon, st.lat, day, q.sid, kind === "colono" ? 1 : def.quality, name, 0);
+      if (s < 0) return;
+      if (kind === "colono") S.drawn[s] = def.popCost;
+      this.alertFor(s, "armyArrived", "armyArrived", day, `${name} prontos em ${st.name}`, kind === "colono" ? "A coluna de colonos espera ordens: leve-a a terra livre e mande Colonizar." : "Os batedores partem quando você mandar: enxergam longe, mas se desgastam fora do reino.");
+      return;
+    }
+    let q0 = (0.8 + 0.1 * st.stage) * def.quality;
+    if (this.econHooks) {
+      q0 *= this.econHooks.qualityMul(q.polity);
+      this.econHooks.onRecruit(q.polity, def.men);
+    }
+    // Joins an idle host of the realm standing in the town, else musters a new one.
+    let host = -1;
+    for (const s of S.order)
+      if (S.polity[s] === q.polity && S.kind[s] === 0 && !S.battle[s] && !S.routes[s] && kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) <= SHELTER_KM) {
+        const us = S.units.get(S.id[s]);
+        if (us && us.length < MAX_UNITS_PER_ARMY) {
+          host = s;
+          break;
+        }
+      }
+    const unit = this.newUnit(kind, def.men, q.sid);
+    if (host >= 0) {
+      const n = S.men[host] + def.men;
+      S.quality[host] = (S.quality[host] * S.men[host] + q0 * def.men) / n;
+      S.men[host] = n;
+      S.menMax[host] += def.men;
+      S.units.get(S.id[host])!.push(unit);
+      this.alertFor(host, "armyArrived", "armyArrived", day, `${def.label} prontos em ${st.name}`, `A unidade se juntou à ${S.names[host]}.`);
+      return;
+    }
+    const ord = this.nextOrdinal(q.polity);
+    const s = this.spawn(0, q.polity, def.men, st.cell, st.lon, st.lat, day, q.sid, q0, hostName(short, ord), ord);
+    if (s < 0) return;
+    S.units.set(S.id[s], [unit]);
+    this.alertFor(s, "armyArrived", "armyArrived", day, `${def.label} prontos em ${st.name}`, `Nasce a ${S.names[s]}. Ela pode marchar, juntar-se a outras hostes ou guardar a cidade.`);
+  }
+
+  /** Kind of a host from its units: all colonos → 1, all exploradores → 2, else soldiers. */
+  private kindOfUnits(us: readonly UnitRec[]): number {
+    let col = 0;
+    let exp = 0;
+    for (const u of us) {
+      if (u.k === UNIT_CODE.colono) col++;
+      else if (u.k === UNIT_CODE.explorador) exp++;
+    }
+    return col === us.length ? 1 : exp === us.length ? 2 : 0;
+  }
+
+  private splitArmy(polity: number, armyId: number, unitIds: readonly number[], day: number): Result {
+    const s = this.mine(polity, armyId);
+    if (typeof s === "string") return { ok: false, reason: s };
+    const S = this.S;
+    if (S.battle[s] || S.retreatUntil[s] > day) return { ok: false, reason: "busy" };
+    const us = S.units.get(armyId);
+    if (!us || !Array.isArray(unitIds) || !unitIds.length) return { ok: false, reason: "invalid" };
+    const moved = us.filter((u) => unitIds.includes(u.id));
+    if (!moved.length || moved.length === us.length) return { ok: false, reason: "invalid" };
+    let men = 0;
+    let max = 0;
+    for (const u of moved) {
+      men += u.men;
+      max += u.maxMen;
+    }
+    const kind = this.kindOfUnits(moved);
+    const short = this.bridge!.shortName(polity) || "Sem-Nome";
+    const ord = kind === 0 ? this.nextOrdinal(polity) : 0;
+    const name = kind === 1 ? colonistsName(short) : kind === 2 ? `Exploradores de ${short}` : hostName(short, ord);
+    const t = this.spawn(kind, polity, men, S.cell[s], S.lon[s], S.lat[s], day, S.home[s], S.quality[s], name, ord);
+    if (t < 0) return { ok: false, reason: "limit" };
+    S.units.set(S.id[t], moved);
+    S.units.set(armyId, us.filter((u) => !unitIds.includes(u.id)));
+    S.menMax[t] = max;
+    S.morale[t] = S.morale[s];
+    S.food[t] = S.food[s];
+    S.posture[t] = S.kind[t] === 0 ? S.posture[s] : POSTURE_CODE.marcha;
+    S.men[s] = Math.max(0, S.men[s] - men);
+    S.menMax[s] = Math.max(S.men[s], S.menMax[s] - max);
+    S.drawn[t] = Math.min(S.drawn[s], men);
+    S.drawn[s] -= S.drawn[t];
+    const rest = S.units.get(armyId)!;
+    const k2 = this.kindOfUnits(rest);
+    if (k2 !== S.kind[s]) S.kind[s] = k2;
+    return { ok: true, createdId: S.id[t] };
+  }
+
+  private mergeArmies(polity: number, armyId: number, into: number): Result {
+    const a = this.mine(polity, armyId);
+    if (typeof a === "string") return { ok: false, reason: a };
+    const t = this.mine(polity, into);
+    if (typeof t === "string") return { ok: false, reason: t };
+    const S = this.S;
+    if (S.kind[a] === 0 && S.kind[t] === 0) return this.merge(polity, armyId, into);
+    if (a === t) return { ok: false, reason: "invalid" };
+    if (S.battle[a] || S.battle[t]) return { ok: false, reason: "busy" };
+    if (kmBetween(S.lon[a], S.lat[a], S.lon[t], S.lat[t]) > 40) return { ok: false, reason: "outOfReach" };
+    const ua = S.units.get(S.id[a]) ?? [];
+    const ut = S.units.get(S.id[t]) ?? [];
+    if (ua.length + ut.length > MAX_UNITS_PER_ARMY) return { ok: false, reason: "limit" };
+    for (const u of ua) ut.push(u);
+    S.units.set(S.id[t], ut);
+    const n = S.men[a] + S.men[t];
+    if (n > 0) S.quality[t] = (S.quality[t] * S.men[t] + S.quality[a] * S.men[a]) / n;
+    S.men[t] = n;
+    S.menMax[t] += S.menMax[a];
+    S.drawn[t] += S.drawn[a];
+    S.food[t] = Math.min(S.food[t], S.food[a]);
+    const k = this.kindOfUnits(ut);
+    if (k !== S.kind[t]) {
+      S.kind[t] = k;
+      if (k === 0 && !S.ordinal[t]) {
+        S.ordinal[t] = this.nextOrdinal(polity);
+        S.names[t] = hostName(this.bridge!.shortName(polity) || "Sem-Nome", S.ordinal[t]);
+      }
+    }
+    this.kill(a);
+    return { ok: true };
+  }
+
+  private findUnit(unitId: number): { s: number; i: number } | null {
+    const S = this.S;
+    for (const s of S.order) {
+      const us = S.units.get(S.id[s]);
+      if (!us) continue;
+      for (let i = 0; i < us.length; i++) if (us[i].id === unitId) return { s, i };
+    }
+    return null;
+  }
+
+  private disbandUnit(polity: number, unitId: number, day: number): Result {
+    const f = this.findUnit(unitId);
+    if (!f) return { ok: false, reason: "noSuchUnit" };
+    const S = this.S;
+    const s = f.s;
+    if (S.polity[s] !== polity) return { ok: false, reason: "notYours" };
+    if (S.battle[s]) return { ok: false, reason: "busy" };
+    const us = S.units.get(S.id[s])!;
+    if (us.length === 1) {
+      if (S.kind[s] !== 0) {
+        // Colonos / exploradores melt back home (no own-land rule for them).
+        const b = this.bridge!;
+        const u = us[0];
+        const home = b.raw(u.home);
+        const back = home && home.polity === polity ? u.home : b.capitalOf(polity);
+        if (back && u.k === UNIT_CODE.colono) b.addPop(back, 0.8 * u.men);
+        this.kill(s);
+        return { ok: true };
+      }
+      return this.disband(polity, S.id[s], day);
+    }
+    const u = us[f.i];
+    us.splice(f.i, 1);
+    S.men[s] = Math.max(0, S.men[s] - u.men);
+    S.menMax[s] = Math.max(S.men[s], S.menMax[s] - u.maxMen);
+    const b = this.bridge!;
+    const home = b.raw(u.home);
+    const back = home && home.polity === polity ? u.home : b.capitalOf(polity);
+    const share = Math.min(u.men, S.drawn[s]);
+    S.drawn[s] -= share;
+    if (back) b.addPop(back, 0.8 * share);
+    if (MILITARY_KINDS.includes(UNIT_OF_CODE[u.k])) {
+      const r = this.econOf(polity);
+      r.mao = Math.min(Math.max(r.maoMax, r.mao), r.mao + 0.5 * u.men);
+    }
+    const k = this.kindOfUnits(us);
+    if (k !== S.kind[s]) S.kind[s] = k;
+    return { ok: true };
+  }
+
+  private colonizeOrder(polity: number, armyId: number, unitId: number, day: number): Result {
+    const S = this.S;
+    let s = -1;
+    let i = -1;
+    if (unitId) {
+      const f = this.findUnit(unitId);
+      if (!f) return { ok: false, reason: "noSuchUnit" };
+      s = f.s;
+      i = f.i;
+    } else {
+      const m = this.mine(polity, armyId);
+      if (typeof m === "string") return { ok: false, reason: m };
+      s = m;
+    }
+    if (S.polity[s] !== polity) return { ok: false, reason: "notYours" };
+    if (S.battle[s]) return { ok: false, reason: "busy" };
+    const us = S.units.get(S.id[s]) ?? [];
+    if (i < 0) i = us.findIndex((u) => u.k === UNIT_CODE.colono);
+    if (i < 0 || us[i].k !== UNIT_CODE.colono) return { ok: false, reason: "invalid" };
+    if (S.kind[s] === 1 && us.length === 1) {
+      const before = S.used[s] ? S.id[s] : 0;
+      this.clearRoute(s);
+      this.colonistsArrive(s, day);
+      return S.used[s] && S.id[s] === before ? { ok: false, reason: "invalid" } : { ok: true };
+    }
+    // A colono marching inside a host: found the village where the host stands.
+    const u = us[i];
+    const sid = this.bridge!.foundSettlement(polity, S.cell[s], Math.round(u.men), day);
+    if (!sid) return { ok: false, reason: "invalid" };
+    us.splice(i, 1);
+    S.men[s] = Math.max(0, S.men[s] - u.men);
+    S.menMax[s] = Math.max(S.men[s], S.menMax[s] - u.maxMen);
+    const st = this.bridge!.raw(sid);
+    this.alertFor(s, "colonistsArrived", "armyArrived", day, `Nasce ${st ? st.name : "uma aldeia"}`, "Os colonos que marchavam com a hoste fundaram uma aldeia.");
+    if (!us.length) this.kill(s);
+    else {
+      const k = this.kindOfUnits(us);
+      if (k !== S.kind[s]) S.kind[s] = k;
+    }
+    return { ok: true, createdId: sid };
+  }
+
+  /** Budget tier per polity, cached for the day (the hook may be costly). */
+  private btDay = new Int32Array(65536).fill(-1);
+  private btCache = new Uint8Array(65536);
+  private budgetRank(polity: number, day: number): number {
+    if (this.btDay[polity] === day) return this.btCache[polity];
+    const t = this.unitHooks.budgetTier(polity, "army");
+    const v = t === "red" ? 2 : t === "yellow" ? 1 : 0;
+    this.btDay[polity] = day;
+    this.btCache[polity] = v;
+    return v;
+  }
+
+  private computeAttrition(s: number, day: number): void {
+    const S = this.S;
+    const pol = S.polity[s];
+    const o = this.ctx.field.owner[S.cell[s]];
+    const own = o === pol;
+    let why = 0;
+    let tier = 0;
+    if (!own) {
+      // canEnter is true at war, so a closed border is never a hostile realm's (no hostile() call).
+      if (o && !this.unitHooks.canEnter(pol, o)) {
+        why |= ATTRITION_REASON_BIT.closedTerritory;
+        tier = 2;
+      } else if (!(S.supplyOk && S.supplyOk[s] === 1)) {
+        why |= ATTRITION_REASON_BIT.farFromCities;
+        tier = 2;
+      }
+      if (S.food[s] <= 0) {
+        why |= ATTRITION_REASON_BIT.starving;
+        tier = 2;
+      }
+    }
+    if (S.kind[s] !== 1) {
+      if (S.kind[s] === 0) {
+        const cap = S.cap.get(pol);
+        if (cap && cap[0] > cap[1]) {
+          why |= ATTRITION_REASON_BIT.overSupply;
+          tier = Math.max(tier, cap[0] > cap[1] * 1.5 + 1 ? 2 : 1);
+        }
+      }
+      const bt = this.budgetRank(pol, day);
+      if (bt === 2) why |= ATTRITION_REASON_BIT.budgetCut;
+      else if (bt === 1) why |= ATTRITION_REASON_BIT.budgetLow;
+      tier = Math.max(tier, bt);
+    }
+    S.attTier[s] = tier;
+    S.attWhy[s] = why;
+  }
+
+  private unitsDay(day: number): void {
+    const S = this.S;
+    const H = this.unitHooks;
+    const redLoss = ATTRITION_REASON_BIT.overSupply | ATTRITION_REASON_BIT.budgetCut | ATTRITION_REASON_BIT.closedTerritory;
+    const owner = this.ctx.field.owner;
+    const qMen = this.quietMen;
+    const qLen = this.quietLen;
+    const qVis = this.quietVis;
+    for (let i = S.order.length - 1; i >= 0; i--) {
+      const s = S.order[i];
+      const id = S.id[s];
+      let us = S.units.get(id);
+      // Quiet fast path (pure skip of no-op work, same results): a soldier host at home, out of
+      // battle, whose men and units did not change since a full pass that found nothing to
+      // reconcile, no wounded to heal and a green tier. Only its tier inputs (supply cap, budget)
+      // are re-read; any change falls through to the full pass. Cache never saved (NaN = unknown).
+      if (us && S.kind[s] === 0 && S.men[s] === qMen[s] && us.length === qLen[s] && !S.battle[s] && owner[S.cell[s]] === S.polity[s]) {
+        const pol = S.polity[s];
+        const cap = S.cap.get(pol);
+        if (!(cap && cap[0] > cap[1]) && this.budgetRank(pol, day) === 0) {
+          S.attTier[s] = 0;
+          S.attWhy[s] = 0;
+          if (S.speed[s] > 0 || (day + id) % 10 === 0) H.revealAround(pol, S.lon[s], S.lat[s], qVis[s]);
+          continue;
+        }
+      }
+      qMen[s] = NaN;
+      if (!us || !us.length) {
+        us = this.defaultUnits(S.kind[s], S.men[s], S.home[s]);
+        S.units.set(id, us);
+      }
+      // 1. Reconcile with the host's healthy men (battles and M3 attrition change S.men).
+      let sum = 0;
+      for (const u of us) sum += u.men;
+      const men = S.men[s];
+      if (sum > 0 && men < sum - 0.5) {
+        const f = (sum - men) / sum;
+        for (const u of us) {
+          const l = u.men * f;
+          u.men -= l;
+          u.wounded = Math.min(u.maxMen - u.men, u.wounded + l * WOUNDED_SHARE);
+        }
+      } else if (men > sum + 0.5) {
+        const gain = men - sum;
+        for (const u of us) {
+          u.men += sum > 0 ? (gain * u.men) / sum : gain / us.length;
+          if (u.men + u.wounded > u.maxMen) u.maxMen = u.men + u.wounded;
+        }
+      }
+      // 2. Attrition tier and its effect.
+      this.computeAttrition(s, day);
+      const tier = S.attTier[s];
+      const why = S.attWhy[s];
+      if (tier === 2) {
+        const bleed = (why & redLoss) !== 0 || (S.kind[s] === 2 && (why & ATTRITION_REASON_BIT.farFromCities) !== 0);
+        let moved = 0;
+        for (const u of us) {
+          if (bleed) {
+            const w = u.men * RED_WOUND_PER_DAY;
+            u.men -= w;
+            u.wounded += w;
+            moved += w;
+          }
+          u.wounded -= u.wounded * RED_DIE_PER_DAY;
+        }
+        if (moved) S.men[s] = Math.max(0, S.men[s] - moved);
+      } else if (tier === 0 && !S.battle[s]) {
+        let healed = 0;
+        for (const u of us) {
+          if (u.wounded < 0.5) continue;
+          const h = u.wounded * GREEN_HEAL_PER_DAY;
+          u.wounded -= h;
+          u.men += h;
+          healed += h;
+        }
+        if (healed) S.men[s] += healed;
+      }
+      // 3. Vision (fog): every day while moving, else every 10 days.
+      if (S.speed[s] > 0 || (day + id) % 10 === 0) {
+        let km = 0;
+        for (const u of us) {
+          const v = UNIT_DEFS[UNIT_OF_CODE[u.k]].visionKm;
+          if (v > km) km = v;
+        }
+        H.revealAround(S.polity[s], S.lon[s], S.lat[s], km);
+      }
+      if (S.kind[s] === 0 && tier === 0 && S.attTier[s] === 0) {
+        let quiet = true;
+        let sum2 = 0;
+        let km = 0;
+        for (const u of us) {
+          sum2 += u.men;
+          if (u.wounded >= 0.5) quiet = false;
+          const v = UNIT_DEFS[UNIT_OF_CODE[u.k]].visionKm;
+          if (v > km) km = v;
+        }
+        const m = S.men[s];
+        if (quiet && !(m < sum2 - 0.5) && !(m > sum2 + 0.5)) {
+          qMen[s] = m;
+          qLen[s] = us.length;
+          qVis[s] = km;
+        }
+      }
+      // 4. Scouts worn down to nothing are gone.
+      if (S.kind[s] === 2 && S.men[s] < 5) {
+        this.alertFor(s, "starving", "armyArrived", day, `${S.names[s]} se perderam`, "Longe demais das cidades, os batedores não voltaram.");
+        this.kill(s);
+      }
+    }
+  }
+
+  /** unitsDay quiet cache per slot (never saved; NaN = do the full pass). */
+  private quietMen = new Float64Array(MAX).fill(NaN);
+  private quietLen = new Int32Array(MAX);
+  private quietVis = new Float64Array(MAX);
+  /** aiUnits scratch: over-limit realm → its host that sends a unit home. */
+  private overPick = new Map<number, number>();
+
+  private unitsMonth(day: number): void {
+    const S = this.S;
+    const b = this.bridge;
+    if (!b) return;
+    // Supply limit per realm = what its towns sustain; used = military units in its hosts.
+    // Only realms whose limit is read this month: with soldier hosts (attrition), at war (aiUnits)
+    // or the player (unit panel). Others keep no entry (supplyOf reads 0/0 for them).
+    const cap = S.cap;
+    cap.clear();
+    const need = this.eMark;
+    const dip = this.ctx.diplomacy;
+    const player = dip.playerPolity;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0) continue;
+      const us = S.units.get(S.id[s]);
+      if (!us) continue;
+      let n = 0;
+      for (const u of us) if (UNIT_DEFS[UNIT_OF_CODE[u.k]].military) n++;
+      need[S.polity[s]] = 1;
+      const c = cap.get(S.polity[s]);
+      if (c) c[0] += n;
+      else cap.set(S.polity[s], [n, 0]);
+    }
+    for (const p of b.polityList()) {
+      if (p.died) continue;
+      const id = p.id;
+      if (!need[id] && id !== player && dip.warsOf(id) <= 0) continue;
+      const sl = p.settlements;
+      let lim = 0;
+      for (let i = 0; i < sl.length; i++) {
+        const st = sl[i];
+        if (!st.alive || st.mobile || st.polity !== id) continue;
+        lim += settlementSupply(st.pop, st.stage);
+      }
+      if (!lim) continue;
+      const c = cap.get(id);
+      if (c) c[1] += lim;
+      else cap.set(id, [0, lim]);
+    }
+    for (const s of S.order) need[S.polity[s]] = 0;
+    // Soldo: the monthly upkeep (econStep/closeBooks) is charged per man and scaled by the army budget.
+    this.aiUnits(day);
+  }
+
+  /**
+   * AI realms build units too (GDD §6c "a IA usa o mesmo sistema"): at war and under their supply
+   * limit, one unit a month in the capital (alternating lanceiros / arqueiros, cavaleiros for big
+   * realms). Staggered by polity id so few realms decide in the same month.
+   */
+  private aiUnits(day: number): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const dip = this.ctx.diplomacy;
+    const player = dip.playerPolity;
+    for (const [p, c] of S.cap) {
+      if (p === player || c[0] >= c[1] || ((p + S.month) & 1) !== 0) continue;
+      if (dip.warsOf(p) <= 0) continue;
+      const capSid = b.capitalOf(p);
+      if (!capSid || this.buildsAt(capSid) > 0) continue;
+      const st = b.raw(capSid);
+      if (!st || st.mobile || st.polity !== p) continue;
+      const r = this.econOf(p);
+      const pick: UnitTypeId = st.stage >= 3 && (S.month + p) % 3 === 0 ? "cavaleiros" : (S.month + p) % 2 === 0 ? "arqueiros" : "lanceiros";
+      const def = UNIT_DEFS[pick];
+      if (r.riqueza < def.riqueza * 2 || r.mao < def.mao * 1.5) continue;
+      this.buildUnit(p, capSid, pick, day);
+    }
+    // Over the supply limit: an idle host at home sends one unit back to the fields (keeps the
+    // realm's hosts inside what its towns sustain instead of bleeding in red).
+    // One pass over the hosts finds each over-limit realm's first eligible host (same pick as a
+    // per-realm scan: disbandUnit only shortens that host's own unit list).
+    const owner = this.ctx.field.owner;
+    const over = this.eMark;
+    let any = false;
+    for (const [p, c] of S.cap)
+      if (p !== player && c[0] > c[1]) {
+        over[p] = 1;
+        any = true;
+      }
+    if (!any) return;
+    const pick = this.overPick;
+    pick.clear();
+    for (const s of S.order) {
+      const p = S.polity[s];
+      if (over[p] !== 1 || pick.has(p)) continue;
+      if (S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.targetSettlement[s] || owner[S.cell[s]] !== p) continue;
+      const us = S.units.get(S.id[s]);
+      if (!us || us.length < 2) continue;
+      pick.set(p, s);
+    }
+    for (const [p, c] of S.cap) {
+      if (over[p] !== 1) continue;
+      over[p] = 0;
+      const s = pick.get(p);
+      if (s === undefined) continue;
+      const us = S.units.get(S.id[s])!;
+      if (this.disbandUnit(p, us[us.length - 1].id, day).ok) c[0]--;
+    }
+  }
+
+  // ---- read side (view only) ----
+
+  private unitsView(s: number): UnitInfo[] {
+    const S = this.S;
+    const us = S.units.get(S.id[s]);
+    if (!us) return [];
+    const coastal = S.kind[s] !== 0 || us.some((u) => u.k === UNIT_CODE.colono) ? this.coastalAt(S.cell[s]) : false;
+    return us.map((u) => {
+      const kind = UNIT_OF_CODE[u.k];
+      const def = UNIT_DEFS[kind];
+      const row: UnitInfo = { id: u.id, kind, domain: def.domain, label: def.label, men: Math.round(u.men), wounded: Math.round(u.wounded), maxMen: Math.round(u.maxMen), home: u.home, armyId: S.id[s] };
+      if (kind === "colono") row.coastal = coastal;
+      return row;
+    });
+  }
+
+  private attritionView(s: number): AttritionInfo {
+    const S = this.S;
+    const why = S.attWhy[s];
+    const cap = S.cap.get(S.polity[s]);
+    return {
+      tier: ATTRITION_TIERS[S.attTier[s]] ?? "green",
+      reasons: ATTRITION_REASONS.filter((r) => (why & ATTRITION_REASON_BIT[r]) !== 0),
+      supplyUsed: cap ? cap[0] : 0,
+      supplyLimit: cap ? cap[1] : 0,
+    };
+  }
+
+  /** Unit panel + city windows: queued builds of a realm. */
+  unitBuilds(polity: number): UnitBuildInfo[] {
+    const out: UnitBuildInfo[] = [];
+    for (const q of this.S.builds) if (q.polity === polity) out.push({ settlementId: q.sid, kind: UNIT_OF_CODE[q.k], startDay: q.start, doneDay: q.done });
+    return out;
+  }
+
+  /** Unit panel: every unit of a realm (flat list, host order). */
+  unitList(polity: number): UnitInfo[] {
+    const S = this.S;
+    const out: UnitInfo[] = [];
+    for (const s of S.order) if (S.polity[s] === polity) for (const u of this.unitsView(s)) out.push(u);
+    return out;
+  }
+
+  /** Supply of a realm: [military units, limit]. */
+  supplyOf(polity: number): { used: number; limit: number } {
+    const c = this.S.cap.get(polity);
+    return { used: c ? c[0] : 0, limit: c ? c[1] : 0 };
+  }
+
   checksum(h0: number): number {
     const S = this.S;
     if (!S.active) return h0;
@@ -4035,11 +4779,19 @@ export class WarEngine {
     // M3: supply cache + Rascunho events.
     if (S.supplyOk) for (const s of S.order) h = fnv(h, S.supplyOk[s] | (S.supplyAt![s] & 0xffff) << 1);
     h = fnv(h, S.rascEvents ?? 0);
+    // M5 units.
+    h = fnv(h, S.nextUnitId);
+    h = fnv(h, S.builds.length);
+    for (const s of S.order) {
+      h = fnv(h, S.attTier[s] | (S.attWhy[s] << 2));
+      const us = S.units.get(S.id[s]);
+      if (us) for (const u of us) h = fnv(h, u.id * 31 + Math.round(u.men) * 7 + Math.round(u.wounded));
+    }
     return h >>> 0;
   }
 
   readonly codec: StateCodec = {
-    version: 2,
+    version: 3,
     save: (w: StateWriter) => {
       this.S.pathCache = this.planner.cache;
       this.S.occ = this.occupation;
@@ -4068,6 +4820,13 @@ export class WarEngine {
       if (!S.supplyOk) S.supplyOk = new Uint8Array(MAX);
       if (!S.supplyAt) S.supplyAt = new Int32Array(MAX).fill(-99999);
       if (S.rascEvents === undefined) S.rascEvents = 0;
+      // Saves from before M5 (units, builds, attrition).
+      if (!S.units) S.units = new Map();
+      if (S.nextUnitId === undefined) S.nextUnitId = 1;
+      if (!S.builds) S.builds = [];
+      if (!S.attTier) S.attTier = new Uint8Array(MAX);
+      if (!S.attWhy) S.attWhy = new Int32Array(MAX);
+      if (!S.cap) S.cap = new Map();
       this.occupation.fill(0);
       this.occList = []; // derived list: rebuilt from the restored overlay on first use
       this.occListDirty = false;

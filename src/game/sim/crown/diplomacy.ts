@@ -451,6 +451,40 @@ export class Diplomacy {
     );
   }
 
+  /**
+   * M5 alliances (GDD §6c): `p` enters war `w` on `side` (0 attackers, 1 defenders). Refused (false) if
+   * already a belligerent, at war with someone of its own side, or under truce with a lead enemy.
+   * A belligerent of a joined war reads `atWar` with every member of the other side.
+   */
+  joinWar(w: WarRec, p: PolityId, side: 0 | 1, day: number, player: PolityId): boolean {
+    if (!p || w.attackers.includes(p) || w.defenders.includes(p) || !this.sh.isAlive(p)) return false;
+    const mine = side === 0 ? w.attackers : w.defenders;
+    const foes = side === 0 ? w.defenders : w.attackers;
+    for (const f of foes) if (this.pair.has(pairKey(p, f))) return false;
+    for (const m of mine) if (this.pair.get(pairKey(p, m))) return false;
+    if (this.hasTruce(p, foes[0], day)) return false;
+    mine.push(p);
+    for (const f of foes) this.pair.set(pairKey(p, f), w.id);
+    this.warCount[p]++;
+    this.touchWear(p);
+    if (p === player && w.mode !== "real") w.mode = "real";
+    const sh = this.sh;
+    const lead = mine[0];
+    const enemy = foes[0];
+    sh.emit(
+      day,
+      "allianceCall",
+      p === player || lead === player || foes.includes(player) ? 3 : 1,
+      foes.includes(player) ? "war" : "distant",
+      [p, lead, enemy],
+      sh.placeOf(p, day),
+      [{ kind: "war", text: "chamado da aliança", weight: 1 }],
+      `${sh.shortName(p, day)} entra na guerra`,
+      `${yearPhrase(day)}, ${sh.fullName(p, day)} honrou a aliança com ${sh.fullName(lead, day)} e entrou na guerra contra ${sh.fullName(enemy, day)}.`,
+    );
+    return true;
+  }
+
   addTruce(a: PolityId, b: PolityId, until: number): void {
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
@@ -804,13 +838,12 @@ export class Diplomacy {
     this.decisionPending = s.decisionPending;
     this.pair.clear();
     this.warCount.fill(0);
-    for (const w of this.wars)
-      for (const a of w.attackers)
-        for (const d of w.defenders) {
-          this.pair.set(pairKey(a, d), w.id);
-          this.warCount[a]++;
-          this.warCount[d]++;
-        }
+    // One count per belligerent per war (M5 alliances: a war can have several members on each side).
+    for (const w of this.wars) {
+      for (const a of w.attackers) for (const d of w.defenders) this.pair.set(pairKey(a, d), w.id);
+      for (const a of w.attackers) this.warCount[a]++;
+      for (const d of w.defenders) this.warCount[d]++;
+    }
   }
 }
 

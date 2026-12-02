@@ -339,7 +339,9 @@ export type EconOrder =
   | { kind: "answerTreaty"; polityId: PolityId; treatyId: number; accept: boolean }
   | { kind: "cancelTreaty"; polityId: PolityId; treatyId: number }
   /** Move moedas between the Tesouro Real and a settlement's coffers (+ fund, − collect). */
-  | { kind: "fundTreasury"; polityId: PolityId; settlementId: SettlementId; amount: number };
+  | { kind: "fundTreasury"; polityId: PolityId; settlementId: SettlementId; amount: number }
+  /** M5 Orçamento por setor: level 0..1 (0–100 %) of one state sector. */
+  | { kind: "setBudget"; polityId: PolityId; sector: BudgetSector; level: number };
 export type EconOrderKind = EconOrder["kind"];
 export const ECON_ORDER_KINDS: readonly EconOrderKind[] = [
   "buildInLot",
@@ -352,7 +354,41 @@ export const ECON_ORDER_KINDS: readonly EconOrderKind[] = [
   "answerTreaty",
   "cancelTreaty",
   "fundTreasury",
+  "setBudget",
 ];
+
+// ---------------------------------------------------------------------------------------------
+// M5 Orçamento por setor (GDD §6c): state sectors with a spending level 0..1 (default 0.6)
+// ---------------------------------------------------------------------------------------------
+
+export type BudgetSector = "army" | "navy" | "construction" | "education" | "court";
+/** Fixed order (codec, UI rows). */
+export const BUDGET_SECTORS: readonly BudgetSector[] = ["army", "navy", "construction", "education", "court"];
+export const BUDGET_DEFAULT = 0.6;
+export type BudgetTier = "red" | "yellow" | "green";
+/** < 0.35 red, < 0.7 yellow, else green (M5-SPEC). */
+export function budgetTierOf(level: number): BudgetTier {
+  return level < 0.3 ? "red" : level < 0.5 ? "yellow" : "green"; // default 60% is green (M5 integration)
+}
+/** pt-BR labels of the sectors. */
+export const BUDGET_SECTOR_NAME: Readonly<Record<BudgetSector, string>> = {
+  army: "Exército",
+  navy: "Marinha",
+  construction: "Construção",
+  education: "Educação",
+  court: "Corte",
+};
+/** One row of the Orçamento's sector controls (snapshot). */
+export interface BudgetSectorView {
+  sector: BudgetSector;
+  /** 0..1 */
+  level: number;
+  tier: BudgetTier;
+  /** Moedas spent by the sector last month (the matching budget lines). */
+  spend: number;
+  /** Multiplier the level applies to the sector's effect (1 at the default 60 %): pace, Instrução, pomp, wages. */
+  effect: number;
+}
 
 export interface TreatyTerms {
   good: GoodId;
@@ -543,7 +579,18 @@ export interface CityEconView {
 export interface BudgetView {
   /** Moedas last month. */
   income: { capitacao: number; comercio: number; producao: number; bens: number; tratados: number; terra: number };
-  expense: { subsidios: number; exercito: number; obras: number; tratados: number; corte: number };
+  expense: {
+    subsidios: number;
+    /** Army upkeep (war module) + unit wages booked as "soldo" (M5). */
+    exercito: number;
+    obras: number;
+    tratados: number;
+    corte: number;
+    /** M5: unit/ship upkeep booked as "manutencao". */
+    manutencao?: number;
+    /** M5: education sector spending (schools, masters, scribes). */
+    educacao?: number;
+  };
   /**
    * Tesouro moves outside the lines above, last month (moedas/month). Kept apart so the line maps stay
    * stable; `net` includes them, so net = the Tesouro's real change over the month.
@@ -652,4 +699,6 @@ export interface EconSnapshot {
   unlocked: { building: number; method: number }[];
   /** Worker perf of the economy (ms per day, mean). */
   msPerDay: number;
+  /** M5 Orçamento por setor (BUDGET_SECTORS order); null for a spectator. */
+  sectors?: BudgetSectorView[] | null;
 }

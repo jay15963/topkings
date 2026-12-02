@@ -36,6 +36,7 @@ import { LegSnapper } from "./legs";
 import { daysCodes, packCodes, PlateGlyphs, strengthCodes } from "./glyphs";
 import { FAKE_POLITIES, WarFake, warFakeMode, type HeroTag } from "./fake";
 import { HeroPlates } from "./heroPlates";
+import { MapMarks } from "./mapMarks";
 import type { RascunhoKind } from "../../core/names";
 import { BATTLE_CLEAR_FRAC, UNIT_CLEAR_FOOT, UnitClearing } from "./clearing";
 import {
@@ -360,12 +361,15 @@ class ArmiesLayer implements RenderLayer {
   private heroOf = new Map<number, HeroTag>();
   private tamedOf = new Map<number, RascunhoKind>();
   private heroPlates = new HeroPlates();
+  /** M5: city nameplates + army badges (attrition bar, flag, reason, colony medallion) on the DOM overlay. */
+  private marks: MapMarks;
   private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], sieges: [], playerPolity: 0, selectedArmy: 0, preview: null, heroes: this.heroOf, tamed: this.tamedOf };
   private fakeVersionSeen = -1;
   private stats = { units: 0, near: 0, far: 0, pins: 0, routes: 0, battles: 0 };
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
+    this.marks = new MapMarks(ctx);
     this.object.name = "armies";
     const fm = warFakeMode();
     this.legSnap = new LegSnapper(ctx.assets);
@@ -781,6 +785,7 @@ class ArmiesLayer implements RenderLayer {
       this.object.visible = false;
       this.clearing.begin(0, 0);
       this.publishClearing(f);
+      this.marks.update(f, NO_MARK_UNITS, this.ctx.sim.playerPolity, 0);
       return;
     }
     this.object.visible = true;
@@ -1176,6 +1181,7 @@ class ArmiesLayer implements RenderLayer {
 
     // ---- pins + plates (screen space), decluttered a few times per second
     this.updatePins(f, player, selected, widthKm, real);
+    this.marks.update(f, this.units.values(), player, selected);
 
     this.stats.units = nUnits;
     this.stats.near = this.near.count;
@@ -1578,6 +1584,7 @@ class ArmiesLayer implements RenderLayer {
     for (const m of this.mats) m.dispose();
     this.glyphs.dispose();
     this.heroPlates.dispose();
+    this.marks.dispose();
     if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsArmies;
   }
 }
@@ -1626,6 +1633,8 @@ function easeOutBack(t: number): number {
   const s = t - 1;
   return 1 + c3 * s * s * s + c1 * s * s;
 }
+
+const NO_MARK_UNITS: readonly never[] = [];
 
 export function createArmiesLayer(ctx: LayerContext): RenderLayer | null {
   return new ArmiesLayer(ctx);

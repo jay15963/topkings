@@ -15,7 +15,7 @@ export {
   type SimDataSource,
 } from "./grid";
 export { FIELD_TUNING, createInfluenceField, type InfluenceFieldImpl } from "./field";
-export { FOG_CLEAR_KM, FOG_SIGHT_KM, createFogTracker, type FogTracker } from "./fog";
+export { FOG_CLEAR_KM, FOG_SIGHT_KM, createFogKnowledge, createFogTracker, type FogApi, type FogKnowledge, type FogTracker } from "./fog";
 export { LABEL_MIN_CELLS, createLabelWriter, type LabelWriter } from "./labels";
 
 import type { SimDataSource } from "./grid";

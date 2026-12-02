@@ -455,6 +455,8 @@ export interface FlagCharge {
   tincture: number;
   position: "center" | "canton" | "chief" | "fly" | "hoist";
   count: 1 | 2 | 3;
+  /** M5: procedural symbol id (src/ui/hud/flags/symbols.ts, 500+); `glyph` stays as the legacy look-alike. */
+  sym?: number;
 }
 
 /**
@@ -472,6 +474,39 @@ export interface FlagSpec {
   /** Union: up to 4 parent flags quartered (depth ≤ 1). */
   quarters?: FlagSpec[];
   totemic: boolean;
+  /** M5 flag generator extras (all optional: older saves render as before). */
+  v?: number;
+  ordinary?: FlagOrdinary;
+  border?: FlagBorder;
+  arms?: FlagArms;
+}
+
+/** M5: band over the field (pale, fess, bend…) with a line style. */
+export interface FlagOrdinary {
+  kind: "pale" | "fess" | "bend" | "bendSinister" | "chevron" | "twoBars" | "twoPales" | "orle" | "pile";
+  line: "straight" | "wavy" | "indented" | "embattled";
+  tincture: number;
+}
+/** M5: edge border around the flag. */
+export interface FlagBorder {
+  kind: "plain" | "indented" | "compony" | "bezants" | "engrailed";
+  tincture: number;
+  /** Second tincture (compony squares / bezants). */
+  tincture2: number;
+}
+/** M5: coat of arms (escutcheon) centred on the flag, optionally crowned; holds the charge. */
+export interface FlagArms {
+  shield: "heater" | "round" | "iberian" | "kite" | "oval" | "lozenge" | "french";
+  /** Escutcheon field tincture (the charge sits on it). */
+  field: number;
+  /** Optional second field tincture (escutcheon divided per pale/fess/chief). */
+  field2?: number;
+  div?: "perPale" | "perFess" | "chief";
+  /** Crown symbol id (symbols.ts "coroa" family) or -1. */
+  crown: number;
+  crownTincture: number;
+  /** Laurel/wreath behind the shield. */
+  wreath?: boolean;
 }
 
 export type NumeState = "vivo" | "apagado";
@@ -644,7 +679,16 @@ export type ChronicleEventType =
   /** First arrival of a good in a realm. */
   | "goodArrived"
   | "depositExhausted"
-  | "tradeTreaty";
+  | "tradeTreaty"
+  // ---- M5 diplomacy (sim-diplo, crown/relations.ts + events.ts) ----
+  /** A diplomatic treaty signed or broken (mapShare, openBorders, alliance, portShare). */
+  | "diploTreaty"
+  /** An ally answered (or refused) a call to arms. */
+  | "allianceCall"
+  /** A decision event the realm answered. */
+  | "decision"
+  /** M5 research: the player's realm finished an Idea ("Pesquisa concluída"). */
+  | "researchDone";
 
 export type CauseKind =
   | "overpopulation"
@@ -856,6 +900,8 @@ export interface SimSnapshot {
   culture: Uint16Array | null;
   /** Explored mask of the followed lineage, Uint8 SIM_W×SIM_H (0 unexplored … 255 explored) — null = unchanged. */
   fog: Uint8Array | null;
+  /** M5 sim-explore: polities the player's realm has discovered, sorted by id (unset = no player realm). */
+  known?: PolityId[];
   /** Every alive polity, sorted by id. */
   polities: PolityInfo[];
   settlements: SettlementBlock;
@@ -882,6 +928,10 @@ export interface SimSnapshot {
   // ---- M2a "A Coroa" (docs/M2-SPEC.md §3.2). Optional: fakes and stand-ins may omit them. ----
   /** Every live unit (armies + colonist columns), sorted by id. ArmyInfo.seen (view only) marks what the player sees. */
   armies?: ArmyInfo[];
+  /** M5 sim-units: the player's queued unit builds (city window) — see war/units.ts. */
+  unitBuilds?: import("./war/units").UnitBuildInfo[];
+  /** M5 sim-units: the player's military units vs what its towns sustain (unit panel). */
+  unitSupply?: { used: number; limit: number };
   /** Routes whose rev changed since the previous snapshot (all of them in the first snapshot). */
   armyRoutes?: ArmyRoute[];
   /** Active battles (and ones that ended since the previous snapshot, state "ended", once). */
@@ -915,6 +965,13 @@ export interface SimSnapshot {
   civilWar?: { id: number; pretender: string; support: number; expiresDay: number } | null;
   /** M4 "O Mercado" (economy/types.ts EconSnapshot): viewer realm economy, Feiras, flows, history. */
   economy?: import("./economy/types").EconSnapshot | null;
+  /** M5 sim-diplo: the player's relations, treaties, envoy and allies (null before a dynasty). */
+  diplo?: import("./crown/relations").DiploSnapshot | null;
+  /** M5 sim-diplo: ranking of powers (monthly; `known` false = show "?" / "Desconhecida"). */
+  ranking?: import("./crown/ranking").RankEntry[];
+  myRank?: import("./crown/ranking").RankEntry | null;
+  /** M5 sim-diplo: decision event waiting for `answerEvent` (the game pauses when it arrives). */
+  pendingEvent?: import("./crown/events").PendingEventView | null;
 }
 
 /** Static world info sent once with "ready". */
@@ -1115,6 +1172,8 @@ export interface SimWorldApi {
   readonly seedText: string;
   /** Current whole day being simulated. */
   readonly day: number;
+  /** M5 sim-explore: who knows whom + cloud reveals (src/game/sim/world/fog.ts). */
+  readonly fog?: import("./world/fog").FogApi;
 }
 
 /**

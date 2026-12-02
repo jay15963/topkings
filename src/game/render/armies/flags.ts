@@ -5,10 +5,12 @@
  * shared by the miniature's cloth and the Atlas pin's pennant.
  *
  * Packing (every value < 2^24, exact in float32):
- *   x = division (0..14) + 16·hasCanton + 32·cantonTincture
- *   y = t0 + 16·t1 + 256·t2                      (FLAG_TINCTURES indices; t2 = t1 when absent)
+ *   x = division (0..14) + 16·hasCanton + 32·cantonTincture + 512·hasBorder + 1024·borderTincture
+ *   y = t0 + 16·t1 + 256·t2 + 4096·hasArms + 8192·armsField   (FLAG_TINCTURES indices; t2 = t1 when absent)
  *   z = chargeClass (0..15) + 16·chargeTincture + 256·position (0..4) + 2048·(count − 1)
+ *       + 8192·ordinaryKind (0 none, 1..9) + 131072·ordinaryTincture
  *   w = totemic (0/1)
+ * M5 specs carry a procedural symbol (`charge.sym`); the shader draws its legacy look-alike glyph.
  */
 import type { FlagGlyph, FlagSpec } from "../../sim/types";
 import { FLAG_DIVISIONS, FLAG_TINCTURES } from "../../sim/types";
@@ -57,6 +59,7 @@ const GLYPH_CLASS: Record<FlagGlyph, number> = {
   chave: 14,
 };
 const POSITIONS = ["center", "canton", "chief", "fly", "hoist"] as const;
+const ORDINARY_CODE: Record<string, number> = { pale: 1, fess: 2, bend: 3, bendSinister: 4, chevron: 5, twoBars: 6, twoPales: 7, orle: 8, pile: 9 };
 
 export type PackedFlag = [number, number, number, number];
 
@@ -84,14 +87,16 @@ export function packFlag(f: FlagSpec | null | undefined, out: PackedFlag = [0, 0
   }
   const canton = f.canton ? 1 : 0;
   const ct = f.canton ? (f.canton.tinctures[0] ?? 0) % n : 0;
-  out[0] = div + 16 * canton + 32 * ct;
+  out[0] = div + 16 * canton + 32 * ct + (f.border ? 512 + 1024 * (f.border.tincture % n) : 0);
   out[1] = (f.quarters ? qa : t0) + 16 * (f.quarters ? qb : t1) + 256 * t2;
   if (f.charge) {
     const cls = GLYPH_CLASS[f.charge.glyph] ?? 1;
     const pos = Math.max(0, POSITIONS.indexOf(f.charge.position));
     out[2] = cls + 16 * (f.charge.tincture % n) + 256 * pos + 2048 * (Math.max(1, Math.min(3, f.charge.count)) - 1);
   } else out[2] = 0;
+  if (f.ordinary) out[2] += 8192 * (ORDINARY_CODE[f.ordinary.kind] ?? 0) + 131072 * (f.ordinary.tincture % n);
   out[3] = f.totemic ? 1 : 0;
+  if (f.arms) out[1] += 4096 + 8192 * (f.arms.field % n);
   return out;
 }
 
@@ -134,8 +139,15 @@ float chargeSdf(vec2 p, float cls) {
 vec3 flagPaint(vec2 uv, vec4 pk, float aa, out float metal) {
   float div = mod(pk.x, 16.0);
   float hasCanton = mod(floor(pk.x / 16.0), 2.0);
-  float cantonT = floor(pk.x / 32.0);
-  float t0 = mod(pk.y, 16.0), t1 = mod(floor(pk.y / 16.0), 16.0), t2 = floor(pk.y / 256.0);
+  float cantonT = mod(floor(pk.x / 32.0), 16.0);
+  float hasBorder = mod(floor(pk.x / 512.0), 2.0);
+  float borderT = floor(pk.x / 1024.0);
+  float zc = mod(pk.z, 8192.0);
+  float ordK = mod(floor(pk.z / 8192.0), 16.0);
+  float ordT = floor(pk.z / 131072.0);
+  float hasArms = mod(floor(pk.y / 4096.0), 2.0);
+  float armsT = floor(pk.y / 8192.0);
+  float t0 = mod(pk.y, 16.0), t1 = mod(floor(pk.y / 16.0), 16.0), t2 = mod(floor(pk.y / 256.0), 16.0);
   float x = uv.x, y = uv.y;
   float s = 0.0; // 0 → t0, 1 → t1, 2 → t2
   int d = int(div + 0.5);
@@ -154,17 +166,43 @@ vec3 flagPaint(vec2 uv, vec4 pk, float aa, out float metal) {
   else if (d == 13) { float a = atan(y - 0.5, x - 0.5); s = mod(floor(a / 0.7854 + 8.0), 2.0); }
   else if (d == 14) s = step(y, 0.5 + 0.08 * sin(x * 14.0));
   float ti = s < 0.5 ? t0 : s < 1.5 ? t1 : t2;
+  if (ordK > 0.5) {
+    int ok = int(ordK + 0.5);
+    float om = 0.0;
+    if (ok == 1) om = step(abs(x - 0.5), 0.117);
+    else if (ok == 2) om = step(abs(y - 0.5), 0.15);
+    else if (ok == 3) om = step(abs(y - (1.0 - x)) * 0.707, 0.11);
+    else if (ok == 4) om = step(abs(y - x) * 0.707, 0.11);
+    else if (ok == 5) om = step(abs(y - (0.72 - abs(x - 0.5) * 1.1)), 0.11);
+    else if (ok == 6) om = max(step(abs(y - 0.3), 0.07), step(abs(y - 0.7), 0.07));
+    else if (ok == 7) om = max(step(abs(x - 0.35), 0.05), step(abs(x - 0.65), 0.05));
+    else if (ok == 8) { float e = min(min(x, 1.0 - x), min(y, 1.0 - y)); om = step(0.1, e) * step(e, 0.17); }
+    else if (ok == 9) om = step(0.2, y) * step(abs(x - 0.5), (y - 0.2) * 0.4);
+    if (om > 0.5) ti = ordT;
+  }
   if (hasCanton > 0.5 && x < 0.4 && y > 0.55) ti = cantonT;
+  if (hasBorder > 0.5 && min(min(x, 1.0 - x) * 1.5, min(y, 1.0 - y)) < 0.08) ti = borderT;
   vec3 col = tinct(ti);
   metal = tinctMetal(ti);
-  float cc = mod(pk.z, 16.0);
+  // M5 escutcheon (coat of arms) in the centre: its own field, gold rim, the charge on it.
+  if (hasArms > 0.5) {
+    vec2 sp = vec2((x - 0.5) * 1.5, y - 0.5);
+    float sd = sp.y >= -0.04 ? max(abs(sp.x) - 0.24, sp.y - 0.32) : length(sp - vec2(0.0, -0.04)) - 0.24;
+    if (sd < 0.0) {
+      bool rim = sd > -0.03;
+      ti = rim ? (armsT < 0.5 ? 7.0 : 0.0) : armsT;
+      col = tinct(ti);
+      metal = tinctMetal(ti);
+    }
+  }
+  float cc = mod(zc, 16.0);
   if (cc > 0.5) {
-    float ct = mod(floor(pk.z / 16.0), 16.0);
-    float pos = mod(floor(pk.z / 256.0), 8.0);
-    float cnt = floor(pk.z / 2048.0) + 1.0;
+    float ct = mod(floor(zc / 16.0), 16.0);
+    float pos = hasArms > 0.5 ? 0.0 : mod(floor(zc / 256.0), 8.0);
+    float cnt = hasArms > 0.5 ? 1.0 : floor(zc / 2048.0) + 1.0;
     // frame of the charge: centre and size by position
     vec2 c = pos < 0.5 ? vec2(0.5, 0.5) : pos < 1.5 ? vec2(0.2, 0.77) : pos < 2.5 ? vec2(0.5, 0.82) : pos < 3.5 ? vec2(0.72, 0.5) : vec2(0.24, 0.5);
-    float sz = pos < 0.5 ? 0.56 : pos < 2.5 ? 0.3 : 0.42;
+    float sz = hasArms > 0.5 ? 0.32 : pos < 0.5 ? 0.56 : pos < 2.5 ? 0.3 : 0.42;
     float dmin = 1.0;
     for (int k = 0; k < 3; k++) {
       if (float(k) >= cnt) break;

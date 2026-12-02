@@ -44,6 +44,7 @@ import {
   type EconMarketPort,
 } from "./production";
 import { popsSlot } from "./pops";
+import { buildPaceMul, eduRateMul, eduTargetMul, obrasCostMul } from "./budget";
 import { fnvWord, FNV_OFFSET } from "../world/math";
 
 const G = GOOD_COUNT;
@@ -244,7 +245,7 @@ export function constructSlot(st: EconCore, slot: number, s: EconSettlementView,
     st.consumedCur[slot * G + GOOD.ferramentas] += got;
     toolsSat = want > 0 ? got / want : 0;
   }
-  let cap = base * (1 + 0.5 * toolsSat) + st.obraBonus[slot];
+  let cap = (base * (1 + 0.5 * toolsSat) + st.obraBonus[slot]) * (ctx.buildPace ?? 1);
   st.obraCap[slot] = cap;
   if (pending === 0) return;
   for (let l = 0; l < L && cap > 0; l++) {
@@ -478,6 +479,8 @@ export interface HostRealm {
   armyNeed: Float32Array;
   armyGot: Float32Array;
   armyPerKPop: number;
+  /** M5 Orçamento por setor levels in percents (index.ts Realm.budgetLv); absent = defaults. */
+  budgetLv?: Uint8Array;
   strataPopCur: Float32Array;
   solPopCur: Float32Array;
   instrCur: number;
@@ -735,6 +738,16 @@ export function createCoreParts(opts: {
           r.armyGot[i] += got;
           r.demCur[g] += q;
         }
+      // M5 Orçamento por setor: this realm's construction / education levels.
+      const lv = r.budgetLv;
+      if (lv) {
+        const c = lv[2] / 100;
+        const e = lv[3] / 100;
+        ctx.buildPace = buildPaceMul(c);
+        ctx.obrasMul = obrasCostMul(c);
+        ctx.eduRate = eduRateMul(e);
+        ctx.eduTarget = eduTargetMul(e);
+      } else ctx.buildPace = ctx.obrasMul = ctx.eduRate = ctx.eduTarget = 1;
       runSlotMonth(core, slot, s, ctx, day);
       // Realm accumulators (index.ts closes them in the realm's slot).
       for (let g = 0; g < G; g++) {

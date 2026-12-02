@@ -147,7 +147,7 @@ export const ORDER_COST = {
 // ---------------------------------------------------------------------------------------------
 
 /** "army" = soldiers; "colonists" = a column that founds an aldeia where it stops (GDD §0 M2 "colonos"). */
-export type UnitKind = "army" | "colonists";
+export type UnitKind = "army" | "colonists" | "scout";
 
 /** GDD §7 "Posturas: Marcha, Defender, Guardar área, Saquear, Seguir". */
 export type Posture = "marcha" | "defender" | "guardar" | "saquear" | "seguir";
@@ -240,6 +240,12 @@ export interface ArmyInfo {
   season?: ArmySeason;
   /** M3 expected share of men lost per day out here (season + cut supply + bare pass + hunger), e.g. 0.0035. */
   attritionDay?: number;
+  /** M5 sim-units: the units of this host (land; sea in Passada B). */
+  units?: import("./war/units").UnitInfo[];
+  /** M5 sim-units: attrition bar (worst of supply and army budget) with reasons. */
+  attrition?: import("./war/units").AttritionInfo;
+  /** M5 sim-units: colono column standing on a coast (village would reach the sea). */
+  coastal?: boolean;
 }
 
 export type ArmySupply = "home" | "supplied" | "cut";
@@ -607,7 +613,13 @@ export type Order =
   /** Answer a pretender's ultimatum (snapshot `civilWar`): fight now or cede the far provinces. */
   | { kind: "civilWar"; polityId: PolityId; civilWarId: number; choice: "fight" | "concede" }
   // ---- M4 "O Mercado" (econ-integration routes these to economy/index.ts; shapes in economy/types.ts) ----
-  | import("./economy/types").EconOrder;
+  | import("./economy/types").EconOrder
+  // ---- M5 sim-units (war/units.ts) ----
+  | import("./war/units").UnitOrder
+  // ---- M5 sim-research (ideas/research.ts; routed to ideas.applyOrder) ----
+  | import("./ideas/research").ResearchOrder
+  // ---- M5 sim-diplo (crown/relations.ts: relations, treaties, alliances, decision events) ----
+  | import("./crown/relations").DiploOrder;
 
 export type OrderKind = Order["kind"];
 
@@ -651,7 +663,14 @@ export type OrderRejectReason =
   | "noDeposit"
   | "methodLocked"
   | "noGoods"
-  | "noTreaty";
+  | "noTreaty"
+  // ---- M5 sim-units ----
+  | "closedBorder"
+  | "unitLocked"
+  // ---- M5 sim-diplo ----
+  | "refused"
+  | "unknownRealm"
+  | "noAllies";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -680,6 +699,11 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   methodLocked: "Seu reino ainda não conhece a Ideia desse método.",
   noGoods: "Faltam bens no celeiro para essa obra.",
   noTreaty: "Esse tratado não existe mais.",
+  closedBorder: "Fronteira fechada: é preciso guerra, aliança ou fronteiras abertas.",
+  unitLocked: "Seu reino ainda não sabe formar essa unidade.",
+  refused: "Eles recusaram a proposta.",
+  unknownRealm: "Vocês ainda não conhecem esse reino.",
+  noAllies: "Nenhum aliado pode ser chamado.",
 };
 
 export interface OrderResult {
@@ -791,6 +815,10 @@ export interface DiplomacyView {
   weariness(polity: PolityId): number;
   /** War LOD of a war (§2.14); "abstract" for 0. The war module spawns units only for "real" wars. */
   warMode(war: WarId): WarMode;
+  /** M5 sim-diplo: units of `a` may enter `b`'s land (own, war, open borders, alliance). Absent = true. */
+  canEnter?(a: PolityId, b: PolityId): boolean;
+  /** M5 sim-diplo: allied realms (supply, blue city plates). */
+  isAlly?(a: PolityId, b: PolityId): boolean;
 }
 
 export interface WarContext {

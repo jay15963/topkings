@@ -31,6 +31,7 @@ import { haptic } from "../hudStore";
 import { attachSimHud, useSimWorld } from "../simHud";
 import { type CrownStore, useCrownData, useCrownView } from "./crownStore";
 import { fmtK } from "./format";
+import { ATTRITION_REASON_TEXT, ATTRITION_TIER_TEXT, UNIT_DEFS } from "@/game/sim/war/units";
 import sheet from "./Sheet.module.css";
 import styles from "./WarSheets.module.css";
 
@@ -502,5 +503,198 @@ export function ColonistBar({ bus, store }: Props) {
         OK
       </button>
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ M5 army actions (ui-windows)
+
+interface UnitLite {
+  id: number;
+  kind: string;
+  domain: "land" | "sea";
+  men: number;
+  wounded: number;
+  maxMen: number;
+  coastal?: boolean;
+}
+interface AttritionLite {
+  tier: "red" | "yellow" | "green";
+  reasons: string[];
+}
+
+const UNIT_LABEL: Record<string, string> = Object.fromEntries(Object.values(UNIT_DEFS).map((d) => [d.kind, d.label]));
+const TIER_TEXT = ATTRITION_TIER_TEXT;
+const REASON_TEXT: Record<string, string> = {
+  ...ATTRITION_REASON_TEXT,
+  overSupply: "a cidade não sustenta tantas unidades",
+  supplyLimit: "a cidade não sustenta tantas unidades",
+  farFromCities: "longe de cidades",
+  far: "longe de cidades",
+  closedTerritory: "território fechado",
+  closedBorder: "território fechado",
+  budget: "orçamento cortado",
+  budgetCut: "orçamento cortado",
+};
+
+function unitsOf(a: unknown): UnitLite[] {
+  const raw = (a as { units?: unknown }).units;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((u: Record<string, unknown>) => ({
+    id: Number(u.id),
+    kind: String(u.kind ?? ""),
+    domain: u.domain === "sea" ? "sea" : "land",
+    men: Number(u.men ?? 0),
+    wounded: Number(u.wounded ?? 0),
+    maxMen: Number(u.maxMen ?? u.men ?? 1) || 1,
+    coastal: typeof u.coastal === "boolean" ? u.coastal : undefined,
+  }));
+}
+function attritionOf(a: unknown): AttritionLite | null {
+  const t = (a as { attrition?: { tier?: string; reasons?: unknown[]; supplyUsed?: number; supplyLimit?: number } }).attrition;
+  if (!t || (t.tier !== "red" && t.tier !== "yellow" && t.tier !== "green")) return null;
+  const sup = typeof t.supplyUsed === "number" && typeof t.supplyLimit === "number" ? ` (${t.supplyUsed} de ${t.supplyLimit})` : "";
+  const reasons = Array.isArray(t.reasons) ? t.reasons.map((r) => (typeof r === "string" ? r : String((r as { kind?: string; text?: string }).text ?? (r as { kind?: string }).kind ?? ""))) : [];
+  return { tier: t.tier, reasons: reasons.map((r) => (r === "overSupply" ? `${REASON_TEXT[r]}${sup}` : r)) };
+}
+const kmBetween = (a: { lon: number; lat: number }, b: { lon: number; lat: number }) => {
+  const r = Math.PI / 180;
+  const x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r);
+  const y = (b.lat - a.lat) * r;
+  return Math.sqrt(x * x + y * y) * 6371;
+};
+
+/**
+ * M5 actions for the selected army (GDD §6c): its units (healthy / wounded bars) with "Dissolver",
+ * "Separar" (pick units → new army), "Juntar" (with a host of ours within 40 km), "Colonizar" (colono
+ * unit, land/sea icon), the attrition bar with its reasons, and the closed-border warning when the sim
+ * refuses a move with `closedBorder`. Mounted next to the ArmyBar by EconHud.
+ */
+export function ArmyActions({ bus, store }: Props) {
+  useCrownData(store);
+  useCrownView(store);
+  const [picked, setPicked] = useState<{ army: number; ids: number[] }>({ army: 0, ids: [] });
+  const pick = picked.army === store.selected ? picked.ids : [];
+  const setPick = (f: number[] | ((p: number[]) => number[])) => setPicked({ army: store.selected, ids: typeof f === "function" ? f(pick) : f });
+  const [armed, setArmed] = useState(0);
+  const [border, setBorder] = useState(false);
+  useEffect(() => {
+    let t = 0;
+    const off = bus.on("orderResult", (r) => {
+      if (r.ok || (r.reason as string) !== "closedBorder") return;
+      setBorder(true);
+      window.clearTimeout(t);
+      t = window.setTimeout(() => setBorder(false), 5200);
+    });
+    return () => {
+      off();
+      window.clearTimeout(t);
+    };
+  }, [bus]);
+
+  const a = store.selected ? store.army(store.selected) : undefined;
+  const pid = store.player;
+  const warn = border && (
+    <div className={styles.borderWarn} role="alert">
+      <svg viewBox="-12 -12 24 24" width="22" height="22" aria-hidden>
+        <path d="M-9 9 L-9 -3 L-4 -8 M9 9 L9 -3 L4 -8 M-6 0 L6 0" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+        <path d="M-4 -4 L4 4 M4 -4 L-4 4" stroke="#ffd2c4" strokeWidth={2} strokeLinecap="round" />
+      </svg>
+      <span>
+        <b>Fronteira fechada</b>
+        <small>Sem fronteiras abertas, aliança ou guerra, nossas tropas não entram nesse reino. Proponha fronteiras abertas na carta diplomática.</small>
+      </span>
+    </div>
+  );
+  if (!a || a.polityId !== pid) return warn || null;
+  const units = unitsOf(a);
+  const att = attritionOf(a);
+  const near = store.own().filter((o) => o.id !== a.id && kmBetween(o, a) < 40);
+  const colono = units.find((u) => u.kind === "colono");
+  const send = (o: Record<string, unknown>, sfx: Parameters<CrownStore["submit"]>[1]) => {
+    haptic(10);
+    return store.submit({ polityId: pid, ...o } as unknown as Parameters<CrownStore["submit"]>[0], sfx);
+  };
+  const toggle = (id: number) => {
+    bus.emit("sfx", { name: "tick" });
+    setPick((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  };
+
+  return (
+    <>
+      {warn}
+      <section className={styles.armyActs} aria-label={`Unidades de ${a.name}`}>
+        <header className={styles.actsHead}>
+          <b>{a.name}</b>
+          {att && (
+            <span className={styles.attr} data-tier={att.tier} title={att.reasons.map((r) => REASON_TEXT[r] ?? r).join("; ") || TIER_TEXT[att.tier]}>
+              <i />
+              {TIER_TEXT[att.tier]}
+              {att.reasons.length > 0 && <small> · {att.reasons.map((r) => REASON_TEXT[r] ?? r).join(", ")}</small>}
+            </span>
+          )}
+        </header>
+        {units.length === 0 ? (
+          <p className={styles.actsEmpty}>{fmtK(a.men)} homens · as unidades aparecem quando a cidade as constrói.</p>
+        ) : (
+          <ul className={styles.units}>
+            {units.map((u, i) => (
+              <li key={u.id} className={styles.unit} data-picked={pick.includes(u.id) || undefined} style={{ animationDelay: `${0.04 * i}s` }}>
+                <button type="button" className={styles.unitPick} aria-pressed={pick.includes(u.id)} onClick={() => toggle(u.id)} title="Marcar para separar">
+                  <span className={styles.unitName}>
+                    {u.domain === "sea" ? "⚓ " : ""}
+                    {UNIT_LABEL[u.kind] ?? u.kind}
+                    {u.kind === "colono" && u.coastal !== undefined && <em className={styles.coast}>{u.coastal ? "litoral" : "interior"}</em>}
+                  </span>
+                  <span className={styles.menBar} title={`${fmtK(u.men)} sãos · ${fmtK(u.wounded)} feridos · ${fmtK(Math.max(0, u.maxMen - u.men - u.wounded))} mortos`}>
+                    <i style={{ width: `${(u.men / u.maxMen) * 100}%` }} />
+                    <i data-w style={{ width: `${(u.wounded / u.maxMen) * 100}%` }} />
+                  </span>
+                  <small>{fmtK(u.men)}{u.wounded > 0 ? ` +${fmtK(u.wounded)} feridos` : ""}</small>
+                </button>
+                <button
+                  type="button"
+                  className={styles.unitX}
+                  data-armed={armed === u.id || undefined}
+                  aria-label={`Dissolver ${UNIT_LABEL[u.kind] ?? u.kind}`}
+                  title={armed === u.id ? "Confirmar: os homens voltam para casa" : "Dissolver unidade"}
+                  onClick={() => {
+                    if (armed !== u.id) {
+                      setArmed(u.id);
+                      bus.emit("sfx", { name: "tick" });
+                      return;
+                    }
+                    setArmed(0);
+                    void send({ kind: "disbandUnit", unitId: u.id }, "close");
+                  }}
+                >
+                  {armed === u.id ? "✓" : "✕"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className={styles.actsRow}>
+          <button
+            type="button"
+            className={styles.actBtn}
+            disabled={pick.length === 0 || pick.length >= units.length}
+            title={pick.length === 0 ? "Marque as unidades que formam o novo exército" : undefined}
+            onClick={() => void send({ kind: "splitArmy", armyId: a.id, unitIds: pick }, "armyRaised").then((r) => r.ok && setPick([]))}
+          >
+            Separar{pick.length ? ` (${pick.length})` : ""}
+          </button>
+          {near.slice(0, 2).map((o) => (
+            <button key={o.id} type="button" className={styles.actBtn} onClick={() => void send({ kind: "mergeArmies", armyId: o.id, intoArmyId: a.id }, "orderGiven")}>
+              Juntar com {o.name}
+            </button>
+          ))}
+          {colono && (
+            <button type="button" className={styles.actBtn} data-gold onClick={() => void send({ kind: "colonize", armyId: a.id, unitId: colono.id }, "colonists")}>
+              Colonizar aqui {colono.coastal === undefined ? "" : colono.coastal ? "· com mar" : "· sem mar"}
+            </button>
+          )}
+        </div>
+      </section>
+    </>
   );
 }

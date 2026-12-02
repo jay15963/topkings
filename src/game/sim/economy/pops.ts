@@ -184,9 +184,12 @@ export function popsSlot(st: EconCore, slot: number, s: EconSettlementView, ctx:
   const pts = st.instPts[slot];
   let instr = st.instrucao[slot];
   if (pts > 0) {
-    let target = (pts * INSTR_SCALE) / (pop / 1000);
+    // M5: the education sector scales the schools' reach and how fast the town learns.
+    let target = ((pts * INSTR_SCALE) / (pop / 1000)) * (ctx.eduTarget ?? 1);
     if (target > 1) target = 1;
-    instr += (target - instr) * 0.05;
+    let rate = 0.05 * (ctx.eduRate ?? 1);
+    if (rate > 0.2) rate = 0.2;
+    instr += (target - instr) * rate;
   } else instr -= 0.002;
   st.instrucao[slot] = instr < 0 ? 0 : instr > 1 ? 1 : instr;
 

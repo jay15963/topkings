@@ -32,6 +32,7 @@ import {
   type NamedSlot,
 } from "./saveSlots";
 import { yearASFromDay } from "@/game/time/calendar";
+import { attachShell, useShellWindow } from "../../shell/shellStore";
 import styles from "./DepthHud.module.css";
 
 interface Props {
@@ -45,6 +46,8 @@ export default function DepthHud({ bus, store, time }: Props) {
   const m3 = useMemo(() => attachM3(bus), [bus]);
   useM3(m3);
   const [open, setOpen] = useState<"" | "ideas" | "save">("");
+  const shell = useMemo(() => attachShell(bus), [bus]);
+  const shellWin = useShellWindow(shell);
   useIndependence(bus, store, m3);
   const toggle = (k: "ideas" | "save") => {
     const next = open === k ? "" : k;
@@ -55,19 +58,9 @@ export default function DepthHud({ bus, store, time }: Props) {
   return (
     <>
       <EraBanner bus={bus} m3={m3} />
-      {!attachSimHud(bus).onboarding && (
+      {/* M5: Salvar / Carregar lives in the shell button row (ShellBar) when a realm is ruled. */}
+      {!attachSimHud(bus).onboarding && !store.player && (
         <div className={styles.dock}>
-          {store.player > 0 && (
-            <button
-              type="button"
-              className={styles.dockBtn}
-              aria-label="Ideias"
-              aria-expanded={open === "ideas"}
-              onClick={() => toggle("ideas")}
-            >
-              <IdeaGlyph />
-            </button>
-          )}
           <button
             type="button"
             className={styles.dockBtn}
@@ -79,15 +72,29 @@ export default function DepthHud({ bus, store, time }: Props) {
           </button>
         </div>
       )}
-      {open === "ideas" && (
+      {/* M5: "Pesquisa" in the shell button row; this panel is the fallback until the research tree
+          (ui-windows) registers itself for the "research" shell window. */}
+      {shellWin === "research" && !shell.hasOwner("research") && (
         <IdeasPanel
           m3={m3}
           cultureId={attachSimHud(bus).polity(store.player)?.cultureId ?? 0}
-          onClose={() => toggle("ideas")}
+          onClose={() => {
+            bus.emit("sfx", { name: "close" });
+            shell.close();
+          }}
         />
       )}
-      {open === "save" && (
-        <SaveMenu bus={bus} day={m3.day} onClose={() => toggle("save")} />
+      {(open === "save" || shellWin === "save") && (
+        <SaveMenu
+          bus={bus}
+          day={m3.day}
+          onClose={() => {
+            if (shellWin === "save") {
+              bus.emit("sfx", { name: "close" });
+              shell.close();
+            } else toggle("save");
+          }}
+        />
       )}
       {store.player > 0 && <DiplomacyLetters bus={bus} store={store} m3={m3} />}
     </>
@@ -599,6 +606,7 @@ function SaveMenu({
 
 /* ------------------------------------------------------------------ glyphs */
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for the research fallback icon
 function IdeaGlyph() {
   return (
     <svg viewBox="-12 -12 24 24" width="24" height="24" aria-hidden>

@@ -1,0 +1,433 @@
+"use client";
+/**
+ * render M5 "Mapa" (GDD §6c Interface / Suprimento e desgaste, docs/M5-SPEC.md "Mapa"): a DOM overlay
+ * glued to the map canvas that carries the UI symbols drawn ON the map in screen px (they never scale
+ * with the zoom, like the strength plates):
+ *  - city nameplates: flag + name + population (parchment; red at war with the player, blue for allies,
+ *    a gold filet on the player's own cities, a small crown on capitals);
+ *  - army badges: the realm flag beside the host, a small attrition bar (red loses men, yellow holds,
+ *    green heals the wounded), a pulsing reason medallion when attriting (hover: the reason), and the
+ *    land / sea medallion over colonists (will the village reach the sea?);
+ *  - one hover tooltip (deposit names, set by the economy layer).
+ * Content goes through React (flags are the HUD's <Flag> SVG) at most ~4×/s and only when it changes;
+ * positions are written straight to the elements every frame (transform + opacity, no layout reads).
+ * One overlay per canvas host (getMapOverlay), shared by the armies and economy layers.
+ */
+import { memo, useCallback, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import Flag from "@/ui/hud/flags/Flag";
+import type { FlagSpec } from "../../sim/types";
+
+export type AttrTier = "red" | "yellow" | "green";
+/** Reason medallion glyphs. */
+export type AttrIcon = "supply" | "far" | "border" | "budget" | "hunger" | "winter" | "other";
+
+export interface CityPlate {
+  kind: "city";
+  key: string;
+  name: string;
+  pop: string;
+  flag: FlagSpec | null;
+  /** "war" red, "ally" blue, "own" green, "" plain parchment. */
+  rel: "war" | "ally" | "own" | "";
+  capital: boolean;
+  /** Bigger plate for big cities (0 small … 2 big). */
+  size: 0 | 1 | 2;
+}
+
+export interface ArmyBadge {
+  kind: "army";
+  key: string;
+  flag: FlagSpec | null;
+  tier: AttrTier;
+  /** 0..1 fill of the bar (men / menMax). */
+  fill: number;
+  /** Reason medallions (only when attriting). */
+  reasons: { icon: AttrIcon; text: string }[];
+  /** Colonist: "land" | "sea" medallion, "" none. */
+  colony: "land" | "sea" | "";
+  rel: "war" | "ally" | "own" | "";
+}
+
+export type OverlayItem = CityPlate | ArmyBadge;
+
+interface Slot {
+  item: OverlayItem;
+  sig: string;
+  el: HTMLElement | null;
+  x: number;
+  y: number;
+  a: number;
+  want: number;
+  used: boolean;
+  z: number;
+  /** Last values written to the element (skip unchanged style writes). */
+  wt: string;
+  wo: string;
+  wz: number;
+}
+
+const CSS = `
+.tkmo-root{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden;contain:strict;font-family:var(--font-display, var(--font-text)), Georgia, serif}
+.tkmo-it{position:absolute;left:0;top:0;will-change:transform,opacity;opacity:0}
+.tkmo-in{animation:tkmo-pop .42s cubic-bezier(.2,1.5,.4,1) both}
+@keyframes tkmo-pop{from{transform:translateY(5px) scale(.7);opacity:0}to{transform:none;opacity:1}}
+.tkmo-anc{transform:translate(-50%,-100%)}
+.tkmo-city{display:flex;align-items:center;gap:4px;padding:1px 7px 1px 3px;border-radius:9px;white-space:nowrap;
+ background:linear-gradient(#f7ecd2,#e3cfa4);color:#3a2612;border:1px solid rgba(90,60,25,.55);box-shadow:0 2px 5px rgba(20,12,4,.38),inset 0 1px 0 rgba(255,255,255,.55);
+ font-size:11px;line-height:15px;font-weight:700;letter-spacing:.02em}
+.tkmo-city.s1{font-size:12px;line-height:16px}.tkmo-city.s2{font-size:13.5px;line-height:18px;padding:2px 8px 2px 4px}
+.tkmo-city .p{font-weight:600;font-size:.82em;opacity:.78;font-variant-numeric:tabular-nums}
+.tkmo-city .p::before{content:"";display:inline-block;width:1px;height:.9em;margin:0 5px -1px 1px;background:currentColor;opacity:.4}
+.tkmo-city .cr{color:#b8862a;font-size:.9em;margin-right:-1px;text-shadow:0 1px 0 rgba(255,255,255,.5)}
+.tkmo-city.own{background:linear-gradient(#4f9a5a,#2b6334);color:#f1fbe9;border-color:#173a1d;box-shadow:0 2px 5px rgba(20,12,4,.38),inset 0 0 0 1px rgba(242,207,115,.75)}
+.tkmo-city.own .cr{color:#ffe08a}
+.tkmo-city.war{background:linear-gradient(#b8432f,#7c1f16);color:#fff1e2;border-color:#3e0d08;animation:tkmo-pop .42s cubic-bezier(.2,1.5,.4,1) both,tkmo-war 2.4s ease-in-out .42s infinite}
+.tkmo-city.war .cr{color:#ffd47a}
+@keyframes tkmo-war{0%,100%{box-shadow:0 2px 5px rgba(20,12,4,.4),0 0 0 0 rgba(220,60,40,.0)}50%{box-shadow:0 2px 5px rgba(20,12,4,.4),0 0 9px 2px rgba(230,70,40,.55)}}
+.tkmo-city.ally{background:linear-gradient(#4f7fc0,#2a4f86);color:#eef5ff;border-color:#142a4c}
+.tkmo-city.ally .cr{color:#ffe08a}
+.tkmo-city svg{flex:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+.tkmo-army{display:flex;align-items:center;gap:3px}
+.tkmo-army svg{flex:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.45))}
+.tkmo-bar{position:relative;width:28px;height:6px;border-radius:3px;background:rgba(20,14,8,.72);box-shadow:0 0 0 1px rgba(255,240,210,.55),0 1px 2px rgba(0,0,0,.5);overflow:hidden}
+.tkmo-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;transition:width .6s ease,background-color .6s ease}
+.tkmo-bar.red i{background:linear-gradient(#ff7a5c,#c2271a);animation:tkmo-blink 1.1s ease-in-out infinite}
+.tkmo-bar.yellow i{background:linear-gradient(#ffe48a,#d39a16)}
+.tkmo-bar.green i{background:linear-gradient(#9ff08a,#2f9a32)}
+.tkmo-bar.green::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);transform:translateX(-100%);animation:tkmo-heal 2.2s ease-in-out infinite}
+@keyframes tkmo-blink{50%{filter:brightness(1.45)}}
+@keyframes tkmo-heal{to{transform:translateX(100%)}}
+.tkmo-why{position:relative;pointer-events:auto;cursor:help;width:15px;height:15px;border-radius:50%;display:grid;place-items:center;
+ background:radial-gradient(circle at 35% 30%,#ff9a7a,#b4231a 70%);box-shadow:0 0 0 1px #3e0d08,0 1px 3px rgba(0,0,0,.5);animation:tkmo-throb 1.6s ease-in-out infinite}
+.tkmo-why svg{width:10px;height:10px;filter:none}
+@keyframes tkmo-throb{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}
+.tkmo-why .tt{display:none;position:absolute;bottom:19px;left:50%;transform:translateX(-50%);background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:6px;
+ padding:4px 8px;font-size:11.5px;line-height:15px;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.4);font-weight:600}
+.tkmo-why:hover{animation:none}.tkmo-why:hover .tt{display:block}
+.tkmo-hint{position:relative;pointer-events:auto;cursor:help;padding:3px 0}
+.tkmo-hint .tt{display:none;position:absolute;bottom:13px;left:50%;transform:translateX(-50%);background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:6px;
+ padding:3px 8px;font-size:11px;line-height:14px;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.4);font-weight:600}
+.tkmo-hint:hover .tt{display:block}
+.tkmo-col{pointer-events:auto;cursor:help;width:16px;height:16px;border-radius:50%;display:grid;place-items:center;box-shadow:0 0 0 1px rgba(30,20,10,.75),0 1px 3px rgba(0,0,0,.5)}
+.tkmo-col.sea{background:radial-gradient(circle at 35% 30%,#9fd4ff,#2b6fb3 70%)}
+.tkmo-col.land{background:radial-gradient(circle at 35% 30%,#e8d38c,#8a6a2a 70%)}
+.tkmo-col svg{width:11px;height:11px;filter:none}
+.tkmo-tip{position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .15s ease;white-space:nowrap;transform:translate(-50%,-100%);
+ background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:7px;padding:3px 9px;font-size:12.5px;font-weight:700;box-shadow:0 3px 10px rgba(0,0,0,.4)}
+.tkmo-tip small{display:block;font-weight:600;font-size:10.5px;opacity:.75}
+`;
+
+/** sim/war/units.ts ATTRITION_TIER_TEXT. */
+const TIER_TEXT: Record<AttrTier, string> = {
+  green: "Abastecida: feridos se recuperam",
+  yellow: "Estável: feridos não se recuperam",
+  red: "Desgaste: perde homens aos poucos",
+};
+
+const REASON_PATH: Record<AttrIcon, string> = {
+  // granary sack (the city cannot feed so many)
+  supply: "M4 4h8l-1 2 2 7H3l2-7z M6 2h4v2H6z",
+  // road running off into the distance
+  far: "M7 2h2l3 12H4z M7.6 5h.8v2h-.8z M7.4 9h1.2v2.4H7.4z",
+  // closed gate
+  border: "M2 14V5l6-3 6 3v9h-3V8H5v6z M7 8h2v6H7z",
+  // cut purse
+  budget: "M5 3h6l-1 2c3 1 4 4 4 6 0 2-2 3-6 3s-6-1-6-3c0-2 1-5 4-6z M3 6 13 12",
+  // empty bowl
+  hunger: "M2 7h12c0 4-3 6-6 6S2 11 2 7z M5 3c0 1 1 1 1 2M9 3c0 1 1 1 1 2",
+  // snowflake
+  winter: "M7.3 1h1.4v14H7.3z M1 7.3h14v1.4H1z M3 2l11 11-1 1L2 3z M13 2l1 1L3 14l-1-1z",
+  other: "M7 2h2v8H7z M7 12h2v2H7z",
+};
+
+function Glyph({ d, fill = "#fff" }: { d: string; fill?: string }): ReactElement {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden>
+      <path d={d} fill={fill} stroke={fill} strokeWidth={0.4} strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement {
+  const fs = it.size === 2 ? 16 : it.size === 1 ? 14 : 12;
+  return (
+    <div className={`tkmo-city tkmo-in s${it.size} ${it.rel}`}>
+      {it.flag && <Flag spec={it.flag} size={fs} />}
+      {it.capital && <span className="cr">♛</span>}
+      <span>{it.name}</span>
+      <span className="p">{it.pop}</span>
+    </div>
+  );
+});
+
+const ArmyView = memo(function ArmyView({ it }: { it: ArmyBadge }): ReactElement {
+  return (
+    <div className="tkmo-army tkmo-in">
+      {it.flag && <Flag spec={it.flag} size={14} />}
+      <div className="tkmo-hint">
+        <div className={`tkmo-bar ${it.tier}`}>
+          <i style={{ width: `${Math.round(Math.max(0.08, Math.min(1, it.fill)) * 100)}%` }} />
+        </div>
+        <div className="tt">{TIER_TEXT[it.tier]}</div>
+      </div>
+      {it.reasons.length > 0 && (
+        <div className="tkmo-why">
+          <Glyph d={REASON_PATH[it.reasons[0].icon]} />
+          <div className="tt">
+            {it.reasons.map((r, i) => (
+              <div key={i}>{r.text}</div>
+            ))}
+          </div>
+        </div>
+      )}
+      {it.colony && (
+        <div className={`tkmo-col ${it.colony}`} title={it.colony === "sea" ? "Terá acesso ao mar" : "Sem acesso ao mar"}>
+          {it.colony === "sea" ? (
+            <Glyph d="M1 9c2-2 3-2 5 0s3 2 5 0 3-2 4-1v2c-1-1-2-1-4 1s-3 2-5 0-3-2-5 0z M1 5c2-2 3-2 5 0s3 2 5 0 3-2 4-1v2c-1-1-2-1-4 1s-3 2-5 0-3-2-5 0z" />
+          ) : (
+            <Glyph d="M1 13 6 5l3 4 2-2 4 6z" />
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+function Items({ slots, reg }: { slots: Slot[]; reg: (key: string, el: HTMLElement | null) => void }): ReactElement {
+  return (
+    <>
+      {slots.map((s) => (
+        <Holder key={s.item.key} k={s.item.key} reg={reg} item={s.item} sig={s.sig} />
+      ))}
+    </>
+  );
+}
+
+const Holder = memo(
+  function Holder({ k, reg, item }: { k: string; reg: (key: string, el: HTMLElement | null) => void; item: OverlayItem; sig: string }): ReactElement {
+    const ref = useCallback((el: HTMLDivElement | null) => reg(k, el), [k, reg]);
+    return (
+      <div className="tkmo-it" ref={ref}>
+        <div className="tkmo-anc">{item.kind === "city" ? <CityView it={item} /> : <ArmyView it={item} />}</div>
+      </div>
+    );
+  },
+  (a, b) => a.k === b.k && a.sig === b.sig,
+);
+
+function sigOf(it: OverlayItem): string {
+  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}`;
+  return `${it.tier}|${Math.round(it.fill * 20)}|${it.colony}|${it.rel}|${it.reasons.map((r) => r.icon + r.text).join(",")}|${flagSig(it.flag)}`;
+}
+
+const FLAG_SIG = new WeakMap<FlagSpec, string>();
+function flagSig(f: FlagSpec | null): string {
+  if (!f) return "-";
+  let s = FLAG_SIG.get(f);
+  if (!s) {
+    s = JSON.stringify(f);
+    FLAG_SIG.set(f, s);
+  }
+  return s;
+}
+
+export class MapOverlay {
+  readonly el: HTMLDivElement;
+  private root: Root;
+  private slots = new Map<string, Slot>();
+  private nodes = new Map<string, HTMLElement>();
+  private dirty = false;
+  private lastRender = -1e9;
+  private tip: HTMLDivElement;
+  private tipKey = "";
+  private tipA = 0;
+  private tipWant = 0;
+  /** Pointer in canvas CSS px (NaN when outside), and a counter bumped on every move. */
+  readonly mouse = { x: NaN, y: NaN, v: 0 };
+  private onMove = (e: PointerEvent) => {
+    const r = this.canvas.getBoundingClientRect();
+    this.mouse.x = e.clientX - r.left;
+    this.mouse.y = e.clientY - r.top;
+    this.mouse.v++;
+  };
+  private onLeave = () => {
+    this.mouse.x = NaN;
+    this.mouse.y = NaN;
+    this.mouse.v++;
+  };
+  private reg = (key: string, el: HTMLElement | null) => {
+    if (el) {
+      this.nodes.set(key, el);
+      const s = this.slots.get(key);
+      if (s) s.el = el;
+    } else this.nodes.delete(key);
+  };
+  users = 0;
+  private ro: ResizeObserver | null = null;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    if (!document.getElementById("tkmo-css")) {
+      const st = document.createElement("style");
+      st.id = "tkmo-css";
+      st.textContent = CSS;
+      document.head.appendChild(st);
+    }
+    this.el = document.createElement("div");
+    this.el.className = "tkmo-root";
+    this.el.setAttribute("aria-hidden", "true");
+    canvas.insertAdjacentElement("afterend", this.el);
+    this.place();
+    this.tip = document.createElement("div");
+    this.tip.className = "tkmo-tip";
+    this.el.appendChild(this.tip);
+    const host = document.createElement("div");
+    this.el.appendChild(host);
+    this.root = createRoot(host);
+    if (typeof ResizeObserver !== "undefined") {
+      this.ro = new ResizeObserver(() => this.place());
+      this.ro.observe(canvas);
+    }
+    canvas.addEventListener("pointermove", this.onMove, { passive: true });
+    canvas.addEventListener("pointerleave", this.onLeave, { passive: true });
+  }
+
+  /** Match the canvas box inside its parent (it may be inset). */
+  private place(): void {
+    const c = this.canvas;
+    const s = this.el.style;
+    s.left = `${c.offsetLeft}px`;
+    s.top = `${c.offsetTop}px`;
+    s.width = `${c.clientWidth}px`;
+    s.height = `${c.clientHeight}px`;
+  }
+
+  resize(): void {
+    this.place();
+  }
+
+  /** Mark every item unused; call put() for those drawn this frame, then end(). */
+  begin(prefix: string): void {
+    for (const [k, s] of this.slots) if (k.startsWith(prefix)) s.used = false;
+  }
+
+  /** Show `it` at canvas CSS px (x, y) with target opacity `want`, stacking order `z`. */
+  put(it: OverlayItem, x: number, y: number, want: number, z = 0): void {
+    let s = this.slots.get(it.key);
+    const sig = sigOf(it);
+    if (!s) {
+      s = { item: it, sig, el: this.nodes.get(it.key) ?? null, x, y, a: 0, want, used: true, z, wt: "", wo: "", wz: -1 };
+      this.slots.set(it.key, s);
+      this.dirty = true;
+    } else if (s.sig !== sig) {
+      s.item = it;
+      s.sig = sig;
+      this.dirty = true;
+    }
+    s.x = x;
+    s.y = y;
+    s.want = want;
+    s.used = true;
+    s.z = z;
+  }
+
+  /** Move everything (every frame), fade unused items out and drop them; re-render content ≤ 4×/s. */
+  end(prefix: string, dt: number, realTime: number): void {
+    const k = Math.min(1, dt / 0.18);
+    for (const [key, s] of this.slots) {
+      if (!key.startsWith(prefix)) continue;
+      const want = s.used ? s.want : 0;
+      s.a += (want - s.a) * k;
+      if (!s.used && s.a < 0.02) {
+        this.slots.delete(key);
+        this.dirty = true;
+        continue;
+      }
+      const el = s.el ?? this.nodes.get(key) ?? null;
+      s.el = el;
+      if (!el) continue;
+      if (s.wt === "") s.wz = -1; // a fresh element: write everything
+      const st = el.style;
+      const t = `translate3d(${s.x.toFixed(1)}px,${s.y.toFixed(1)}px,0)`;
+      if (t !== s.wt || st.transform === "") st.transform = s.wt = t;
+      const o = s.a < 0.02 ? "0" : s.a > 0.995 ? "1" : s.a.toFixed(2);
+      if (o !== s.wo || st.opacity === "") st.opacity = s.wo = o;
+      if (s.z !== s.wz || st.zIndex === "") {
+        st.zIndex = String(s.z);
+        s.wz = s.z;
+      }
+    }
+    if (this.dirty && realTime - this.lastRender > 0.25) {
+      this.lastRender = realTime;
+      this.dirty = false;
+      const list = Array.from(this.slots.values());
+      this.root.render(<Items slots={list} reg={this.reg} />);
+    }
+  }
+
+  /** The hover tooltip (deposits): `key` "" hides it. */
+  setTip(key: string, title: string, sub: string, x: number, y: number): void {
+    if (key) {
+      if (key !== this.tipKey) {
+        this.tip.innerHTML = "";
+        this.tip.append(title);
+        if (sub) {
+          const sm = document.createElement("small");
+          sm.textContent = sub;
+          this.tip.appendChild(sm);
+        }
+      }
+      this.tip.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-100%)`;
+      this.tipWant = 1;
+    } else this.tipWant = 0;
+    this.tipKey = key;
+    if ((this.tipWant > 0) !== this.tipA > 0) {
+      this.tipA = this.tipWant;
+      this.tip.style.opacity = String(this.tipWant);
+    }
+  }
+
+  dispose(): void {
+    this.ro?.disconnect();
+    this.canvas.removeEventListener("pointermove", this.onMove);
+    this.canvas.removeEventListener("pointerleave", this.onLeave);
+    const root = this.root;
+    // unmount outside a render pass
+    setTimeout(() => root.unmount(), 0);
+    this.el.remove();
+  }
+}
+
+const OVERLAYS = new WeakMap<HTMLCanvasElement, MapOverlay>();
+
+/** The overlay of this canvas (created on first use); pair every call with releaseMapOverlay. */
+export function getMapOverlay(canvas: HTMLCanvasElement): MapOverlay | null {
+  if (typeof document === "undefined") return null;
+  let o = OVERLAYS.get(canvas);
+  if (!o) {
+    o = new MapOverlay(canvas);
+    OVERLAYS.set(canvas, o);
+  }
+  o.users++;
+  return o;
+}
+
+export function releaseMapOverlay(canvas: HTMLCanvasElement): void {
+  const o = OVERLAYS.get(canvas);
+  if (!o) return;
+  if (--o.users <= 0) {
+    o.dispose();
+    OVERLAYS.delete(canvas);
+  }
+}
+
+/** "850", "12,4 mil", "1,2 mi". */
+export function fmtPop(n: number): string {
+  if (!(n > 0)) return "0";
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1e6) {
+    const k = n / 1000;
+    return `${k < 100 ? k.toFixed(1).replace(".", ",").replace(",0", "") : Math.round(k)} mil`;
+  }
+  return `${(n / 1e6).toFixed(1).replace(".", ",").replace(",0", "")} mi`;
+}

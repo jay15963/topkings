@@ -1,0 +1,382 @@
+/* Diplomacy card (ui-windows): parchment letter with a gilded edge, right of centre. */
+.card {
+  position: absolute;
+  z-index: 33;
+  top: calc(var(--safe-top, 0px) + 84px);
+  right: max(24px, calc(50% - 560px));
+  width: min(440px, calc(100vw - 40px));
+  max-height: calc(100dvh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 120px);
+  display: flex;
+  flex-direction: column;
+  color: var(--ink, #2a1a06);
+  border-radius: 12px;
+  background:
+    radial-gradient(ellipse at 90% 0%, rgba(255, 250, 230, 0.7), transparent 60%),
+    linear-gradient(180deg, #f3e6c4, #e4cd98);
+  box-shadow:
+    0 0 0 2px #8a6421,
+    0 0 0 4.5px #3c2508,
+    0 24px 60px rgba(0, 0, 0, 0.55);
+  animation: letterIn 0.48s cubic-bezier(0.2, 0.85, 0.25, 1.1) both;
+  pointer-events: auto;
+  overflow: hidden;
+}
+@keyframes letterIn {
+  from {
+    opacity: 0;
+    transform: translateY(-18px) rotate(-1.2deg) scale(0.96);
+  }
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 14px 12px 16px;
+  border-bottom: 1px solid rgba(138, 100, 33, 0.4);
+  background: linear-gradient(180deg, rgba(120, 80, 20, 0.1), transparent);
+}
+.flag {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 8px;
+  background: rgba(60, 37, 8, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.5);
+  animation: flagWave 4s ease-in-out infinite;
+}
+.flag[data-unknown] b {
+  font-size: 34px;
+  color: #8a6421;
+  font-family: Georgia, serif;
+}
+@keyframes flagWave {
+  50% {
+    transform: rotate(1.5deg) translateY(-1px);
+  }
+}
+.title {
+  flex: 1;
+  min-width: 0;
+}
+.title h2 {
+  margin: 0;
+  font-size: 20px;
+  font-family: Georgia, "Times New Roman", serif;
+  line-height: 1.15;
+}
+.kicker {
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--gold-deep, #8a6421);
+}
+.muted {
+  font-size: 12px;
+  opacity: 0.72;
+}
+.rank {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 10px;
+  color: #241503;
+  background: linear-gradient(180deg, #e8d7b0, #b9a27a);
+  box-shadow: 0 0 0 1.5px #6b4a1c;
+}
+.rank b {
+  font-size: 18px;
+}
+.rank small {
+  font-size: 10px;
+  white-space: nowrap;
+}
+.rank[data-tier="gold"] {
+  background: linear-gradient(180deg, #fbe7a0, #d9a93e 60%, #a8792a);
+  box-shadow: 0 0 0 1.5px #6b4a1c, 0 0 14px rgba(240, 200, 90, 0.6);
+  animation: goldGlow 2.6s ease-in-out infinite;
+}
+.rank[data-tier="silver"] {
+  background: linear-gradient(180deg, #f2f2f0, #b8bcc2 60%, #8a8f96);
+}
+.rank[data-tier="bronze"] {
+  background: linear-gradient(180deg, #f0c9a0, #b47a45 60%, #7d4f26);
+}
+@keyframes goldGlow {
+  50% {
+    box-shadow: 0 0 0 1.5px #6b4a1c, 0 0 22px rgba(240, 200, 90, 0.9);
+  }
+}
+.close {
+  align-self: flex-start;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  color: #fff1c0;
+  background: radial-gradient(circle at 30% 25%, #c2381f, #6a1508);
+  box-shadow: 0 0 0 1.5px #f6d98a, 0 3px 8px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s;
+}
+.close:hover {
+  transform: rotate(90deg) scale(1.06);
+}
+.body {
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+}
+.h {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--gold-deep, #8a6421);
+}
+.relation {
+  display: grid;
+  gap: 8px;
+}
+.relLabel {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+}
+.relLabel b[data-tone="good"] {
+  color: #2f6a2a;
+}
+.relLabel b[data-tone="bad"] {
+  color: #a8321e;
+}
+.balance {
+  position: relative;
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(168, 50, 30, 0.25), rgba(60, 37, 8, 0.08) 50%, rgba(47, 106, 42, 0.25));
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.55);
+}
+.balance::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  background: #6b4a1c;
+}
+.balanceFill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #6aa05a, #2f6a2a);
+  transition: left 0.6s, width 0.6s;
+}
+.balanceFill[data-neg] {
+  background: linear-gradient(90deg, #a8321e, #d0664a);
+}
+.balanceMark {
+  position: absolute;
+  top: -4px;
+  width: 10px;
+  height: 20px;
+  margin-left: -5px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #f6d98a, #a8792a);
+  box-shadow: 0 0 0 1px #3c2508, 0 2px 4px rgba(0, 0, 0, 0.35);
+  transition: left 0.6s cubic-bezier(0.2, 0.85, 0.25, 1.2);
+}
+.gold,
+.ink,
+.warBtn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 16px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  transition: transform 0.15s, box-shadow 0.2s, filter 0.2s;
+}
+.gold small,
+.warBtn small {
+  font-size: 10.5px;
+  font-weight: 400;
+  opacity: 0.8;
+}
+.gold {
+  color: #241503;
+  font-weight: 600;
+  background: linear-gradient(180deg, #f6d98a, #d4a94a 60%, #a8792a);
+  box-shadow: 0 0 0 1px #6b4a1c, 0 2px 5px rgba(60, 37, 8, 0.35);
+}
+.ink {
+  color: var(--ink, #2a1a06);
+  background: rgba(255, 250, 230, 0.85);
+  box-shadow: inset 0 0 0 1px #8a6421;
+}
+.ink[data-armed],
+.warBtn[data-armed] {
+  color: #fff;
+  background: #a8321e;
+  animation: armedPulse 0.9s ease-in-out infinite;
+}
+.ink[data-hint] {
+  opacity: 0.75;
+}
+@keyframes armedPulse {
+  50% {
+    box-shadow: 0 0 0 3px rgba(168, 50, 30, 0.35);
+  }
+}
+.gold:hover:not(:disabled),
+.ink:hover:not(:disabled),
+.warBtn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+.gold:disabled,
+.ink:disabled,
+.warBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.treaties {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.treaty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(255, 250, 230, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.3);
+  animation: rowIn 0.4s ease-out both;
+}
+.treaty[data-on] {
+  background: linear-gradient(90deg, rgba(246, 217, 138, 0.55), rgba(255, 250, 230, 0.4));
+  box-shadow: inset 0 0 0 1px #a8792a;
+}
+.treaty[data-on] .treatyGlyph {
+  color: #8a5a1c;
+  filter: drop-shadow(0 0 4px rgba(240, 200, 90, 0.8));
+}
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+.treatyGlyph {
+  flex: none;
+  color: #6b4a1c;
+}
+.treatyText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  font-size: 13.5px;
+}
+.treatyText small {
+  font-size: 11px;
+  opacity: 0.7;
+}
+.war {
+  display: grid;
+  gap: 8px;
+}
+.warLine {
+  margin: 0;
+  color: #a8321e;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.allies {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(93, 127, 163, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(93, 127, 163, 0.5);
+}
+.allies[data-bad] {
+  background: rgba(168, 50, 30, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(168, 50, 30, 0.45);
+}
+.warBtn {
+  color: #fff1d8;
+  font-weight: 600;
+  background: linear-gradient(180deg, #c2381f, #7a1a0a);
+  box-shadow: 0 0 0 1px #3c0a02, 0 3px 8px rgba(60, 10, 2, 0.4);
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.warBtn small {
+  flex-basis: 100%;
+  text-align: center;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 4px;
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  background: rgba(255, 250, 230, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.45);
+}
+.chipQ {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(60, 37, 8, 0.15);
+  font-family: Georgia, serif;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .treaty,
+  .flag,
+  .rank {
+    animation: none;
+  }
+}
+.reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reasons li {
+  padding: 1px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: rgba(255, 250, 230, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.35);
+  animation: rowIn 0.35s ease-out both;
+}

@@ -10,8 +10,10 @@
 import { POSTURES, zocKm, type Posture, type UnitKind, type WarApi, type WarContext } from "../types";
 import { wrapDLon } from "../society/dmath";
 import { WarEngine, type ArmyLite, type WarStats } from "./engine";
+import { DEFAULT_UNIT_HOOKS, type UnitBuildInfo, type UnitHooks, type UnitInfo } from "./units";
 
 export type { WarStats, WarLumeHooks, ArmyLite } from "./engine";
+export * from "./units";
 
 /**
  * ArmyLite + the fields the crown/AI read every day (kind, quality, morale, flags, posture, ZOC,
@@ -49,6 +51,14 @@ export function createWar(ctx: WarContext): WarApi & {
   armyView: WarEngine["armyView"];
   damageArmy(id: number, lossFrac: number, morale: number, day: number): void;
   spawnTamedUnit(polity: number, kind: string, lon: number, lat: number, day: number): number;
+  /** M5: install injected dependencies (diplo.canEnter, fog.revealAround, econ.budgetTier, research.unitUnlocked); merged over the current ones. */
+  setUnitHooks(h: Partial<UnitHooks>): void;
+  /** M5 unit panel: every unit of a realm. */
+  unitList(polity: number): UnitInfo[];
+  /** M5 city window: queued builds of a realm. */
+  unitBuilds(polity: number): UnitBuildInfo[];
+  /** M5: military units of a realm vs what its towns sustain. */
+  supplyOf(polity: number): { used: number; limit: number };
 } {
   const e = new WarEngine(ctx);
   const aiRows: ArmyAi[] = [];
@@ -72,7 +82,7 @@ export function createWar(ctx: WarContext): WarApi & {
       r.lat = b.lat;
       r.men = b.men;
       r.busy = b.busy;
-      r.kind = S.kind[s] === 1 ? "colonists" : "army";
+      r.kind = S.kind[s] === 1 ? "colonists" : S.kind[s] === 2 ? "scout" : "army";
       r.menMax = Math.round(S.menMax[s]);
       r.morale = Math.round(S.morale[s] * 1000) / 1000;
       r.quality = Math.round(S.quality[s] * 100) / 100;
@@ -115,6 +125,12 @@ export function createWar(ctx: WarContext): WarApi & {
     armyView: (id: number) => e.armyView(id),
     damageArmy: (id: number, lossFrac: number, morale: number, day: number) => e.damageArmy(id, lossFrac, morale, day),
     spawnTamedUnit: (polity: number, kind: string, lon: number, lat: number, day: number) => e.spawnTamedUnit(polity, kind, lon, lat, day),
+    setUnitHooks: (h: Partial<UnitHooks>) => {
+      e.unitHooks = { ...DEFAULT_UNIT_HOOKS, ...e.unitHooks, ...h };
+    },
+    unitList: (polity: number) => e.unitList(polity),
+    unitBuilds: (polity: number) => e.unitBuilds(polity),
+    supplyOf: (polity: number) => e.supplyOf(polity),
     drainAlerts: () => e.drainAlerts(),
     checksum: (h) => e.checksum(h),
     codec: e.codec,

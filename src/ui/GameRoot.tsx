@@ -33,6 +33,7 @@ import MapModeToggle from "./hud/MapModeToggle";
 import FollowOnboarding from "./hud/FollowOnboarding";
 import Year0Screen from "./hud/Year0Screen";
 import CrownHud from "./hud/crown/CrownHud";
+import { CodexLayer } from "./hud/codex/CodexLayer";
 import { exposeDebugHandle } from "./hud/hudStore";
 import { attachSimHud } from "./hud/simHud";
 import { capitalizePeopleNames, rememberArrivalPeople } from "./hud/peopleNames";
@@ -199,14 +200,17 @@ class PerfMeter {
   }
 }
 
-/** World seed: ?seed=A7F3, else a fresh 4-hex seed (main-thread randomness is fine: the sim only sees the text). */
+/**
+ * World seed: ?seed=A7F3 (any 1-12 letters/digits), else a fresh 32-bit seed as 8 hex digits for
+ * every new world (main-thread randomness is fine: the sim only sees the text).
+ */
 function readSeed(q: URLSearchParams | null): string {
   const s = q?.get("seed");
   if (s && /^[0-9A-Za-z]{1,12}$/.test(s)) return s.toUpperCase();
-  const a = new Uint16Array(1);
+  const a = new Uint32Array(1);
   if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(a);
-  else a[0] = 0xa7f3;
-  return a[0].toString(16).toUpperCase().padStart(4, "0");
+  else a[0] = (Date.now() ^ (performance.now() * 1000)) >>> 0;
+  return (a[0] >>> 0).toString(16).toUpperCase().padStart(8, "0");
 }
 
 /**
@@ -830,6 +834,7 @@ export default function GameRoot() {
           <div className={styles.crown}>
             <CrownHud bus={bus} sim={sim} time={time} />
           </div>
+          <CodexLayer bus={bus} />
         </div>
       )}
       {phase !== "playing" && (

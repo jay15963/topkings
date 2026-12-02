@@ -5,7 +5,7 @@
  */
 import type { ChronicleEvent, Order, PolityId, SocietyBridge } from "../types";
 import type { WarBridge } from "../society/bridge";
-import { ECON_ORDER_KINDS, type EconEvent, type EconOrder, type EconSettlementView } from "./types";
+import { ECON_ORDER_KINDS, type BudgetSector, type EconEvent, type EconOrder, type EconSettlementView } from "./types";
 import { GOOD_NAME, type EconomyDepsExt, type EconomyImpl } from "./index";
 import { ARMY_NEED } from "./index";
 import { createCoreParts } from "./construction";
@@ -38,6 +38,10 @@ interface WarEngineLike {
   S: { econ: Map<number, { riqueza: number; income: number; upkeep: number }>; order: Iterable<number>; polity: ArrayLike<number>; men: ArrayLike<number>; kind: ArrayLike<number> };
   addRiqueza(p: number, a: number): void;
   econHooks?: { qualityMul(p: number): number; onRecruit(p: number, men: number): void; book?(p: number, kind: "saque" | "ordem", amount: number): void } | null;
+  /** M5: diplomacy (wars per realm, for the AI budget). */
+  ctx?: { diplomacy?: { warsOf(p: number): number } };
+  /** M5 war/units.ts UnitHooks (budget tier + soldo/manutencao booking are filled here). */
+  unitHooks?: object;
 }
 
 export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
@@ -122,6 +126,7 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     roadFactor: () => 1,
     landIncome: (p) => engine?.S.econ.get(p)?.income ?? 0,
     armyUpkeep: (p) => engine?.S.econ.get(p)?.upkeep ?? 0,
+    warsOf: (p) => engine?.ctx?.diplomacy?.warsOf(p) ?? 0,
     polityName: (p) => bridge?.shortName(p) ?? "",
     settlementName: (id) => bridge?.raw(id)?.name ?? "",
     loyalty: (id) => bridge?.raw(id)?.loyalty ?? 50,
@@ -191,7 +196,27 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
   econ.installBaseline(createBaseline(() => deps));
   econ.init(deps);
   // Army quality + recruit hooks in the war engine (§8; additive field read by war/engine.ts).
-  if (engine) engine.econHooks = { qualityMul: (p) => econ.armyQualityMul(p), onRecruit: (p, men) => econ.onRecruit(p, men), book: (p, kind, amount) => econ.bookExternal(p, kind, amount) };
+  // M5: the same object also carries the Orçamento por setor reads (budgetLevel / budgetTier / budgetWageMul)
+  // for war/* (units' soldo × budgetWageMul, attrition colour = worst of supply and budgetTier). Built as a
+  // variable so the war module's hook type can grow these fields at its own pace.
+  const econHooks = {
+    qualityMul: (p: number) => econ.armyQualityMul(p),
+    onRecruit: (p: number, men: number) => econ.onRecruit(p, men),
+    book: (p: number, kind: "saque" | "ordem" | "soldo" | "manutencao", amount: number) => econ.bookExternal(p, kind, amount),
+    budgetLevel: (p: number, sector: BudgetSector) => econ.budgetLevel(p, sector),
+    budgetTier: (p: number, sector: BudgetSector) => econ.budgetTier(p, sector),
+    budgetWageMul: (p: number, sector: "army" | "navy" = "army") => econ.budgetWageMul(p, sector),
+  };
+  if (engine) {
+    engine.econHooks = econHooks;
+    // war/units.ts UnitHooks: keep what others installed (canEnter, revealAround, unitUnlocked), add ours.
+    // A fresh object: DEFAULT_UNIT_HOOKS is a shared constant and must not be mutated.
+    engine.unitHooks = {
+      ...(engine.unitHooks ?? {}),
+      budgetTier: (p: number, sector: "army" | "navy") => econ.budgetTier(p, sector),
+      book: (p: number, kind: "soldo" | "manutencao", amount: number) => econ.bookExternal(p, kind, amount),
+    };
+  }
   installEconomyAi(econ, deps);
 }
 
