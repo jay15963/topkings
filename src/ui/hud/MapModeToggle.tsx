@@ -21,6 +21,10 @@ const HINT: Record<MapMode, string> = {
   culturas: "povos e línguas",
   lume: "Nascentes e ouro vivo",
   fe: "Numes e seus fiéis",
+  recursos: "jazidas e rotas de comércio",
+  feiras: "mercados e seus preços",
+  prosperidade: "padrão de vida do povo",
+  instrucao: "escolas e letrados",
 };
 
 function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
@@ -54,6 +58,37 @@ function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
         <g fill="none" stroke="currentColor" strokeLinecap="round">
           <circle r={3.4} strokeWidth={1.6} />
           <path d="M0 -6.2 L0 -9.6 M0 6.2 L0 9.6 M-6.2 0 L-9.6 0 M6.2 0 L9.6 0 M-4.4 -4.4 L-6.6 -6.6 M4.4 4.4 L6.6 6.6 M4.4 -4.4 L6.6 -6.6 M-4.4 4.4 L-6.6 6.6" strokeWidth={1.2} />
+        </g>
+      );
+    // ---- M4 (render-econ): economy modes ----
+    case "recursos":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round">
+          <path d="M-9 8 L-4 -1 L1 4 L5 -4 L9 8 Z" fill="currentColor" fillOpacity={0.25} />
+          <path d="M-7 -8 L2 1 M-8 -4 L-3 -9" strokeWidth={1.7} />
+        </g>
+      );
+    case "feiras":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round">
+          <path d="M-9 -1 L0 -9 L9 -1 Z" fill="currentColor" fillOpacity={0.3} />
+          <path d="M-7 -1 L-7 8 M7 -1 L7 8 M-9 8 L9 8" />
+          <path d="M-3 8 L-3 3 L3 3 L3 8" strokeWidth={1.2} />
+        </g>
+      );
+    case "prosperidade":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round">
+          <path d="M0 9 L0 -1" />
+          <path d="M0 2 C-6 1 -8 -4 -7 -8 C-3 -7 0 -4 0 2 Z" fill="currentColor" fillOpacity={0.35} />
+          <path d="M0 -1 C5 -2 8 -6 7 -9 C3 -8 0 -6 0 -1 Z" fill="currentColor" fillOpacity={0.35} />
+        </g>
+      );
+    case "instrucao":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinejoin="round">
+          <path d="M0 -5 C-3 -7.5 -6.5 -7.5 -9 -6 L-9 7 C-6.5 5.5 -3 5.5 0 8 C3 5.5 6.5 5.5 9 7 L9 -6 C6.5 -7.5 3 -7.5 0 -5 Z" />
+          <path d="M0 -5 L0 8" />
         </g>
       );
   }

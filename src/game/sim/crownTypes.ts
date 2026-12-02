@@ -605,7 +605,9 @@ export type Order =
   /** Answer an AI realm's letter (snapshot `proposals`: marriage / federation). */
   | { kind: "answerProposal"; polityId: PolityId; proposalId: number; accept: boolean }
   /** Answer a pretender's ultimatum (snapshot `civilWar`): fight now or cede the far provinces. */
-  | { kind: "civilWar"; polityId: PolityId; civilWarId: number; choice: "fight" | "concede" };
+  | { kind: "civilWar"; polityId: PolityId; civilWarId: number; choice: "fight" | "concede" }
+  // ---- M4 "O Mercado" (econ-integration routes these to economy/index.ts; shapes in economy/types.ts) ----
+  | import("./economy/types").EconOrder;
 
 export type OrderKind = Order["kind"];
 
@@ -643,7 +645,13 @@ export type OrderRejectReason =
   | "outOfReach"
   | "cooldown"
   | "blockedByRascunho"
-  | "ended";
+  | "ended"
+  // ---- M4 "O Mercado" ----
+  | "noLot"
+  | "noDeposit"
+  | "methodLocked"
+  | "noGoods"
+  | "noTreaty";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -667,6 +675,11 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   cooldown: "Ainda não está pronto.",
   blockedByRascunho: "Um Rascunho guarda essa terra.",
   ended: "O mundo silenciou.",
+  noLot: "Não há lote livre para essa obra.",
+  noDeposit: "Não há jazida ao alcance desta cidade.",
+  methodLocked: "Seu reino ainda não conhece a Ideia desse método.",
+  noGoods: "Faltam bens no celeiro para essa obra.",
+  noTreaty: "Esse tratado não existe mais.",
 };
 
 export interface OrderResult {

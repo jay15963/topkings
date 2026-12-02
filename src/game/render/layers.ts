@@ -20,6 +20,8 @@ import { createSkyLayer, createRascunhosLayer } from "./sky";
 import { createArmiesLayer } from "./armies";
 // M3 (render-faith): the Fé map mode
 import { createFaithLayer } from "./faith";
+// M4 (render-econ): deposits, trade flows and the Recursos / Feiras / Prosperidade / Instrução modes
+import { createEconomyLayer } from "./economy";
 
 export interface LayerEntry {
   /** Name used by ?layers=terrain,water,… (show only these). */
@@ -42,6 +44,7 @@ export const LAYER_FACTORIES: LayerEntry[] = [
   // ---- M2a ----
   { name: "armies", factory: createArmiesLayer },
   { name: "faith", factory: createFaithLayer },
+  { name: "economy", factory: createEconomyLayer },
 ];
 
 /** Post-processing factory (name "post" in ?layers=). */

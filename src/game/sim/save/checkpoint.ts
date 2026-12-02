@@ -13,9 +13,9 @@ import { BufferReader, BufferWriter } from "./codec";
 const MAGIC = 0x56534b54;
 export const CHECKPOINT_FORMAT = 1 as const;
 
-export const CHECKPOINT_MODULES = ["field", "society", "war", "crown", "lume", "timelapse", "eras", "faith", "ideas"] as const;
+export const CHECKPOINT_MODULES = ["field", "society", "war", "crown", "lume", "timelapse", "eras", "faith", "ideas", "economy"] as const;
 /** Modules appended after a checkpoint format shipped: an older checkpoint without them loads (fresh state). */
-const LATE_MODULES: readonly string[] = ["lume", "timelapse", "eras", "faith", "ideas"];
+const LATE_MODULES: readonly string[] = ["lume", "timelapse", "eras", "faith", "ideas", "economy"];
 const absentIn = (cp: SimCheckpoint, i: number): boolean => i >= cp.versions.length && LATE_MODULES.includes(CHECKPOINT_MODULES[i]);
 export type CheckpointModule = (typeof CHECKPOINT_MODULES)[number];
 

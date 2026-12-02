@@ -34,6 +34,7 @@ import CrownMoments from "./CrownMoments";
 import PeaceAnswer from "./PeaceAnswer";
 import AudioReadout, { audioReadoutRequested } from "./AudioReadout";
 import DepthHud from "./m3/DepthHud";
+import EconHud from "../economy/EconHud";
 import { ColonistBar, SiegeCard, WarsButton, WarsPanel } from "./WarSheets";
 import { DivineCeremony, HuntBar, LumeButton, LumeCards, LumePanel, MandateCard, useLumeDemo } from "./LumeSheets";
 
@@ -402,6 +403,7 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <LumeCards bus={bus} store={store} />
       <DivineCeremony bus={bus} store={store} />
       <DepthHud bus={bus} store={store} time={time} />
+      <EconHud bus={bus} store={store} />
       {audioDebug && <AudioReadout />}
     </>
   );

@@ -62,6 +62,8 @@ import { createFaith, type FaithApi } from "./faith";
 import { createLume, isLumeOrder, type LumeApi, type LumeArmyView, type LumeEvent, type KnownIntent, type LumeRascunhoView } from "./lume";
 import { createEras, type ErasApi } from "./eras";
 import { createIdeas, type IdeasApi, type IdeaSettlement } from "./ideas";
+import { createEconomy, type EconomyImpl } from "./economy";
+import { wireEconomy, isEconOrder, econEventToChronicle } from "./economy/wire";
 import { WAR_REACH_DAYS } from "./crown/reach";
 import { TimelapseRecorder } from "../../ui/hud/silence/timelapse";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
@@ -168,6 +170,8 @@ export class Simulation {
   readonly eras: ErasApi;
   /** M3 sim-ideas: 24 Ideas spreading as fronts (Escolas × Engenho × Mãos Nuas). */
   readonly ideas: IdeasApi;
+  /** M4 "O Mercado" (econ-integration): goods, strata, Feiras, taxes, treaties (economy/index.ts). */
+  readonly economy: EconomyImpl;
   /** M3 ui-silence: per-century ownership frames (saved, not checksummed: observation only). */
   readonly timelapse = new TimelapseRecorder();
   /** Lume events since the last snapshot (view state). */
@@ -274,6 +278,17 @@ export class Simulation {
       addLoyalty: (id, d) => bridge?.addLoyalty(id, d),
       addPop: (id, d) => bridge?.addPop(id, d),
     });
+    // M4: the economy (orders ride the crown's validator + replay log through war.applyOrder, like the Lume).
+    this.economy = createEconomy();
+    {
+      const warApply = this.war.applyOrder;
+      const econ = this.economy;
+      this.war.applyOrder = (order, day, source) => {
+        if (!isEconOrder(order)) return warApply(order, day, source);
+        const r = econ.applyOrder(order, day, source === "ai" ? "ai" : "player");
+        return r ? { ok: false, reason: r } : { ok: true };
+      };
+    }
     if (opts.bot) this.crown.setBot(true);
     if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
     this.fog = createFogTracker(grid);
@@ -287,6 +302,7 @@ export class Simulation {
     sim.society.init();
     sim.war.init();
     sim.crown.init();
+    wireEconomy(sim.economy, sim); // M4 (before restore: the codec loads into an initialised economy)
     if (opts.restore) {
       sim.restore(opts.restore);
       return sim;
@@ -372,6 +388,8 @@ export class Simulation {
       this.war.daily(d);
       this.crown.daily(d);
     }
+    this.economy.daily(d); // M4: one settlement/realm slot per day (amortised)
+    this.drainEconomy(d);
     if (d % INFLUENCE_EVERY_DAYS === 0) {
       const t0 = this.now();
       s.fillEmitters(this.field.sink());
@@ -417,10 +435,11 @@ export class Simulation {
       this.lume.yearly(d);
       this.ideas.yearly(d); // M3 sim-ideas
       this.faith.yearly(d); // M3 sim-faith: pantheons + loyalty effects
+      this.economy.yearly(START_YEAR_AS - d / DAYS_PER_YEAR, d); // M4: LOD tiers, compaction
       this.drainLume(d);
       // M2a modules fold after the society (the no-op stubs return h unchanged: M1 checksums hold).
       // M2b: the lume module folds nothing while it is untouched (spectator stays bit-identical).
-      const h = this.faith.checksum(this.eras.checksum(this.lume.checksum(this.crown.checksum(this.war.checksum(s.checksum(this.ideas.checksum(this.field.checksum(FNV_OFFSET)))))))) >>> 0;
+      const h = this.econFold(this.faith.checksum(this.eras.checksum(this.lume.checksum(this.crown.checksum(this.war.checksum(s.checksum(this.ideas.checksum(this.field.checksum(FNV_OFFSET))))))))) >>> 0;
       this.lastChecksum = h;
       if (prof) prof.yearly.push(this.now() - t0);
       this.yearsSinceSnapshot++;
@@ -530,12 +549,13 @@ export class Simulation {
       eras: this.eras.codec,
       ideas: this.ideas.codec,
       timelapse: this.timelapse.codec,
+      economy: this.economy.codec,
     };
   }
 
   /** The sim checksum right now (the yearly fold, at any day boundary): checkpoint validation. */
   stateChecksum(): number {
-    return this.faith.checksum(this.eras.checksum(this.lume.checksum(this.crown.checksum(this.war.checksum(this.society.checksum(this.ideas.checksum(this.field.checksum(FNV_OFFSET)))))))) >>> 0;
+    return this.econFold(this.faith.checksum(this.eras.checksum(this.lume.checksum(this.crown.checksum(this.war.checksum(this.society.checksum(this.ideas.checksum(this.field.checksum(FNV_OFFSET))))))))) >>> 0;
   }
 
   /** True when every stateful module can be saved (else checkpoint() throws "unsupported"). */
@@ -578,6 +598,7 @@ export class Simulation {
     const faith = this.faith;
     const eras = this.eras;
     const ideas = this.ideas;
+    const econFold = (x: number) => this.econFold(x); // M4
     const parts = (checksum: number): CheckpointParts => ({
       seed: this.seedText,
       protocol: SIM_PROTOCOL_VERSION,
@@ -599,7 +620,7 @@ export class Simulation {
       yield;
       h = war.checksum(h);
       yield;
-      const checksum = faith.checksum(eras.checksum(lume.checksum(crown.checksum(h)))) >>> 0;
+      const checksum = econFold(faith.checksum(eras.checksum(lume.checksum(crown.checksum(h))))) >>> 0;
       yield true;
       return yield* checkpointSteps(parts(checksum), log);
     }
@@ -913,9 +934,31 @@ export class Simulation {
       faith: this.faith.drainSnapshot(),
       era: this.eras.view(this.day),
       ideas: this.ideas.snapshot(player),
+      economy: this.economy.snapshot(player, this.day), // M4
       // M3 sim-crown: AI letters to the player (marriage / federation) and a pretender's ultimatum.
       ...(player ? (crown.letters(this.day) ?? { proposals: [], civilWar: null }) : {}),
     };
+  }
+
+  // ---- M4 "O Mercado" (econ-integration) ----
+
+  /** Economy checksum folded after every other module (FNV over its own hash). */
+  private econFold(h: number): number {
+    const e = this.economy.checksum();
+    return (Math.imul(h ^ e, 0x01000193) ^ (e >>> 7)) >>> 0;
+  }
+
+  /** EconEvents → Chronicle (bridge.emitEvent), same day they happen (never saved undrained). */
+  private drainEconomy(day: number): void {
+    const ev = this.economy.drainEvents();
+    if (!ev.length) return;
+    const bridge = this.society.bridge ?? null;
+    if (!bridge) return;
+    const player = this.crown.playerPolity;
+    for (const e of ev) {
+      const c = econEventToChronicle(e, day, player, bridge, (p) => this.society.lineageOf(p));
+      if (c) bridge.emitEvent(c);
+    }
   }
 
   // ---- M2b "o Lume" (sim-lume) ----

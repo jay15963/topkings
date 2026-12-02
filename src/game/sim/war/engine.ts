@@ -518,6 +518,8 @@ export class WarEngine {
   readonly bridge: WarBridge | null;
   readonly planner: PathPlanner;
   S: WarState = newState();
+  /** M4 econ-integration: equipment → quality (0.7..1) and recruit consumption (armas/tecidos). */
+  econHooks: { qualityMul(polity: number): number; onRecruit(polity: number, men: number): void } | null = null;
   readonly occupation = new Uint16Array(SIM_CELLS);
   private seed: number;
   private slotOf = new Map<number, number>();
@@ -3236,6 +3238,10 @@ export class WarEngine {
     b.addPop(sid, -drawn);
     let q = 0.8 + 0.1 * st.stage;
     if (this.holdsNascente(polity)) q += 0.2;
+    if (this.econHooks) {
+      q *= this.econHooks.qualityMul(polity); // M4: equipped hosts fight better
+      this.econHooks.onRecruit(polity, men);
+    }
     const ord = this.nextOrdinal(polity);
     const s = this.spawn(0, polity, men, st.cell, st.lon, st.lat, day, sid, q, hostName(b.shortName(polity) || "Sem-Nome", ord), ord);
     if (s < 0) return { ok: false, reason: "limit" };

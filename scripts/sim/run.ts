@@ -340,6 +340,7 @@ async function run(o: RunOpts): Promise<RunResult> {
     console.log(`   births: ${JSON.stringify(stats.births)} → civ births ${civ} (≥ 30)`);
     console.log(`   alive: ${JSON.stringify(stats.polities)} · settlements by stage ${JSON.stringify(stats.settlements)} · events ${eventsSeen} · transfers ${transfersSeen}`);
     console.log(`   ${arrivalLine(sim)}`);
+    for (const line of economyLines(sim)) console.log(line); // M4
     const est = (sim.society as { engine?: { arrivalStats?: { insideInterior?: number } } }).engine?.arrivalStats;
     if (est?.insideInterior) {
       console.log(`   ASSERT FAILED: ${est.insideInterior} inside-arrival cells were not host edge cells`);
@@ -505,4 +506,50 @@ if (resume) {
       if (ratio > 1.25) console.log(`   WARN: the resumed world runs ×${fmt(ratio, 2)} slower than the same world simulated (restored objects not in fast mode?)`);
     }
   }
+}
+
+/** M4 econ-integration harness lines: perf, goods produced/consumed, prices, budget, famines, sinks. */
+function economyLines(sim: Simulation): string[] {
+  const e = sim.economy;
+  const out: string[] = [];
+  const ms = e.perfMsPerDay();
+  out.push(`   M4 economy: ${fmt(ms, 4)} ms/day (target ≤ 0.06, fail > 0.08)${ms > 0.08 ? " ASSERT FAILED" : ""} · of which econ-core ${fmt(e.coreMsPerDay(), 4)} · famines ${e.stats.famines} · price spikes ${e.stats.spikes} · treaties signed ${e.stats.treatiesSigned} · orders ${e.stats.ordersApplied}`);
+  // World totals over every realm ledger (last month).
+  const st = e.state();
+  const prod = new Float64Array(30);
+  const cons = new Float64Array(30);
+  const priceSum = new Float64Array(30);
+  let realms = 0;
+  const seen = new Set<number>();
+  for (let i = 0; i < st.n; i++) {
+    if (st.sid[i] < 0 || seen.has(st.pol[i])) continue;
+    seen.add(st.pol[i]);
+    const t = e.realmTotals(st.pol[i]);
+    if (!t) continue;
+    realms++;
+    for (let g = 0; g < 30; g++) {
+      prod[g] += t.prod[g];
+      cons[g] += t.cons[g];
+      priceSum[g] += t.price[g];
+    }
+  }
+  const names = ["grao", "peixe", "gado", "frutas", "sal", "madeira", "pedra", "argila", "la", "linho", "cobre", "estanho", "ferro", "ouro", "cavalos", "piche", "bronze", "ferramentas", "armas", "moveis", "tecidos", "ceramica", "pao", "vinho", "papel", "incenso", "seda", "tinturas", "joias", "especiarias"];
+  const cells: string[] = [];
+  const dead: string[] = [];
+  for (let g = 0; g < 30; g++) {
+    if (prod[g] > 0 || cons[g] > 0) cells.push(`${names[g]} ${fmt(prod[g], 0)}/${fmt(cons[g], 0)} @${fmt(realms ? priceSum[g] / realms : 0, 2)}`);
+    if (prod[g] > 1 && cons[g] < prod[g] * 0.05) dead.push(names[g]);
+    else if (prod[g] <= 0) dead.push(`${names[g]}(no source)`);
+  }
+  out.push(`   M4 goods (produced/consumed per month, mean price, ${realms} realms, ${st.n} slots): ${cells.join(" · ")}`);
+  out.push(`   M4 goods without a working sink/source: ${dead.length ? dead.join(", ") : "none"}`);
+  const p = sim.crown.playerPolity;
+  if (p) {
+    const t = e.realmTotals(p);
+    if (t) {
+      const b = t.budget;
+      out.push(`   M4 player budget: Tesouro ${fmt(b.treasury, 0)} · capitação ${fmt(b.income.capitacao, 1)} · bens ${fmt(b.income.bens, 1)} · produção ${fmt(b.income.producao, 1)} · terra ${fmt(b.income.terra, 1)} · tratados ${fmt(b.income.tratados - b.expense.tratados, 1)} · subsídios −${fmt(b.expense.subsidios, 1)} · exército −${fmt(b.expense.exercito, 1)} · net ${fmt(b.net, 1)} · armySupply ${fmt(e.armySupply(p), 2)}`);
+    }
+  }
+  return out;
 }

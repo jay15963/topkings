@@ -635,7 +635,16 @@ export type ChronicleEventType =
   /** The Século Calado begins (100 a.S.). */
   | "seculoCalado"
   /** An oracle falls silent (one per decade of the Século Calado). */
-  | "oracleSilenced";
+  | "oracleSilenced"
+  // ---- M4 "O Mercado" (economy events, see economy/types.ts EconEvent) ----
+  /** Hunger: survival basket unmet for a whole month in a settlement. */
+  | "famineEcon"
+  | "priceSpike"
+  | "routeClosed"
+  /** First arrival of a good in a realm. */
+  | "goodArrived"
+  | "depositExhausted"
+  | "tradeTreaty";
 
 export type CauseKind =
   | "overpopulation"
@@ -656,7 +665,9 @@ export type CauseKind =
   | "war"
   | "siege"
   | "treaty"
-  | "succession";
+  | "succession"
+  // ---- M4 ----
+  | "market";
 
 export interface ChronicleCause {
   kind: CauseKind;
@@ -754,9 +765,19 @@ export const FIELD_FLAG = {
 } as const;
 
 /** Map modes (GDD §2 keyboard M; HUD toggle). */
-export type MapMode = "reinos" | "culturas" | "lume" | "fe";
-export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe"];
-export const MAP_MODE_LABEL: Record<MapMode, string> = { reinos: "Reinos", culturas: "Culturas", lume: "Lume", fe: "Fé" };
+// M4 (render-econ): + recursos / feiras / prosperidade / instrucao (render/economy)
+export type MapMode = "reinos" | "culturas" | "lume" | "fe" | "recursos" | "feiras" | "prosperidade" | "instrucao";
+export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe", "recursos", "feiras", "prosperidade", "instrucao"];
+export const MAP_MODE_LABEL: Record<MapMode, string> = {
+  reinos: "Reinos",
+  culturas: "Culturas",
+  lume: "Lume",
+  fe: "Fé",
+  recursos: "Recursos",
+  feiras: "Feiras",
+  prosperidade: "Prosperidade",
+  instrucao: "Instrução",
+};
 
 // ---------------------------------------------------------------------------------------------
 // Political transfers (stamp / crack animations)
@@ -892,6 +913,8 @@ export interface SimSnapshot {
   proposals?: { id: number; kind: "marriage" | "federation"; fromName: string; terms: string; expiresDay: number }[];
   /** M3 sim-crown: a pretender's ultimatum waiting for the player's `civilWar` order (null = none). */
   civilWar?: { id: number; pretender: string; support: number; expiresDay: number } | null;
+  /** M4 "O Mercado" (economy/types.ts EconSnapshot): viewer realm economy, Feiras, flows, history. */
+  economy?: import("./economy/types").EconSnapshot | null;
 }
 
 /** Static world info sent once with "ready". */

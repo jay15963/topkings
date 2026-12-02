@@ -26,7 +26,8 @@ import { Palette } from "./palette";
 import { CRACK_SECONDS, PoliticalPasses, SLOTS, SLOT_TAIL, STAMP_SECONDS, WET_SECONDS, type SlotState } from "./passes";
 
 // M3: the Fé mode (render/faith) washes over the "reinos" look
-const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2, fe: 0 };
+// M4: the economy modes (render/economy) wash over the "reinos" look too
+const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2, fe: 0, recursos: 0, feiras: 0, prosperidade: 0, instrucao: 0 };
 /** Minimum real time between two jump-flood rebuilds when only frontier ownership drifts (s). */
 const JFA_MIN_INTERVAL = 0.25;
 /** Minimum real time between two neighbour scans for the palette's contrast pass (s). */

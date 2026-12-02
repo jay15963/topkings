@@ -16,6 +16,7 @@
 | **M1** | Atlas Vivo | ~150 bandos semeados por fertilidade; campo de influência ("tinta viva") num Worker; nascimento de civs (união tribal com carimbo, secessão com rachadura, colonização da IA); nomes, bandeiras, cores OKLCH, rótulos curvos; Lume capturável e Nascentes que se esgotam; 1 Nume por civ que se divide com a língua; Ermos com Rascunhos fixos; **mar de nuvens da Iomar** do jogador (terra e mar não explorados ficam cobertos por nuvens pintadas); cidades-miniatura que crescem com a população (5 estágios); Crônica com toque-para-voar; a Lacuna crescendo no céu; fim mínimo no Ano 0 (o ouro se apaga e a cor escorre + Crônica + Legado); harness headless de tuning | 4000 a.S. → 0 inteiro na vel. 5 (~67 min) num celular sem perder ritmo, ≥30 nascimentos de civs visíveis, alguém de fora assiste 2 min e diz que "parece vivo" | **concluída** (2026-12-01; pendências menores levadas para a M2: Grécia em cidades-estado, afunilamento do Nilo, acampamento migrante visto no jogo real, pico do tick de influência) |
 | **M2** | A Coroa | Jogar como dinastia; exércitos com rota/ETA/confirmação, HPA* + splines, zonas de controle, posturas; bolha e cartão de batalha com Tormenta/Tremor; cercos; ocupação hachurada; colonos; economia (Comida, Riqueza, Mão de obra, Autoridade); IA de guerra com as mesmas ordens do jogador; Profecia; Rei-Nume e Mandato; Heróis e Semideuses; caçar/domar Rascunhos; Relicários; Juramento do Silêncio | uma campanha de 1000 anos jogável de ponta a ponta no celular | **concluída** (2026-12-02; pendências levadas para a M3: picos de desempenho da coroa, muralhas que caem pouco, sons próprios dos momentos do Lume) |
 | **M3** | Profundidade | Ideias como frentes (24), Escolas × Engenho × Mãos Nuas; sucessão e guerra civil, casamento e união pessoal, federações, independência colonial; panteões completos, Cisma, sincretismo, Numes Apagados; campo de Fé na GPU; suprimento, estações e atrito; Saara Verde; Minguante, Elipse, Século Calado; cinemática completa do Silêncio, Desmandato e Juízo; Livro do Silêncio com timelapse exportável; save/load; build Android | protótipo completo 4000 a.S. → Ano 0 | **em andamento** (iniciada 2026-12-02, sprint de 1 hora pedido pelo usuário) |
+| **M4** | O Mercado | Economia viva de grand strategy (§6b): 30 bens, jazidas no mapa, celeiros por cidade e total do reino, lotes e construções com métodos de produção ligados às Ideias, salários e empregos, 3 camadas com cestas de consumo e padrão de vida, Feiras com preço por oferta e demanda, comércio orgânico e tratados comerciais, imposto/incentivo por bem (−500% a +500%), investimento orgânico, exército consumindo bens, Livro de Contas com muitos gráficos e modos de mapa | economia jogável e legível de ponta a ponta no PC, sem travadas; todo bem tem destino; 1000 anos determinísticos | **em andamento** (iniciada 2026-12-02 03:00, prazo 12:30) |
 
 **M1 sem dinastia (decisão 2026-11-29):** na M1 o jogador ainda não governa. Ao entrar no mapa ele **escolhe um bando para acompanhar** (toque num bando; "Escolher por mim" pega o mais fértil). O **mar de nuvens** se abre sobre o que a linhagem desse bando (ele e todas as civs que descendem dele) já controlou ou avistou (~300 km além da fronteira). A câmera não é limitada pela névoa; no menu há "Revelar o mundo" (modo espectador). Na M2 o bando acompanhado vira a dinastia.
 
@@ -29,7 +30,7 @@
 
 ## 1. Visão
 
-Um **grand strategy em tempo real, 2,5D, no mapa real da Terra** (uma maquete pintada vista de cima, com câmera que inclina ao aproximar), para navegador em tela cheia e PWA instalável (celular primeiro, paisagem). Civilizações **não são históricas**: nascem proceduralmente a partir de 4000 a.S. por uniões, revoltas, colonização e fusão de tribos. O jogador é uma **dinastia**. O mundo começa **mágico** (Era do Lume), perde a magia no **Dia 0** (o Silêncio) e, nas eras futuras, vai de máquinas a vapor até o cosmos em busca da magia perdida.
+Um **grand strategy em tempo real, 2,5D, no mapa real da Terra** (uma maquete pintada vista de cima, com câmera que inclina ao aproximar), para navegador em tela cheia e PWA instalável. **Desde a M4 (decisão do usuário, 2026-12-02): jogo de PC primeiro**, com profundidade de grand strategy (muitos painéis, tabelas e gráficos de análise); rodar no celular continua funcionando, mas é um extra e não limita a profundidade. Civilizações **não são históricas**: nascem proceduralmente a partir de 4000 a.S. por uniões, revoltas, colonização e fusão de tribos. O jogador é uma **dinastia**. O mundo começa **mágico** (Era do Lume), perde a magia no **Dia 0** (o Silêncio) e, nas eras futuras, vai de máquinas a vapor até o cosmos em busca da magia perdida.
 
 ### Pilares
 1. **Terra real, nomes inventados.** Geografia de dados públicos; todo nome é procedural.
@@ -190,6 +191,29 @@ Você começa como os anciãos de um bando de ~800 pessoas num vale que escolhe.
 - **Pulso da Estepe:** ciclos de seca lançam hordas nômades.
 - **Saara Verde:** bioma alternativo que seca entre ~3500 e 2500 a.S., ligado ao Lume.
 - **Legado:** povos governados/ano, Ideias inventadas primeiro (+300), cidades fundadas (+50, ×3 se existirem no fim), civs-filhas (+200 + 5% do legado delas), Ambições. **Ambições:** escolha 1 de 3 cartas por era ("Controle as duas margens do grande rio").
+
+## 6b. O Mercado (M4) — economia viva (decisões do usuário, 2026-12-02)
+
+Mecânicas de grand strategy econômico com nomes e forma próprios do TopKings (nada de termos de outras franquias).
+
+- **30 bens**, em grupos: Sustento (grão, peixe, gado/carne, frutas, sal), Materiais (madeira, pedra, argila, lã, linho), Metais (cobre, estanho, ferro, ouro, prata), Estratégicos (cavalos, carvão/piche), Oficina (bronze, ferramentas, armas, móveis, tecidos, cerâmica, pão, vinho/cerveja, papel), Luxo (incenso, seda, tinturas, joias, especiarias). A lista exata fica na spec (`docs/M4-SPEC.md`).
+- **Todo bem tem destino obrigatório:** exército (grão, armas, cavalos, ferro), produção e obras (ferramentas, pedra, madeira, insumos), população (cestas de sobrevivência, conforto e luxo) e templos (incenso → Fé). Sem demanda o preço cai e a oficina fecha.
+- **Jazidas** geradas da Terra real (bioma, relevo, rios, costa, latitude) com a seed; algumas só aparecem com Ideias; minas se esgotam; Saara Verde muda o Norte da África. Miniaturas de tamanho fixo em km; modo de mapa **Recursos**.
+- **Lotes e construções** por cidade (o número cresce com o estágio; substitui "uma Grande Obra por nível, sem fila"): Extração (ligada a uma jazida no raio da cidade), Oficinas (transformam bens), Instituições (Escola/Academia → Instrução, Templo, Armazém, Mercado, Porto, Estrada). Construir consome pedra, madeira, ferramentas e Mão de obra; cada cidade tem capacidade de obras por mês, maior com ferramentas.
+- **Métodos de produção** por construção (2–3 cada), **desbloqueados pelas Ideias** (M3): ex. Ferraria em bronze → ferro; métodos melhores aumentam o output ou mudam insumos.
+- **Eficiência** = base × trabalhadores × ferramentas (insumo consumido, até ~+50%) × instrução (exigência mínima para oficinas avançadas) × Ideias.
+- **3 camadas** (camponês, artesão, letrado; leis, partidos e sociedade ficam para fases futuras). Cada uma tem cestas de sobrevivência/conforto/luxo com substituição; o **padrão de vida** (0–10) afeta crescimento, lealdade/revolta, instrução e **migração** entre cidades.
+- **Dinheiro circulando:** construções vendem ao preço da Feira, pagam salários; as camadas compram suas cestas; o governo tributa.
+- **Feiras** (regiões de mercado por conectividade de rios, estradas e costa) com **preço por oferta e demanda**.
+- **Comércio orgânico:** mercadores e caravanas movem bens pela diferença de preço, com capacidade limitada por estradas/portos; guerra bloqueia rotas; Rascunhos atacam caravanas.
+- **Tratados comerciais:** contratos grandes e específicos entre reinos (bem, quantidade/mês, preço, duração); o jogador propõe ou a IA manda a carta.
+- **Impostos:** por cabeça (por camada), sobre comércio (pedágio/tarifa) e sobre produção; **alíquota por bem de −500% a +500%** (negativo = incentivo pago pelo governo).
+- **Investimento orgânico:** artesãos e letrados com poupança constroem oficinas lucrativas sozinhos; o jogador também constrói.
+- **Estoque:** celeiro por cidade, total do reino e **Tesouro Real**; comida estraga sem celeiro.
+- **Exército** consome bens; sem equipamento perde qualidade.
+- **Crônica econômica:** fomes, picos de preço, rotas fechadas, primeira chegada de um bem.
+- **Interfaces:** **Livro de Contas do Reino** (Estoque, Produção com cadeia, Mercado com preços e oferta×demanda, Impostos e incentivos, População e instrução, Orçamento, Tratados), gráficos de histórico de tudo, cartão de cidade com lotes, modos de mapa Recursos, Feiras, Prosperidade e Instrução.
+- **Nível de detalhe:** reinos distantes do jogador têm a economia somada no nível do reino.
 
 ---
 

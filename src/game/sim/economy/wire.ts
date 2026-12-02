@@ -1,0 +1,274 @@
+/**
+ * M4 econ-integration glue: builds EconomyDeps from the live Simulation (society bridge, war engine,
+ * crown, ideas, eras), routes EconOrders, maps EconEvents to Chronicle events and installs the AI.
+ * Everything per-day here is allocation-free (raw settlement records, typed scans).
+ */
+import type { ChronicleEvent, Order, PolityId, SocietyBridge } from "../types";
+import type { WarBridge } from "../society/bridge";
+import { ECON_ORDER_KINDS, type EconEvent, type EconOrder, type EconSettlementView } from "./types";
+import { GOOD_NAME, type EconomyDepsExt, type EconomyImpl } from "./index";
+import { ARMY_NEED } from "./index";
+import { createCoreParts } from "./construction";
+import { generateDeposits, areaPotentials, depositRevealed, depositActive } from "./deposits";
+import { ideaBit, methodsMaskFor } from "./catalog";
+import { SLOT_DEPOSITS } from "./production";
+import type { Deposit, DepositView } from "./types";
+import { installEconomyAi } from "../ai/economy";
+import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
+
+const ECON_KINDS = new Set<string>(ECON_ORDER_KINDS);
+export function isEconOrder(o: { kind: string }): o is EconOrder {
+  return ECON_KINDS.has(o.kind);
+}
+
+/** The parts of Simulation the economy reads (structural; avoids a circular import). */
+export interface EconHost {
+  readonly seed: number;
+  readonly grid: EconomyDepsExt["grid"];
+  readonly society: { bridge?: SocietyBridge | null; lineageOf(p: PolityId): number };
+  readonly war: { economy(p: PolityId): { riqueza: number } | null; addRiqueza?(p: PolityId, a: number): void; engine?: unknown };
+  readonly crown: { playerPolity: PolityId; atWar(a: PolityId, b: PolityId): boolean };
+  readonly ideas: { adopted(p: PolityId): number };
+  readonly eras: unknown;
+}
+
+interface WarEngineLike {
+  S: { econ: Map<number, { riqueza: number; income: number; upkeep: number }>; order: Iterable<number>; polity: ArrayLike<number>; men: ArrayLike<number>; kind: ArrayLike<number> };
+  addRiqueza(p: number, a: number): void;
+  econHooks?: { qualityMul(p: number): number; onRecruit(p: number, men: number): void } | null;
+}
+
+export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
+  const bridge = (host.society.bridge ?? null) as WarBridge | null;
+  const engine = (host.war as { engine?: WarEngineLike }).engine ?? null;
+  const eras = host.eras as { view?(day: number): { saaraGreen?: number } | null };
+  let greenYear = -1;
+  let green = 0;
+  // Men under arms per realm: cached once per day (one pass over the war's units).
+  let menDay = -1;
+  const menOf = new Map<number, number>();
+  let dayRef = 0;
+  const armyMen = (p: PolityId): number => {
+    if (!engine) return 0;
+    if (menDay !== dayRef) {
+      menDay = dayRef;
+      menOf.clear();
+      const S = engine.S;
+      for (const s of S.order) if (S.kind[s] === 0) menOf.set(S.polity[s], (menOf.get(S.polity[s]) ?? 0) + S.men[s]);
+    }
+    return menOf.get(p) ?? 0;
+  };
+  const deps: EconomyDepsExt = {
+    seed: host.seed,
+    grid: host.grid,
+    forEachSettlement(fn) {
+      bridge?.forEachSettlement((s) => {
+        if (s.alive && !s.mobile) fn(s as EconSettlementView);
+      });
+    },
+    settlement(id) {
+      const s = bridge?.raw(id);
+      return s && s.alive && !s.mobile ? (s as EconSettlementView) : null;
+    },
+    ideasMask: (p) => host.ideas.adopted(p),
+    atWar: (a, b) => host.crown.atWar(a, b),
+    capitalOf: (p) => bridge?.capitalOf(p) ?? 0,
+    treasury: (p) => engine?.S.econ.get(p)?.riqueza ?? 0,
+    addTreasury(p, d) {
+      // Realms the war module has not booked yet have no Tesouro (spectator / first month): skip.
+      if (engine && engine.S.econ.has(p) && Number.isFinite(d) && d !== 0) engine.addRiqueza(p, d);
+    },
+    addPop: (id, d) => {
+      if (Number.isFinite(d) && d !== 0) bridge?.addPop(id, d);
+    },
+    addLoyalty: (id, d) => {
+      if (Number.isFinite(d) && d !== 0) bridge?.addLoyalty(id, d);
+    },
+    armyMen,
+    saharaGreen: () => {
+      const y = Math.floor(dayRef / DAYS_PER_YEAR);
+      if (y !== greenYear) {
+        greenYear = y;
+        const v = eras.view ? (eras.view(dayRef)?.saaraGreen ?? 0) : 0;
+        green = Number.isFinite(v) ? v : 0;
+      }
+      return green;
+    },
+    playerPolity: () => host.crown.playerPolity,
+    roadFactor: () => 1,
+    landIncome: (p) => engine?.S.econ.get(p)?.income ?? 0,
+    armyUpkeep: (p) => engine?.S.econ.get(p)?.upkeep ?? 0,
+    polityName: (p) => bridge?.shortName(p) ?? "",
+    settlementName: (id) => bridge?.raw(id)?.name ?? "",
+    loyalty: (id) => bridge?.raw(id)?.loyalty ?? 50,
+  };
+  const daily = econ.daily;
+  (econ as { daily: (d: number) => void }).daily = (d: number) => {
+    dayRef = d;
+    daily(d);
+  };
+  // econ-core (production/pops/construction with lots, deposits, Idea-gated methods) for full-detail realms.
+  const deposits: Deposit[] = generateDeposits(host.grid, host.seed);
+  const core = createCoreParts({
+    getDeps: () => deps,
+    deposits: () => deposits,
+    area: (s, out, off) => areaPotentials(host.grid, s.cell, s.stage, deps.saharaGreen(), out, off),
+    army: ARMY_NEED,
+  });
+  const revealBit = deposits.map((d) => ideaBit(d.revealIdea));
+  const initReserve = deposits.map((d) => d.reserve);
+  let depSentDay = -1e9;
+  let depSentMask = -1;
+  let depSentViewer = -1;
+  econ.installCore({
+    ...core,
+    area(slot) {
+      const a = core.core().area;
+      const out: number[] = [];
+      for (let k = 0; k < 7; k++) out.push(a[slot * 7 + k] / 255);
+      return out;
+    },
+    slotDeposits(slot) {
+      const sd = core.core().slotDeps;
+      const out: number[] = [];
+      for (let k = 0; k < SLOT_DEPOSITS; k++) {
+        const v = sd[slot * SLOT_DEPOSITS + k];
+        if (v >= 0) out.push(v);
+      }
+      return out;
+    },
+    depositViews(viewer, day) {
+      // Map-level data: resend on viewer/Ideas change or once a year (exhaustion / exploitation).
+      const mask = viewer ? host.ideas.adopted(viewer) : 0;
+      if (viewer === depSentViewer && mask === depSentMask && day - depSentDay < 360) return null;
+      depSentViewer = viewer;
+      depSentMask = mask;
+      depSentDay = day;
+      const c = core.core();
+      const green = deps.saharaGreen();
+      const out: DepositView[] = [];
+      for (let i = 0; i < deposits.length; i++) {
+        const d = deposits[i];
+        if (!depositActive(d, green)) continue;
+        if (viewer && !depositRevealed(d, mask, revealBit[i])) continue;
+        const res = c.depReserve.length > i ? c.depReserve[i] : d.reserve;
+        const left = initReserve[i] > 0 ? Math.max(0, res / initReserve[i]) : 1;
+        out.push({ id: d.id, good: d.good, lon: d.lon, lat: d.lat, richness: d.richness, left, exploited: c.depLot.length > i && c.depLot[i] >= 0, exhausted: initReserve[i] > 0 && res <= 0 });
+      }
+      return out;
+    },
+    methodsMask: (viewer, building) => methodsMaskFor(building, host.ideas.adopted(viewer)),
+  });
+  econ.setLotOrder(core.lotOrder);
+  econ.init(deps);
+  // Army quality + recruit hooks in the war engine (§8; additive field read by war/engine.ts).
+  if (engine) engine.econHooks = { qualityMul: (p) => econ.armyQualityMul(p), onRecruit: (p, men) => econ.onRecruit(p, men) };
+  installEconomyAi(econ, deps);
+}
+
+/** EconEvent → Chronicle event (pt-BR text, cause "market"). Null = not chronicled. */
+export function econEventToChronicle(
+  e: EconEvent,
+  day: number,
+  player: PolityId,
+  bridge: SocietyBridge,
+  lineageOf: (p: PolityId) => number,
+): Omit<ChronicleEvent, "id"> | null {
+  const w = bridge as WarBridge;
+  const yearAS = START_YEAR_AS - day / DAYS_PER_YEAR;
+  const pname = (p: PolityId) => (w.shortName ? w.shortName(p) : "") || "um reino";
+  const sname = (id: number) => (w.raw ? w.raw(id)?.name : "") || "uma cidade";
+  let polity = 0;
+  let lon = 0;
+  let lat = 0;
+  let type: ChronicleEvent["type"];
+  let title: string;
+  let text: string;
+  let importance: ChronicleEvent["importance"] = 1;
+  switch (e.type) {
+    case "famine": {
+      polity = e.polityId;
+      lon = e.lon;
+      lat = e.lat;
+      type = "famineEcon";
+      const n = sname(e.settlementId);
+      title = `Fome em ${n}`;
+      text = `Fome em ${n}: o celeiro está vazio e o pão sumiu das mesas.`;
+      importance = e.polityId === player ? 2 : 1;
+      break;
+    }
+    case "priceSpike": {
+      polity = e.polityId;
+      lon = e.lon;
+      lat = e.lat;
+      type = "priceSpike";
+      const g = GOOD_NAME[e.good] ?? "um bem";
+      const m = e.mul >= 3.5 ? "quadruplica" : "triplica";
+      title = `O preço de ${g} dispara`;
+      text = `O ${g} ${m} de preço nas feiras de ${pname(e.polityId)}.`;
+      importance = e.polityId === player ? 2 : 1;
+      break;
+    }
+    case "goodArrived": {
+      polity = e.polityId;
+      lon = e.lon;
+      lat = e.lat;
+      type = "goodArrived";
+      const g = GOOD_NAME[e.good] ?? "um bem";
+      title = `Chega ${g}`;
+      text = `Pela primeira vez, ${g} chega às feiras de ${pname(e.polityId)}.`;
+      break;
+    }
+    case "routeClosed":
+      polity = e.a;
+      lon = e.lon;
+      lat = e.lat;
+      type = "routeClosed";
+      title = "A guerra fecha uma rota";
+      text = `A guerra fecha a rota entre ${pname(e.a)} e ${pname(e.b)}.`;
+      break;
+    case "depositExhausted": {
+      polity = e.polityId;
+      lon = e.lon;
+      lat = e.lat;
+      type = "depositExhausted";
+      const g = GOOD_NAME[e.good] ?? "minério";
+      title = `A mina de ${g} se esgota`;
+      text = `A mina de ${g} de ${pname(e.polityId)} se esgota.`;
+      break;
+    }
+    case "treaty": {
+      if (e.state !== "active" && e.state !== "broken") return null;
+      polity = e.polityId;
+      const cap = w.raw ? w.raw(w.capitalOf(e.polityId)) : null;
+      lon = cap ? cap.lon : 0;
+      lat = cap ? cap.lat : 0;
+      type = "tradeTreaty";
+      title = e.state === "active" ? "Tratado comercial assinado" : "Tratado comercial rompido";
+      text = e.state === "active" ? `${pname(e.polityId)} e ${pname(e.otherId)} assinam um tratado de comércio.` : `O tratado de comércio entre ${pname(e.polityId)} e ${pname(e.otherId)} é rompido.`;
+      if (e.polityId === player || e.otherId === player) importance = 2;
+      break;
+    }
+    default:
+      return null;
+  }
+  // Away from the player: only famines in towns and exhausted mines (§14).
+  if (polity !== player && type !== "famineEcon" && type !== "depositExhausted") return null;
+  const lineage = polity ? lineageOf(polity) : 0;
+  return {
+    day,
+    yearAS,
+    type,
+    actors: polity ? [polity] : [],
+    actorNames: polity ? [pname(polity)] : [],
+    lineages: lineage ? [lineage] : [],
+    place: { lon, lat, name: "" },
+    causes: [{ kind: "market", text: "o mercado", weight: 1 }],
+    title,
+    text,
+    importance,
+    category: polity === player ? "decision" : "distant",
+  };
+}
+
+export type { Order };

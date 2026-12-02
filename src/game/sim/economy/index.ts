@@ -1,0 +1,1475 @@
+/**
+ * M4 "O Mercado" — economy composition root (econ-integration; docs/M4-SPEC.md §8–§14).
+ *
+ * createEconomy() owns the SoA settlement slots (layout in types.ts), the realm ledgers (one per
+ * realm: virtual Feira prices, taxes, budget, army supply, LOD), treaties, monthly history, events and
+ * the snapshot. Cadence: every entity once per ECON_CYCLE_DAYS (settlement slot i on day % 30 == i % 30,
+ * realm p on p % 30) — daily() never allocates.
+ *
+ * Settlement month: `parts.settlementMonth` (econ-core production/pops, once it lands) or the built-in
+ * baseline below (area production from the grid + survival/comfort baskets with substitution + army
+ * draw + spoilage), so the whole chain (prices, taxes, army quality, famine, history, UI) is live.
+ *
+ * Determinism: seeded state only; dpow from society/dmath (no Math.pow in state); every state array
+ * is in the codec and the checksum.
+ */
+import type { OrderRejectReason, PolityId, SettlementId, StateCodec, StateReader, StateWriter } from "../types";
+import { dpow, fnv, kmBetween } from "../society/dmath";
+import {
+  ECON_CYCLE_DAYS,
+  GOOD,
+  GOOD_COUNT,
+  GOOD_TAX_MAX,
+  GOOD_TAX_MIN,
+  HISTORY_MONTHS,
+  LOTS_BY_STAGE,
+  MAX_LOTS,
+  PRICE_ELASTICITY,
+  PRICE_MAX_MUL,
+  PRICE_MIN_MUL,
+  STRATA_COUNT,
+  type BudgetView,
+  type CityEconView,
+  type DepositView,
+  type EconEvent,
+  type EconHistory,
+  type EconMapScalars,
+  type EconOrder,
+  type EconSettlementView,
+  type EconSnapshot,
+  type EconomyApi,
+  type EconomyDeps,
+  type FeiraView,
+  type GoodId,
+  type LotView,
+  type TreatyState,
+  type TreatyTerms,
+  type TreatyView,
+} from "./types";
+
+export * from "./types";
+
+// ---------------------------------------------------------------------------------------------
+// Tables (spec §1 base prices / spoilage; §8 army needs; §4 fiscal levels)
+// ---------------------------------------------------------------------------------------------
+
+export const BASE_PRICE = new Float32Array([1, 1.2, 2, 1.4, 3, 1, 1.2, 0.6, 2, 1.8, 4, 12, 5, 25, 15, 2.5, 10, 6, 9, 7, 4, 2, 1.6, 3, 6, 18, 30, 14, 40, 22]);
+const SPOIL = new Float32Array([0.06, 0.25, 0.15, 0.3, 0, 0.01, 0, 0, 0.02, 0.02, 0, 0, 0, 0, 0.02, 0, 0, 0.01, 0.01, 0.01, 0.01, 0, 0.3, 0.04, 0.01, 0, 0, 0, 0, 0.01]);
+/** pt-BR names (Chronicle text; the catalog's GoodDef.name is the UI source). */
+export const GOOD_NAME: readonly string[] = [
+  "grão", "peixe", "gado", "frutas", "sal", "madeira", "pedra", "argila", "lã", "linho", "cobre", "estanho", "ferro", "ouro e prata", "cavalos",
+  "piche", "bronze", "ferramentas", "armas", "móveis", "tecidos", "cerâmica", "pão", "vinho", "papel", "incenso", "seda", "tinturas", "joias", "especiarias",
+];
+/** Army needs per 1000 men per month (§8) and their weight in armySupply. */
+export const ARMY_NEED: readonly [GoodId, number, number][] = [
+  [GOOD.grao, 3, 0.35],
+  [GOOD.armas, 0.15, 0.3],
+  [GOOD.cavalos, 0.3 * 0.2, 0.15], // cavalry share ≈ 0.2 until war exposes it
+  [GOOD.tecidos, 0.1, 0.1],
+  [GOOD.sal, 0.1, 0.05],
+  [GOOD.ferro, 0.05, 0.05],
+];
+const HEAD_TAX = [0, 0.05, 0.1, 0.2, 0.35];
+/** Survival-basket wage floors per stratum (spec §4 table). */
+const WAGE_FLOOR = [1, 1.6, 3];
+const EXPECTED_SOL = [4, 5.5, 7];
+/** Land income weight after M4 (§4 "Terra"): the old war income counts 0.5. */
+const TERRA_WEIGHT = 0.5;
+/** Rate limit: one Chronicle event per type per realm per year. */
+const EVT_TYPES = 9;
+const MAX_TREATIES_PER_REALM = 8;
+
+function ideaMulOf(mask: number): number {
+  let bits = 0;
+  for (let m = mask; m; m &= m - 1) bits++;
+  return 1 + Math.min(0.3, bits * 0.015);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Realm ledger
+// ---------------------------------------------------------------------------------------------
+
+interface Realm {
+  id: PolityId;
+  /** Virtual Feira price per good (one per realm until market.ts splits them). */
+  price: Float32Array;
+  supCur: Float32Array;
+  demCur: Float32Array;
+  sup: Float32Array;
+  dem: Float32Array;
+  prodCur: Float32Array;
+  consCur: Float32Array;
+  prod: Float32Array;
+  cons: Float32Array;
+  stock: Float32Array;
+  stockCur: Float32Array;
+  goodTax: Int16Array;
+  stratumTax: Uint8Array;
+  tariff: number;
+  prodTax: number;
+  /** Army: needed / got this month per ARMY_NEED row. */
+  armyNeed: Float32Array;
+  armyGot: Float32Array;
+  armySupply: number;
+  armyPerKPop: number;
+  strataPopCur: Float32Array;
+  solPopCur: Float32Array;
+  strataPop: Float32Array;
+  sol: Float32Array;
+  instrCur: number;
+  instr: number;
+  pop: number;
+  budget: BudgetView;
+  /** Income components this month (accumulated by settlements). */
+  headCur: number;
+  goodsCur: number;
+  prodTaxCur: number;
+  subsCur: number;
+  /** Last event year per type (rate limit). */
+  evtYear: Int16Array;
+  /** Bit g = good ever present in the realm (goodArrived). */
+  seen: number;
+  /** 1 = full detail tier, 0 = aggregated (LOD, §9). */
+  tier: number;
+  lastMonth: number;
+  aiCooldown: number;
+  /** Output multiplier from adopted Ideas (view cache, refreshed each realm month from the mask). */
+  ideaMul: number;
+}
+
+function newRealm(id: PolityId): Realm {
+  const g = () => new Float32Array(GOOD_COUNT);
+  const r: Realm = {
+    id,
+    price: new Float32Array(BASE_PRICE),
+    supCur: g(),
+    demCur: g(),
+    sup: g(),
+    dem: g(),
+    prodCur: g(),
+    consCur: g(),
+    prod: g(),
+    cons: g(),
+    stock: g(),
+    stockCur: g(),
+    goodTax: new Int16Array(GOOD_COUNT),
+    stratumTax: new Uint8Array([2, 2, 2]),
+    tariff: 10,
+    prodTax: 10,
+    armyNeed: new Float32Array(ARMY_NEED.length),
+    armyGot: new Float32Array(ARMY_NEED.length),
+    armySupply: 1,
+    armyPerKPop: 0,
+    strataPopCur: new Float32Array(3),
+    solPopCur: new Float32Array(3),
+    strataPop: new Float32Array(3),
+    sol: new Float32Array([5, 5, 5]),
+    instrCur: 0,
+    instr: 0,
+    pop: 0,
+    budget: emptyBudget(),
+    headCur: 0,
+    goodsCur: 0,
+    prodTaxCur: 0,
+    subsCur: 0,
+    evtYear: new Int16Array(EVT_TYPES).fill(-32768),
+    seen: 0,
+    tier: 0,
+    lastMonth: -1,
+    aiCooldown: 0,
+    ideaMul: 1,
+  };
+  return r;
+}
+
+function emptyBudget(): BudgetView {
+  return {
+    income: { capitacao: 0, comercio: 0, producao: 0, bens: 0, tratados: 0, terra: 0 },
+    expense: { subsidios: 0, exercito: 0, obras: 0, tratados: 0, corte: 0 },
+    treasury: 0,
+    net: 0,
+  };
+}
+
+interface Treaty {
+  id: number;
+  fromId: PolityId;
+  toId: PolityId;
+  terms: TreatyTerms;
+  state: TreatyState;
+  startDay: number;
+  proposedDay: number;
+  monthsDone: number;
+  lastShipped: number;
+  shortMonths: number;
+  awaitingPlayer: boolean;
+}
+
+/** Ring buffer of the player's monthly series (HISTORY_MONTHS). */
+interface HistoryRing {
+  owner: PolityId;
+  n: number;
+  head: number;
+  day: Int32Array;
+  treasury: Float32Array;
+  income: Float32Array;
+  expense: Float32Array;
+  strataPop: Float32Array;
+  sol: Float32Array;
+  instrucao: Float32Array;
+  armySupply: Float32Array;
+  price: Float32Array;
+  produced: Float32Array;
+  consumed: Float32Array;
+  stock: Float32Array;
+}
+
+function newHistory(): HistoryRing {
+  const H = HISTORY_MONTHS;
+  return {
+    owner: 0,
+    n: 0,
+    head: 0,
+    day: new Int32Array(H),
+    treasury: new Float32Array(H),
+    income: new Float32Array(H),
+    expense: new Float32Array(H),
+    strataPop: new Float32Array(H * 3),
+    sol: new Float32Array(H * 3),
+    instrucao: new Float32Array(H),
+    armySupply: new Float32Array(H),
+    price: new Float32Array(H * GOOD_COUNT),
+    produced: new Float32Array(H * GOOD_COUNT),
+    consumed: new Float32Array(H * GOOD_COUNT),
+    stock: new Float32Array(H * GOOD_COUNT),
+  };
+}
+
+/** Extra deps the Simulation passes beyond the frozen EconomyDeps (optional; additive). */
+export interface EconomyDepsExt extends EconomyDeps {
+  /** Old land income of the realm last month (war/economy.ts EconRec.income): the "terra" line. */
+  landIncome?(polity: PolityId): number;
+  /** Army upkeep last month (moedas), for the budget's "exército" line. */
+  armyUpkeep?(polity: PolityId): number;
+  polityName?(polity: PolityId): string;
+  settlementName?(id: SettlementId): string;
+  /** Settlement loyalty 0..100 (AI temple/tax choices). */
+  loyalty?(id: SettlementId): number;
+}
+
+/** Hook econ-core installs to replace the baseline settlement month (same slot arrays). */
+export interface EconParts {
+  settlementMonth?(st: EconState, slot: number, s: EconSettlementView, realm: Realm, day: number): void;
+}
+
+/** econ-core installed by wire.ts (construction.ts createCoreParts): full-detail tier realms only (LOD §9). */
+export interface EconCoreHook {
+  settlementMonth(st: EconState, slot: number, s: EconSettlementView, realm: Realm, day: number): void;
+  readonly codec: StateCodec;
+  checksum(): number;
+  drainEvents(): EconEvent[];
+  templeFe(slot: number): number;
+  /** Area potentials 0..1 of a slot (AREA_POTENTIAL order). */
+  area(slot: number): number[];
+  /** Deposits within reach of a slot (ids). */
+  slotDeposits(slot: number): number[];
+  /** Revealed deposits for a viewer (null = nothing changed since `sinceDay`). */
+  depositViews(viewer: PolityId, day: number): DepositView[] | null;
+  /** Methods bitmask the viewer may pick for a building (Ideas). */
+  methodsMask(viewer: PolityId, building: number): number;
+}
+
+// ---------------------------------------------------------------------------------------------
+// State (SoA slots per types.ts layout)
+// ---------------------------------------------------------------------------------------------
+
+export interface EconState {
+  cap: number;
+  n: number;
+  slotOf: Int32Array;
+  sid: Int32Array;
+  pol: Int32Array;
+  stock: Float32Array;
+  produced: Float32Array;
+  consumed: Float32Array;
+  lotBuilding: Int8Array;
+  lotLevel: Uint8Array;
+  lotMethod: Uint8Array;
+  lotDeposit: Int32Array;
+  lotStaff: Float32Array;
+  lotEff: Float32Array;
+  lotProfit: Float32Array;
+  lotBuild: Float32Array;
+  lotOwner: Uint8Array;
+  strataShare: Float32Array;
+  sol: Float32Array;
+  wage: Float32Array;
+  savings: Float32Array;
+  employed: Float32Array;
+  instrucao: Float32Array;
+  obraCap: Float32Array;
+  feira: Uint16Array;
+  famine: Uint8Array;
+  /** Reconcile mark (last scan stamp). */
+  mark: Int32Array;
+}
+
+function allocState(cap: number, prev: EconState | null): EconState {
+  const G = GOOD_COUNT;
+  const L = MAX_LOTS;
+  const grow = <T extends Int8Array | Uint8Array | Uint16Array | Int32Array | Float32Array>(a: T | undefined, mk: (n: number) => T, n: number): T => {
+    const b = mk(n);
+    if (a) b.set(a.subarray(0, Math.min(a.length, n)) as never);
+    return b;
+  };
+  const p = prev;
+  const st: EconState = {
+    cap,
+    n: p ? p.n : 0,
+    slotOf: p ? p.slotOf : new Int32Array(1 << 16).fill(-1),
+    sid: grow(p?.sid, (n) => new Int32Array(n).fill(-1), cap),
+    pol: grow(p?.pol, (n) => new Int32Array(n), cap),
+    stock: grow(p?.stock, (n) => new Float32Array(n), cap * G),
+    produced: grow(p?.produced, (n) => new Float32Array(n), cap * G),
+    consumed: grow(p?.consumed, (n) => new Float32Array(n), cap * G),
+    lotBuilding: grow(p?.lotBuilding, (n) => new Int8Array(n).fill(-1), cap * L),
+    lotLevel: grow(p?.lotLevel, (n) => new Uint8Array(n), cap * L),
+    lotMethod: grow(p?.lotMethod, (n) => new Uint8Array(n), cap * L),
+    lotDeposit: grow(p?.lotDeposit, (n) => new Int32Array(n).fill(-1), cap * L),
+    lotStaff: grow(p?.lotStaff, (n) => new Float32Array(n), cap * L),
+    lotEff: grow(p?.lotEff, (n) => new Float32Array(n), cap * L),
+    lotProfit: grow(p?.lotProfit, (n) => new Float32Array(n), cap * L),
+    lotBuild: grow(p?.lotBuild, (n) => new Float32Array(n), cap * L),
+    lotOwner: grow(p?.lotOwner, (n) => new Uint8Array(n), cap * L),
+    strataShare: grow(p?.strataShare, (n) => new Float32Array(n), cap * 3),
+    sol: grow(p?.sol, (n) => new Float32Array(n), cap * 3),
+    wage: grow(p?.wage, (n) => new Float32Array(n), cap * 3),
+    savings: grow(p?.savings, (n) => new Float32Array(n), cap * 3),
+    employed: grow(p?.employed, (n) => new Float32Array(n), cap * 3),
+    instrucao: grow(p?.instrucao, (n) => new Float32Array(n), cap),
+    obraCap: grow(p?.obraCap, (n) => new Float32Array(n), cap),
+    feira: grow(p?.feira, (n) => new Uint16Array(n), cap),
+    famine: grow(p?.famine, (n) => new Uint8Array(n), cap),
+    mark: grow(p?.mark, (n) => new Int32Array(n), cap),
+  };
+  return st;
+}
+
+// ---------------------------------------------------------------------------------------------
+// createEconomy
+// ---------------------------------------------------------------------------------------------
+
+export function createEconomy(parts: EconParts = {}) {
+  let deps: EconomyDepsExt | null = null;
+  let st = allocState(1024, null);
+  const realms = new Map<PolityId, Realm>();
+  /** Realms in insertion order (deterministic iteration). */
+  let realmList: Realm[] = [];
+  let treaties: Treaty[] = [];
+  let nextTreatyId = 1;
+  let events: EconEvent[] = [];
+  let hist = newHistory();
+  let histDirty = true;
+  let mapDirty = true;
+  let citiesSentDay = -1000;
+  let scanStamp = 0;
+  /** Lowest slot index that may be free (ascending free list without a list). */
+  let freeHint = 0;
+  let lastDay = 0;
+  // Perf (wall time, view only).
+  let perfMs = 0;
+  const now: () => number = typeof performance !== "undefined" ? () => performance.now() : () => 0;
+  const stats = { famines: 0, spikes: 0, treatiesSigned: 0, ordersApplied: 0 };
+  // Scratch (module-level, no per-day allocation).
+  const need = new Float32Array(GOOD_COUNT);
+
+  const realmOf = (p: PolityId): Realm => {
+    let r = realms.get(p);
+    if (!r) {
+      r = newRealm(p);
+      realms.set(p, r);
+      realmList.push(r);
+    }
+    return r;
+  };
+
+  // ---- slots ----
+  function slotFor(id: SettlementId): number {
+    return id >= 0 && id < st.slotOf.length ? st.slotOf[id] : -1;
+  }
+  function addSlot(s: EconSettlementView): number {
+    if (s.id >= st.slotOf.length) {
+      const b = new Int32Array(Math.max(s.id + 1, st.slotOf.length * 2)).fill(-1);
+      b.set(st.slotOf);
+      st.slotOf = b;
+    }
+    let slot = -1;
+    for (let i = freeHint; i < st.n; i++)
+      if (st.sid[i] < 0) {
+        slot = i;
+        break;
+      }
+    freeHint = slot < 0 ? st.n + 1 : slot + 1;
+    if (slot < 0) {
+      if (st.n >= st.cap) st = allocState(st.cap * 2, st);
+      slot = st.n++;
+    }
+    st.slotOf[s.id] = slot;
+    st.sid[slot] = s.id;
+    st.pol[slot] = s.polity;
+    const G = GOOD_COUNT;
+    st.stock.fill(0, slot * G, slot * G + G);
+    st.produced.fill(0, slot * G, slot * G + G);
+    st.consumed.fill(0, slot * G, slot * G + G);
+    // A new town starts with three months of grain.
+    st.stock[slot * G + GOOD.grao] = (s.pop / 1000) * 9;
+    st.lotBuilding.fill(-1, slot * MAX_LOTS, slot * MAX_LOTS + MAX_LOTS);
+    st.lotLevel.fill(0, slot * MAX_LOTS, slot * MAX_LOTS + MAX_LOTS);
+    st.lotDeposit.fill(-1, slot * MAX_LOTS, slot * MAX_LOTS + MAX_LOTS);
+    const big = s.stage >= 3;
+    st.strataShare[slot * 3] = big ? 0.8 : 0.92;
+    st.strataShare[slot * 3 + 1] = big ? 0.16 : 0.07;
+    st.strataShare[slot * 3 + 2] = big ? 0.04 : 0.01;
+    for (let k = 0; k < 3; k++) {
+      st.sol[slot * 3 + k] = 5;
+      st.wage[slot * 3 + k] = WAGE_FLOOR[k] * 3.5;
+      st.savings[slot * 3 + k] = 0;
+      st.employed[slot * 3 + k] = 1;
+    }
+    st.instrucao[slot] = 0;
+    st.obraCap[slot] = 0;
+    st.feira[slot] = 0;
+    st.famine[slot] = 0;
+    st.mark[slot] = scanStamp;
+    realmOf(s.polity);
+    return slot;
+  }
+  function freeSlot(slot: number): void {
+    if (slot < freeHint) freeHint = slot;
+    const id = st.sid[slot];
+    if (id >= 0 && id < st.slotOf.length) st.slotOf[id] = -1;
+    st.sid[slot] = -1;
+  }
+
+  /** Monthly scan (day % 30 === 0): new / gone / transferred settlements (society has no hooks). */
+  function reconcile(day: number): void {
+    const d = deps!;
+    scanStamp++;
+    const stamp = scanStamp;
+    d.forEachSettlement((s) => {
+      let slot = slotFor(s.id);
+      if (slot < 0) slot = addSlot(s);
+      else if (st.pol[slot] !== s.polity) transfer(slot, st.pol[slot], s.polity, day);
+      st.mark[slot] = stamp;
+    });
+    for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0 && st.mark[i] !== stamp) freeSlot(i);
+  }
+
+  function transfer(slot: number, from: PolityId, to: PolityId, _day: number): void {
+    // Conquest: 50 % of the stores are looted into the conqueror's Tesouro (§10); crown lots change crown.
+    const G = GOOD_COUNT;
+    const rTo = realmOf(to);
+    let loot = 0;
+    for (let g = 0; g < G; g++) {
+      const v = st.stock[slot * G + g] * 0.5;
+      st.stock[slot * G + g] -= v;
+      loot += v * rTo.price[g];
+    }
+    st.pol[slot] = to;
+    if (loot > 0 && from !== to && from > 0) deps!.addTreasury(to, loot * 0.25);
+  }
+
+  // ---- settlement month (baseline) ----
+  function settlementMonth(slot: number, s: EconSettlementView, r: Realm, day: number): void {
+    if (coreHook && r.tier === 2) {
+      const t0 = now();
+      coreHook.settlementMonth(st, slot, s, r, day);
+      coreMsAcc += now() - t0;
+      return;
+    }
+    if (parts.settlementMonth) return parts.settlementMonth(st, slot, s, r, day);
+    const d = deps!;
+    const G = GOOD_COUNT;
+    const o = slot * G;
+    const grid = d.grid;
+    const cell = s.cell;
+    const k = s.pop / 1000;
+    if (k <= 0) return;
+    const fert = grid.fertility[cell] ?? 0;
+    const coast = grid.coastKm[cell] <= 15;
+    const river = grid.river[cell];
+    const moist = grid.moisture[cell] / 255;
+    const slope = grid.slope[cell] / 255;
+    const temp = grid.tempC[cell];
+    const prod = st.produced;
+    const stock = st.stock;
+    const cons = st.consumed;
+    prod.fill(0, o, o + G);
+    cons.fill(0, o, o + G);
+    const shC = st.strataShare[slot * 3];
+    const shA = st.strataShare[slot * 3 + 1];
+    const shL = st.strataShare[slot * 3 + 2];
+    // Ideas lift the land a little (each adopted Idea +1.5 %, max +30 %; cached per realm month).
+    const ideaMul = r.ideaMul;
+    const instr = st.instrucao[slot];
+    const green = d.saharaGreen();
+    const desertGreen = temp > 18 && moist < 0.2 ? green * 0.4 : 0;
+    // Area production (camponeses work the land; artesãos the crafts).
+    const farm = k * shC;
+    prod[o + GOOD.grao] = farm * 4.4 * (0.25 + fert + desertGreen) * ideaMul;
+    prod[o + GOOD.peixe] = coast ? farm * 0.9 : river >= 4 ? farm * 0.45 : 0;
+    prod[o + GOOD.gado] = farm * 0.35 * (0.4 + (1 - slope) * (1 - fert) + desertGreen);
+    prod[o + GOOD.frutas] = temp > 12 ? farm * 0.3 * moist : 0;
+    prod[o + GOOD.sal] = coast ? k * 0.14 : k * 0.04 * (1 - moist);
+    prod[o + GOOD.madeira] = k * 0.4 * moist;
+    prod[o + GOOD.pedra] = k * 0.2 * (0.2 + slope);
+    prod[o + GOOD.argila] = river > 0 ? k * 0.2 : 0;
+    prod[o + GOOD.la] = farm * 0.12 * (1 - fert);
+    prod[o + GOOD.linho] = farm * 0.1 * fert;
+    prod[o + GOOD.cavalos] = temp < 18 && moist < 0.45 ? farm * 0.04 * (1 - slope) : farm * 0.008;
+    // Metals from rough ground (deposits.ts refines this into point deposits).
+    const elev = grid.elevM[cell];
+    const rough = elev > 500 || slope > 0.06 ? Math.min(1, 0.2 + elev / 2500 + slope) : 0;
+    prod[o + GOOD.ferro] = k * 0.06 * rough * ideaMul;
+    prod[o + GOOD.cobre] = k * 0.04 * rough;
+    prod[o + GOOD.estanho] = k * 0.008 * rough * (temp < 15 ? 1 : 0.3);
+    // Crafts (artesãos), bounded by the raw goods in store.
+    const art = k * shA * (1 + 0.5 * instr) * ideaMul;
+    const craft = (out: GoodId, rate: number, inp: GoodId, per: number) => {
+      const want = art * rate;
+      const have = stock[o + inp] + prod[o + inp];
+      const made = Math.min(want, have / per);
+      if (made <= 0) return;
+      prod[o + out] += made;
+      cons[o + inp] += made * per;
+    };
+    craft(GOOD.tecidos, 0.5, prod[o + GOOD.la] >= prod[o + GOOD.linho] ? GOOD.la : GOOD.linho, 1.5);
+    craft(GOOD.ceramica, 0.6, GOOD.argila, 1);
+    craft(GOOD.ferramentas, 0.15, GOOD.ferro, 0.8);
+    craft(GOOD.armas, 0.12, GOOD.ferro, 1);
+    craft(GOOD.moveis, 0.08, GOOD.madeira, 2);
+    craft(GOOD.pao, 0.4, GOOD.grao, 0.8);
+    craft(GOOD.vinho, 0.2, GOOD.frutas, 1.2);
+    if (shL > 0.02) craft(GOOD.papel, 0.05, GOOD.linho, 1);
+    // Into store.
+    for (let g = 0; g < G; g++) stock[o + g] += prod[o + g] - cons[o + g];
+    // Army draw (§8): this town's share of the realm's men.
+    const armyK = r.armyPerKPop * k;
+    if (armyK > 0)
+      for (let i = 0; i < ARMY_NEED.length; i++) {
+        const g = ARMY_NEED[i][0];
+        const q = ARMY_NEED[i][1] * armyK;
+        const got = Math.min(q, Math.max(0, stock[o + g]));
+        stock[o + g] -= got;
+        cons[o + g] += got;
+        r.armyNeed[i] += q;
+        r.armyGot[i] += got;
+        r.demCur[g] += q;
+      }
+    // Baskets (survival → comfort → luxury, substitution by factor; cheapest first is the realm price order).
+    const food = k * 3.05;
+    const sat = basket(o, need, food, k, r);
+    const comfort = comfortBasket(o, k, shA + shL, r);
+    const lux = shA + shL > 0.05 ? luxBasket(o, k * (shA * 0.3 + shL), r) : 0;
+    const sol = 4 * sat + 4 * comfort + 2 * lux;
+    for (let c = 0; c < 3; c++) {
+      const i = slot * 3 + c;
+      const target = c === 0 ? sol : Math.min(10, sol + c * 0.8);
+      st.sol[i] += (target - st.sol[i]) * 0.3;
+      r.strataPopCur[c] += s.pop * st.strataShare[i];
+      r.solPopCur[c] += s.pop * st.strataShare[i] * st.sol[i];
+      st.wage[i] = WAGE_FLOOR[c] * (3.05 * r.price[GOOD.grao] + 0.1 * r.price[GOOD.sal] + 0.1 * r.price[GOOD.tecidos]);
+      // Head tax on the money income of the stratum (subsistence in kind is not taxed for camponeses).
+      const income = (s.pop * st.strataShare[i] / 1000) * st.wage[i] * (c === 0 ? 0.35 : 1);
+      const tax = income * HEAD_TAX[r.stratumTax[c]];
+      r.headCur += tax;
+      st.savings[i] += (income - tax) * (c === 0 ? 0.02 : c === 1 ? 0.1 : 0.2);
+    }
+    // Instruction: letrados teach slowly (schools in construction.ts raise the cap).
+    const target = Math.min(1, shL * 4 + (s.stage >= 3 ? 0.05 : 0));
+    st.instrucao[slot] += (target - st.instrucao[slot]) * 0.05;
+    r.instrCur += st.instrucao[slot] * s.pop;
+    // Spoilage + storage cap (a year of use).
+    for (let g = 0; g < G; g++) {
+      let v = stock[o + g];
+      if (v < 0) v = 0;
+      v *= 1 - SPOIL[g];
+      const capQ = Math.max(4, (prod[o + g] + cons[o + g]) * 12);
+      if (v > capQ) v = capQ;
+      stock[o + g] = v;
+      r.prodCur[g] += prod[o + g];
+      r.consCur[g] += cons[o + g];
+      r.stockCur[g] += v;
+      r.supCur[g] += prod[o + g];
+      const tg = r.goodTax[g];
+      const sold = prod[o + g] * 0.5 * r.price[g];
+      if (tg > 0) r.goodsCur += (sold * tg) / 100;
+      else if (tg < 0) r.subsCur += (sold * -tg) / 100;
+      r.prodTaxCur += sold * 0.2 * (r.prodTax / 100);
+    }
+    // SoL effects (§4): loyalty toward expected, hunger losses, famine.
+    const meanSol = st.sol[slot * 3] * shC + st.sol[slot * 3 + 1] * shA + st.sol[slot * 3 + 2] * shL;
+    const exp = EXPECTED_SOL[0] * shC + EXPECTED_SOL[1] * shA + EXPECTED_SOL[2] * shL;
+    d.addLoyalty(s.id, Math.max(-1.5, Math.min(1, (meanSol - exp) * 0.05)));
+    if (sat < 0.6) d.addPop(s.id, -(0.6 - sat) * 0.01 * s.pop);
+    // (Growth bonus from SoL: pops.ts — each addPop re-aggregates the realm, so the baseline only hurts.)
+    if (sat < 0.4) {
+      if (st.famine[slot] < 255) st.famine[slot]++;
+      if (st.famine[slot] === 2 && s.stage >= 2) {
+        stats.famines++;
+        if (allowEvent(r, 0, day, s.polity === d.playerPolity() || s.stage >= 2))
+          events.push({ type: "famine", polityId: s.polity, settlementId: s.id, day, lon: s.lon, lat: s.lat });
+      }
+    } else st.famine[slot] = 0;
+  }
+
+  /** Survival basket: food (substitution), salt, clothing. Returns 0..1 satisfaction. */
+  function basket(o: number, _n: Float32Array, food: number, k: number, r: Realm): number {
+    const stock = st.stock;
+    const cons = st.consumed;
+    // Food: grão 1, pão 1.3, peixe 1.1, gado 1.5, frutas 0.8 — cheapest per need first (2 passes).
+    let left = food;
+    left = eat(o, GOOD.pao, 1.3, left, r);
+    left = eat(o, GOOD.peixe, 1.1, left, r);
+    left = eat(o, GOOD.grao, 1, left, r);
+    left = eat(o, GOOD.frutas, 0.8, left, r);
+    left = eat(o, GOOD.gado, 1.5, left, r);
+    const foodSat = 1 - left / food;
+    let salt = k * 0.11;
+    const ds = Math.min(salt, stock[o + GOOD.sal]);
+    stock[o + GOOD.sal] -= ds;
+    cons[o + GOOD.sal] += ds;
+    r.demCur[GOOD.sal] += salt;
+    salt = ds / (k * 0.11);
+    let cloth = k * 0.12;
+    const dc = Math.min(cloth, stock[o + GOOD.tecidos]);
+    stock[o + GOOD.tecidos] -= dc;
+    cons[o + GOOD.tecidos] += dc;
+    r.demCur[GOOD.tecidos] += cloth;
+    let raw = cloth - dc;
+    const dl = Math.min(raw / 0.4, stock[o + GOOD.la]);
+    stock[o + GOOD.la] -= dl;
+    cons[o + GOOD.la] += dl;
+    raw -= dl * 0.4;
+    cloth = 1 - raw / cloth;
+    return Math.max(0, Math.min(1, foodSat * 0.85 + salt * 0.07 + cloth * 0.08));
+  }
+  function eat(o: number, g: GoodId, factor: number, left: number, r: Realm): number {
+    if (left <= 0) return 0;
+    const want = left / factor;
+    r.demCur[g] += want * 0.25;
+    const got = Math.min(want, st.stock[o + g]);
+    st.stock[o + g] -= got;
+    st.consumed[o + g] += got;
+    return left - got * factor;
+  }
+  function take(o: number, g: GoodId, q: number, r: Realm): number {
+    r.demCur[g] += q;
+    if (q <= 0) return 1;
+    const got = Math.min(q, st.stock[o + g]);
+    st.stock[o + g] -= got;
+    st.consumed[o + g] += got;
+    return got / q;
+  }
+  function comfortBasket(o: number, k: number, upper: number, r: Realm): number {
+    const a = take(o, GOOD.ceramica, k * (0.1 + upper * 0.3), r);
+    const b = Math.max(take(o, GOOD.vinho, k * (0.2 + upper * 0.3), r), 0);
+    const c = take(o, GOOD.gado, k * 0.3, r);
+    const dd = upper > 0.05 ? take(o, GOOD.papel, k * upper * 0.1, r) : 1;
+    const e = take(o, GOOD.moveis, k * upper * 0.05, r);
+    return (a + b + c + dd + e) / 5;
+  }
+  function luxBasket(o: number, k: number, r: Realm): number {
+    if (k <= 0) return 0;
+    const a = take(o, GOOD.joias, k * 0.02, r);
+    const b = take(o, GOOD.especiarias, k * 0.03, r);
+    const c = take(o, GOOD.seda, k * 0.01, r);
+    const dd = take(o, GOOD.incenso, k * 0.02, r);
+    const e = take(o, GOOD.cavalos, k * 0.01, r);
+    return (a + b + c + dd + e) / 5;
+  }
+
+  function allowEvent(r: Realm, type: number, day: number, ok: boolean): boolean {
+    if (!ok) return false;
+    const y = Math.floor(day / 360);
+    if (r.evtYear[type] === y) return false;
+    r.evtYear[type] = y;
+    return true;
+  }
+
+  // ---- realm month (§4 fiscal, §8 army, prices, AI, history) ----
+  function realmMonth(r: Realm, day: number): void {
+    const d = deps!;
+    const G = GOOD_COUNT;
+    // Swap the monthly accumulators.
+    for (let g = 0; g < G; g++) {
+      r.prod[g] = r.prodCur[g];
+      r.cons[g] = r.consCur[g];
+      r.stock[g] = r.stockCur[g];
+      r.sup[g] = r.supCur[g] + r.stockCur[g] / 6;
+      r.dem[g] = r.demCur[g];
+      r.prodCur[g] = r.consCur[g] = r.stockCur[g] = r.supCur[g] = r.demCur[g] = 0;
+      // Price (§4 market): base × clamp(((D+1)/(S+1))^0.75), smoothed 0.35.
+      let ratio = (r.dem[g] + 1) / (r.sup[g] + 1);
+      if (ratio < 1e-3) ratio = 1e-3;
+      let mul = dpow(ratio, PRICE_ELASTICITY);
+      if (mul < PRICE_MIN_MUL) mul = PRICE_MIN_MUL;
+      else if (mul > PRICE_MAX_MUL) mul = PRICE_MAX_MUL;
+      const target = BASE_PRICE[g] * mul;
+      r.price[g] += 0.35 * (target - r.price[g]);
+      // Goods the realm holds or makes itself never "arrive" (goodArrived fires on imports only).
+      if (r.stock[g] > 0.05 || r.prod[g] > 0) r.seen |= 1 << g;
+      if (r.price[g] >= 3 * BASE_PRICE[g] && r.dem[g] > 1 && r.prod[g] > 0.5) {
+        stats.spikes++;
+        if (allowEvent(r, 1, day, r.id === d.playerPolity())) {
+          const cap = d.settlement(d.capitalOf(r.id));
+          events.push({ type: "priceSpike", polityId: r.id, feira: 0, good: g, mul: r.price[g] / BASE_PRICE[g], day, lon: cap ? cap.lon : 0, lat: cap ? cap.lat : 0 });
+        }
+      }
+    }
+    for (let c = 0; c < 3; c++) {
+      r.strataPop[c] = r.strataPopCur[c];
+      r.sol[c] = r.strataPopCur[c] > 0 ? r.solPopCur[c] / r.strataPopCur[c] : r.sol[c];
+      r.strataPopCur[c] = r.solPopCur[c] = 0;
+    }
+    r.pop = r.strataPop[0] + r.strataPop[1] + r.strataPop[2];
+    r.instr = r.pop > 0 ? r.instrCur / r.pop : 0;
+    r.instrCur = 0;
+    // Army supply (§8).
+    let sup = 0;
+    let wsum = 0;
+    for (let i = 0; i < ARMY_NEED.length; i++) {
+      const w = ARMY_NEED[i][2];
+      wsum += w;
+      sup += w * (r.armyNeed[i] > 0 ? r.armyGot[i] / r.armyNeed[i] : 1);
+      r.armyNeed[i] = 0;
+      r.armyGot[i] = 0;
+    }
+    r.armySupply = wsum > 0 ? sup / wsum : 1;
+    const men = d.armyMen(r.id);
+    r.armyPerKPop = r.pop > 0 ? men / 1000 / (r.pop / 1000) : 0;
+    // Treaties of this realm settle in treatyMonth (own slot). Budget.
+    const b = r.budget;
+    const land = d.landIncome ? d.landIncome(r.id) : 0;
+    b.income.capitacao = r.headCur;
+    b.income.bens = r.goodsCur;
+    b.income.producao = r.prodTaxCur;
+    b.income.terra = land * TERRA_WEIGHT;
+    b.expense.subsidios = r.subsCur;
+    b.expense.exercito = d.armyUpkeep ? d.armyUpkeep(r.id) : 0;
+    // Subsidies without a Tesouro are cut (§4).
+    const treasury = d.treasury(r.id);
+    let subs = r.subsCur;
+    if (treasury <= 0) subs = 0;
+    b.expense.subsidios = subs;
+    // The war module already credited the full land income: take back the (1 − weight) share.
+    const delta = r.headCur + r.goodsCur + r.prodTaxCur + b.income.comercio + b.income.tratados - subs - land * (1 - TERRA_WEIGHT) - b.expense.tratados;
+    d.addTreasury(r.id, delta);
+    b.treasury = d.treasury(r.id);
+    const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
+    const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
+    b.net = inc - exp;
+    r.headCur = r.goodsCur = r.prodTaxCur = r.subsCur = 0;
+    b.income.comercio = 0;
+    b.income.tratados = 0;
+    b.expense.tratados = 0;
+    // Head tax ≥ "Pesado" upsets the towns (§4): applied to the capital as a realm-wide proxy.
+    const taxPain = (r.stratumTax[0] >= 3 ? 0.1 : 0) + (r.stratumTax[0] >= 4 ? 0.2 : 0);
+    if (taxPain > 0) d.addLoyalty(d.capitalOf(r.id), -taxPain * 5);
+    r.lastMonth = Math.floor(day / ECON_CYCLE_DAYS);
+    r.ideaMul = ideaMulOf(d.ideasMask(r.id));
+    // AI (every realm but the player's).
+    if (r.id !== d.playerPolity() && aiHook) aiHook(r.id, day);
+    if (r.id === d.playerPolity()) sampleHistory(r, day);
+  }
+
+  function sampleHistory(r: Realm, day: number): void {
+    const d = deps!;
+    const h = hist;
+    if (h.owner !== r.id) {
+      h.owner = r.id;
+      h.n = 0;
+      h.head = 0;
+    }
+    const i = h.head;
+    const b = r.budget;
+    h.day[i] = day;
+    h.treasury[i] = d.treasury(r.id);
+    h.income[i] = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
+    h.expense[i] = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
+    for (let c = 0; c < 3; c++) {
+      h.strataPop[i * 3 + c] = r.strataPop[c];
+      h.sol[i * 3 + c] = r.sol[c];
+    }
+    h.instrucao[i] = r.instr;
+    h.armySupply[i] = r.armySupply;
+    const G = GOOD_COUNT;
+    h.price.set(r.price, i * G);
+    h.produced.set(r.prod, i * G);
+    h.consumed.set(r.cons, i * G);
+    h.stock.set(r.stock, i * G);
+    h.head = (i + 1) % HISTORY_MONTHS;
+    if (h.n < HISTORY_MONTHS) h.n++;
+    histDirty = true;
+    mapDirty = true;
+  }
+
+  // ---- treaties (§7) ----
+  function capitalSlot(p: PolityId): number {
+    return slotFor(deps!.capitalOf(p));
+  }
+  function treatyMonth(t: Treaty, day: number): void {
+    const d = deps!;
+    if (t.state === "proposed") {
+      if (t.awaitingPlayer && day - t.proposedDay > 60) t.state = "expired";
+      return;
+    }
+    if (t.state !== "active") return;
+    if (d.atWar(t.fromId, t.toId)) return endTreaty(t, "broken", day);
+    const exp = t.terms.direction === "send" ? t.fromId : t.toId;
+    const imp = exp === t.fromId ? t.toId : t.fromId;
+    const a = capitalSlot(exp);
+    const b = capitalSlot(imp);
+    if (a < 0 || b < 0) return endTreaty(t, "broken", day);
+    const g = t.terms.good;
+    const G = GOOD_COUNT;
+    const q = Math.min(t.terms.qty, st.stock[a * G + g]);
+    const pay = Math.min(q * t.terms.price, Math.max(0, d.treasury(imp)));
+    const shipped = t.terms.price > 0 ? Math.min(q, pay / t.terms.price) : q;
+    st.stock[a * G + g] -= shipped;
+    st.stock[b * G + g] += shipped;
+    const ri = realmOf(imp);
+    if (shipped > 0.05 && !(ri.seen & (1 << g))) {
+      ri.seen |= 1 << g;
+      const cs = d.settlement(d.capitalOf(imp));
+      if (allowEvent(ri, 3, day, imp === d.playerPolity())) events.push({ type: "goodArrived", polityId: imp, good: g, day, lon: cs ? cs.lon : 0, lat: cs ? cs.lat : 0 });
+    }
+    if (pay > 0) {
+      d.addTreasury(imp, -pay);
+      d.addTreasury(exp, pay);
+      realmOf(exp).budget.income.tratados += pay;
+      realmOf(imp).budget.expense.tratados += pay;
+    }
+    t.lastShipped = shipped;
+    t.monthsDone++;
+    t.shortMonths = shipped < 0.5 * t.terms.qty ? t.shortMonths + 1 : 0;
+    if (t.shortMonths >= 3) {
+      d.addLoyalty(d.capitalOf(imp), -10);
+      return endTreaty(t, "broken", day);
+    }
+    if (t.monthsDone >= t.terms.months) endTreaty(t, "expired", day);
+  }
+  function endTreaty(t: Treaty, s: TreatyState, day: number): void {
+    t.state = s;
+    t.awaitingPlayer = false;
+    events.push({ type: "treaty", polityId: t.fromId, otherId: t.toId, treatyId: t.id, state: s, day });
+  }
+  function activeTreaties(p: PolityId): number {
+    let n = 0;
+    for (const t of treaties) if (t.state === "active" && (t.fromId === p || t.toId === p)) n++;
+    return n;
+  }
+  /** AI answer (§7): sells at ≥ 1.1 × its price with surplus, buys at ≤ 0.9 × with a shortage. */
+  function aiAccepts(t: Treaty, who: PolityId): boolean {
+    const r = realmOf(who);
+    const g = t.terms.good;
+    const sells = (t.terms.direction === "send" ? t.toId : t.fromId) === who ? false : true;
+    // `who` exports when it is the shipper.
+    const shipper = t.terms.direction === "send" ? t.fromId : t.toId;
+    const isShipper = shipper === who;
+    void sells;
+    if (isShipper) return t.terms.price >= r.price[g] * 1.1 && r.stock[g] > t.terms.qty * 3;
+    return t.terms.price <= r.price[g] * 0.9 || (r.prod[g] < r.cons[g] && t.terms.price <= r.price[g] * 1.2);
+  }
+
+  // ---- orders (§13) ----
+  function applyOrder(o: EconOrder, day: number, source: "player" | "ai"): OrderRejectReason | null {
+    const d = deps;
+    if (!d) return "notImplemented";
+    const r = realmOf(o.polityId);
+    switch (o.kind) {
+      case "setGoodTax": {
+        if (!(o.good >= 0 && o.good < GOOD_COUNT) || (o.good | 0) !== o.good) return "invalid";
+        if (!Number.isFinite(o.rate)) return "invalid";
+        r.goodTax[o.good] = Math.round(Math.max(GOOD_TAX_MIN, Math.min(GOOD_TAX_MAX, o.rate)));
+        break;
+      }
+      case "setStratumTax": {
+        if (!(o.stratum >= 0 && o.stratum < STRATA_COUNT) || !(o.level >= 0 && o.level <= 4)) return "invalid";
+        r.stratumTax[o.stratum] = o.level | 0;
+        break;
+      }
+      case "setTradeTax": {
+        if (!(o.tariff >= 0 && o.tariff <= 50) || !(o.production >= 0 && o.production <= 50)) return "invalid";
+        r.tariff = Math.round(o.tariff);
+        r.prodTax = Math.round(o.production);
+        break;
+      }
+      case "fundTreasury": {
+        const slot = slotFor(o.settlementId);
+        if (slot < 0 || st.pol[slot] !== o.polityId || !Number.isFinite(o.amount)) return "invalid";
+        if (o.amount > 0 && d.treasury(o.polityId) < o.amount) return "noWealth";
+        // Coffers = artesãos' savings (they invest it, construction.ts); collecting takes it back.
+        const i = slot * 3 + 1;
+        const amt = o.amount > 0 ? o.amount : -Math.min(-o.amount, st.savings[i]);
+        st.savings[i] += amt;
+        d.addTreasury(o.polityId, -amt);
+        break;
+      }
+      case "proposeTreaty": {
+        const t = o.terms;
+        if (o.targetId === o.polityId || !(t.good >= 0 && t.good < GOOD_COUNT) || !(t.qty > 0 && t.qty <= 1e5) || !(t.price >= 0) || !(t.months >= 1 && t.months <= 600)) return "invalid";
+        if (d.atWar(o.polityId, o.targetId)) return "invalid";
+        if (activeTreaties(o.polityId) >= MAX_TREATIES_PER_REALM) return "limit";
+        const tr: Treaty = {
+          id: nextTreatyId++,
+          fromId: o.polityId,
+          toId: o.targetId,
+          terms: { good: t.good, qty: t.qty, price: t.price, months: Math.floor(t.months), direction: t.direction === "receive" ? "receive" : "send" },
+          state: "proposed",
+          startDay: day,
+          proposedDay: day,
+          monthsDone: 0,
+          lastShipped: 0,
+          shortMonths: 0,
+          awaitingPlayer: o.targetId === d.playerPolity(),
+        };
+        treaties.push(tr);
+        if (!tr.awaitingPlayer) {
+          // The AI answers at once (deterministic rule).
+          if (aiAccepts(tr, o.targetId)) {
+            tr.state = "active";
+            stats.treatiesSigned++;
+            events.push({ type: "treaty", polityId: tr.fromId, otherId: tr.toId, treatyId: tr.id, state: "active", day });
+          } else {
+            tr.state = "refused";
+            events.push({ type: "treaty", polityId: tr.fromId, otherId: tr.toId, treatyId: tr.id, state: "refused", day });
+          }
+        }
+        break;
+      }
+      case "answerTreaty": {
+        const t = treaties.find((x) => x.id === o.treatyId);
+        if (!t || t.state !== "proposed" || t.toId !== o.polityId) return "noTreaty";
+        t.awaitingPlayer = false;
+        t.state = o.accept ? "active" : "refused";
+        t.startDay = day;
+        if (o.accept) stats.treatiesSigned++;
+        events.push({ type: "treaty", polityId: t.fromId, otherId: t.toId, treatyId: t.id, state: t.state, day });
+        break;
+      }
+      case "cancelTreaty": {
+        const t = treaties.find((x) => x.id === o.treatyId);
+        if (!t || (t.fromId !== o.polityId && t.toId !== o.polityId) || (t.state !== "active" && t.state !== "proposed")) return "noTreaty";
+        endTreaty(t, "cancelled", day);
+        break;
+      }
+      case "buildInLot":
+      case "demolish":
+      case "setMethod": {
+        const slot = slotFor(o.settlementId);
+        if (slot < 0 || st.pol[slot] !== o.polityId) return "notYours";
+        const s = d.settlement(o.settlementId);
+        const lots = s ? LOTS_BY_STAGE[Math.max(0, Math.min(4, s.stage))] : 0;
+        if (!(o.lot >= 0 && o.lot < lots) || (o.lot | 0) !== o.lot) return "noLot";
+        if (!lotOrder) return "notImplemented";
+        const res = lotOrder(st, slot, o, day, source);
+        if (res) return res;
+        break;
+      }
+    }
+    stats.ordersApplied++;
+    citiesSentDay = -1000;
+    return null;
+  }
+
+  /** Lot orders (econ-core construction.ts installs this). */
+  let coreHook: EconCoreHook | null = null;
+  let tierPlayer = -1;
+  let coreMsAcc = 0;
+  let coreMs = 0;
+  let lotOrder: ((st: EconState, slot: number, o: EconOrder, day: number, source: "player" | "ai") => OrderRejectReason | null) | null = null;
+  /** AI economy (ai/economy.ts installs this through setAi). */
+  let aiHook: ((p: PolityId, day: number) => void) | null = null;
+
+  // ---- LOD (§9) ----
+  function recomputeTiers(): void {
+    const d = deps!;
+    const player = d.playerPolity();
+    for (const r of realmList) r.tier = 0;
+    if (player) {
+      const pr = realms.get(player);
+      // Tier 2 = the player's own realm: econ-core (lots, deposits, Idea methods) runs only there (perf).
+      if (pr) pr.tier = 2;
+      const cap = d.settlement(d.capitalOf(player));
+      if (cap)
+        for (const r of realmList) {
+          if (r.tier) continue;
+          const c = d.settlement(d.capitalOf(r.id));
+          if (c && kmBetween(cap.lon, cap.lat, c.lon, c.lat) <= 1500) r.tier = 1;
+        }
+      for (const t of treaties) if (t.state === "active") realmOf(t.fromId).tier = realmOf(t.toId).tier = 1;
+    } else {
+      // Spectator: the 20 most populous realms in full detail.
+      const top = realmList.slice().sort((a, b) => b.pop - a.pop || a.id - b.id);
+      for (let i = 0; i < Math.min(20, top.length); i++) top[i].tier = 1;
+    }
+  }
+
+  // ---- snapshot ----
+  function snapshot(viewer: PolityId, day: number): EconSnapshot | null {
+    const d = deps;
+    if (!d) return null;
+    const r = viewer ? realms.get(viewer) ?? null : null;
+    const G = GOOD_COUNT;
+    const feiras: FeiraView[] = [];
+    const flows: EconSnapshot["flows"] = [];
+    if (r) {
+      const capId = d.capitalOf(viewer);
+      const cap = d.settlement(capId);
+      feiras.push({
+        id: 1,
+        name: `Feira de ${d.settlementName ? d.settlementName(capId) : "capital"}`,
+        hubSettlementId: capId,
+        lon: cap ? cap.lon : 0,
+        lat: cap ? cap.lat : 0,
+        polityId: viewer,
+        members: 0,
+        color: 0xc9a14a,
+        price: new Float32Array(r.price),
+        supply: new Float32Array(r.sup),
+        demand: new Float32Array(r.dem),
+      });
+      // Treaty flows (golden dotted lines on the map).
+      for (const t of treaties) {
+        if (t.state !== "active" || (t.fromId !== viewer && t.toId !== viewer)) continue;
+        const a = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.fromId : t.toId));
+        const b = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.toId : t.fromId));
+        if (a && b) flows.push({ fromLon: a.lon, fromLat: a.lat, toLon: b.lon, toLat: b.lat, good: t.terms.good, qty: t.lastShipped, kind: "tratado", blocked: false });
+      }
+    }
+    let cities: CityEconView[] | null = null;
+    if (r && day - citiesSentDay >= 10) {
+      citiesSentDay = day;
+      cities = [];
+      for (let slot = 0; slot < st.n; slot++) {
+        if (st.sid[slot] < 0 || st.pol[slot] !== viewer) continue;
+        const id = st.sid[slot];
+        const s = d.settlement(id);
+        if (!s) continue;
+        const lotsMax = LOTS_BY_STAGE[Math.max(0, Math.min(4, s.stage))];
+        const lots: LotView[] = [];
+        for (let l = 0; l < lotsMax; l++) {
+          const i = slot * MAX_LOTS + l;
+          lots.push({
+            lot: l,
+            building: st.lotBuilding[i],
+            level: st.lotLevel[i],
+            method: st.lotMethod[i],
+            depositId: st.lotDeposit[i],
+            staff: st.lotStaff[i],
+            eff: st.lotEff[i],
+            profit: st.lotProfit[i],
+            progress: st.lotBuild[i] > 0 ? 0 : 1,
+            owner: (st.lotOwner[i] as 0 | 1 | 2) ?? 0,
+            methodsMask: coreHook && st.lotBuilding[i] >= 0 ? coreHook.methodsMask(viewer, st.lotBuilding[i]) : 0,
+          });
+        }
+        cities.push({
+          settlementId: id,
+          name: d.settlementName ? d.settlementName(id) : "",
+          feira: st.feira[slot] || 1,
+          lots,
+          lotsMax,
+          stock: st.stock.slice(slot * G, slot * G + G),
+          produced: st.produced.slice(slot * G, slot * G + G),
+          consumed: st.consumed.slice(slot * G, slot * G + G),
+          strataPop: [s.pop * st.strataShare[slot * 3], s.pop * st.strataShare[slot * 3 + 1], s.pop * st.strataShare[slot * 3 + 2]],
+          sol: [st.sol[slot * 3], st.sol[slot * 3 + 1], st.sol[slot * 3 + 2]],
+          wage: [st.wage[slot * 3], st.wage[slot * 3 + 1], st.wage[slot * 3 + 2]],
+          employed: [st.employed[slot * 3], st.employed[slot * 3 + 1], st.employed[slot * 3 + 2]],
+          instrucao: st.instrucao[slot],
+          obraCap: st.obraCap[slot],
+          area: coreHook ? coreHook.area(slot) : [],
+          deposits: coreHook ? coreHook.slotDeposits(slot) : [],
+        });
+        if (cities.length >= 400) break;
+      }
+    }
+    let history: EconHistory | null = null;
+    if (r && histDirty && hist.owner === viewer) {
+      histDirty = false;
+      history = historyView();
+    }
+    let map: EconMapScalars | null = null;
+    if (mapDirty) {
+      mapDirty = false;
+      map = mapScalars();
+    }
+    const tv: TreatyView[] = [];
+    if (viewer)
+      for (const t of treaties) {
+        if (t.fromId !== viewer && t.toId !== viewer) continue;
+        if (t.state !== "active" && t.state !== "proposed" && day - t.startDay > 360 * 3) continue;
+        tv.push({
+          id: t.id,
+          fromId: t.fromId,
+          fromName: d.polityName ? d.polityName(t.fromId) : "",
+          toId: t.toId,
+          toName: d.polityName ? d.polityName(t.toId) : "",
+          terms: { ...t.terms },
+          state: t.state,
+          startDay: t.startDay,
+          monthsDone: t.monthsDone,
+          lastShipped: t.lastShipped,
+          awaitingPlayer: t.awaitingPlayer,
+          expiresDay: t.state === "proposed" ? t.proposedDay + 60 : t.startDay + t.terms.months * ECON_CYCLE_DAYS,
+        });
+      }
+    return {
+      polityId: viewer,
+      month: Math.floor(day / ECON_CYCLE_DAYS),
+      treasury: r ? d.treasury(viewer) : 0,
+      budget: r ? structuredBudget(r.budget, d.treasury(viewer)) : null,
+      taxes: r ? { goodRate: new Int16Array(r.goodTax), stratum: [r.stratumTax[0], r.stratumTax[1], r.stratumTax[2]], tariff: r.tariff, production: r.prodTax } : null,
+      stock: r ? new Float32Array(r.stock) : new Float32Array(G),
+      produced: r ? new Float32Array(r.prod) : new Float32Array(G),
+      consumed: r ? new Float32Array(r.cons) : new Float32Array(G),
+      strataPop: r ? [r.strataPop[0], r.strataPop[1], r.strataPop[2]] : [0, 0, 0],
+      sol: r ? [r.sol[0], r.sol[1], r.sol[2]] : [0, 0, 0],
+      instrucao: r ? r.instr : 0,
+      armySupply: r ? r.armySupply : 1,
+      feiras,
+      cities,
+      deposits: coreHook ? coreHook.depositViews(viewer, day) : null,
+      flows,
+      treaties: tv,
+      history,
+      map,
+      unlocked: [],
+      msPerDay: perfMs,
+    };
+  }
+  function structuredBudget(b: BudgetView, treasury: number): BudgetView {
+    return { income: { ...b.income }, expense: { ...b.expense }, treasury, net: b.net };
+  }
+  function historyView(): EconHistory {
+    const h = hist;
+    const n = h.n;
+    const G = GOOD_COUNT;
+    const start = n < HISTORY_MONTHS ? 0 : h.head;
+    const out: EconHistory = {
+      n,
+      day: new Int32Array(n),
+      treasury: new Float32Array(n),
+      income: new Float32Array(n),
+      expense: new Float32Array(n),
+      strataPop: new Float32Array(n * 3),
+      sol: new Float32Array(n * 3),
+      instrucao: new Float32Array(n),
+      armySupply: new Float32Array(n),
+      price: new Float32Array(n * G),
+      produced: new Float32Array(n * G),
+      consumed: new Float32Array(n * G),
+      stock: new Float32Array(n * G),
+    };
+    for (let j = 0; j < n; j++) {
+      const i = (start + j) % HISTORY_MONTHS;
+      out.day[j] = h.day[i];
+      out.treasury[j] = h.treasury[i];
+      out.income[j] = h.income[i];
+      out.expense[j] = h.expense[i];
+      out.instrucao[j] = h.instrucao[i];
+      out.armySupply[j] = h.armySupply[i];
+      for (let c = 0; c < 3; c++) {
+        out.strataPop[j * 3 + c] = h.strataPop[i * 3 + c];
+        out.sol[j * 3 + c] = h.sol[i * 3 + c];
+      }
+      out.price.set(h.price.subarray(i * G, i * G + G), j * G);
+      out.produced.set(h.produced.subarray(i * G, i * G + G), j * G);
+      out.consumed.set(h.consumed.subarray(i * G, i * G + G), j * G);
+      out.stock.set(h.stock.subarray(i * G, i * G + G), j * G);
+    }
+    return out;
+  }
+  function mapScalars(): EconMapScalars {
+    let n = 0;
+    for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0) n++;
+    const order = new Int32Array(n);
+    n = 0;
+    for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0) order[n++] = i;
+    order.sort((a, b) => st.sid[a] - st.sid[b]);
+    const ids = new Uint32Array(n);
+    const sol = new Float32Array(n);
+    const instr = new Float32Array(n);
+    const feira = new Uint16Array(n);
+    for (let j = 0; j < n; j++) {
+      const s = order[j];
+      ids[j] = st.sid[s];
+      const o = s * 3;
+      sol[j] = st.sol[o] * st.strataShare[o] + st.sol[o + 1] * st.strataShare[o + 1] + st.sol[o + 2] * st.strataShare[o + 2];
+      instr[j] = st.instrucao[s];
+      feira[j] = st.feira[s];
+    }
+    return { ids, sol, instrucao: instr, feira, feiraColor: new Uint32Array([0, 0xc9a14a]) };
+  }
+
+  // ---- checksum / codec ----
+  function checksum(h: number = 0x811c9dc5): number {
+    h = fnv(h, st.n);
+    const G = GOOD_COUNT;
+    for (let i = 0; i < st.n; i++) {
+      if (st.sid[i] < 0) continue;
+      h = fnv(h, st.sid[i]);
+      h = fnv(h, st.pol[i]);
+      let s = 0;
+      for (let g = 0; g < G; g++) s += st.stock[i * G + g] * (g + 1);
+      h = fnv(h, Math.round(s * 16));
+      h = fnv(h, Math.round(st.sol[i * 3] * 256));
+      h = fnv(h, Math.round(st.instrucao[i] * 4096));
+    }
+    for (const r of realmList) {
+      h = fnv(h, r.id);
+      let s = 0;
+      for (let g = 0; g < G; g++) s += r.price[g] * (g + 1) + r.goodTax[g];
+      h = fnv(h, Math.round(s * 64));
+      h = fnv(h, Math.round(r.armySupply * 4096));
+      h = fnv(h, r.stratumTax[0] + r.stratumTax[1] * 8 + r.stratumTax[2] * 64);
+    }
+    for (const t of treaties) h = fnv(fnv(h, t.id), t.monthsDone + (t.state === "active" ? 1000 : 0));
+    if (coreHook) h = fnv(h, coreHook.checksum());
+    return h >>> 0;
+  }
+
+  const SLOT_ARRAYS = (s: EconState) =>
+    [s.sid, s.pol, s.stock, s.produced, s.consumed, new Uint8Array(s.lotBuilding.buffer, s.lotBuilding.byteOffset, s.lotBuilding.length), s.lotLevel, s.lotMethod, s.lotDeposit, s.lotStaff, s.lotEff, s.lotProfit, s.lotBuild, s.lotOwner, s.strataShare, s.sol, s.wage, s.savings, s.employed, s.instrucao, s.obraCap, s.feira, s.famine, s.mark] as const;
+
+  const codec: StateCodec = {
+    version: 1,
+    save(w: StateWriter) {
+      w.i32(st.cap);
+      w.i32(st.n);
+      w.i32(scanStamp);
+      w.i32(nextTreatyId);
+      w.i32(st.slotOf.length);
+      w.array(st.slotOf);
+      for (const a of SLOT_ARRAYS(st)) w.array(a);
+      w.i32(realmList.length);
+      for (const r of realmList) {
+        w.i32(r.id);
+        for (const a of [r.price, r.supCur, r.demCur, r.sup, r.dem, r.prodCur, r.consCur, r.prod, r.cons, r.stock, r.stockCur]) w.array(a);
+        w.array(new Int32Array(r.goodTax));
+        w.array(r.stratumTax);
+        w.i32(r.tariff);
+        w.i32(r.prodTax);
+        w.array(r.armyNeed);
+        w.array(r.armyGot);
+        w.f64(r.armySupply);
+        w.f64(r.armyPerKPop);
+        for (const a of [r.strataPopCur, r.solPopCur, r.strataPop, r.sol]) w.array(a);
+        w.f64(r.instrCur);
+        w.f64(r.instr);
+        w.f64(r.pop);
+        w.f64(r.headCur);
+        w.f64(r.goodsCur);
+        w.f64(r.prodTaxCur);
+        w.f64(r.subsCur);
+        w.array(new Int32Array(r.evtYear));
+        w.i32(r.seen);
+        w.u8(r.tier);
+        w.i32(r.lastMonth);
+        w.i32(r.aiCooldown);
+        w.f64(r.ideaMul);
+        w.str(JSON.stringify(r.budget));
+      }
+      w.str(JSON.stringify(treaties));
+      w.i32(hist.owner);
+      w.i32(hist.n);
+      w.i32(hist.head);
+      for (const a of [hist.day, hist.treasury, hist.income, hist.expense, hist.strataPop, hist.sol, hist.instrucao, hist.armySupply, hist.price, hist.produced, hist.consumed, hist.stock]) w.array(a);
+      w.u8(coreHook ? 1 : 0);
+      if (coreHook) coreHook.codec.save(w);
+    },
+    load(rd: StateReader) {
+      const cap = rd.i32();
+      const fresh = allocState(cap, null);
+      fresh.n = rd.i32();
+      scanStamp = rd.i32();
+      nextTreatyId = rd.i32();
+      st = fresh;
+      st.slotOf = new Int32Array(rd.i32());
+      rd.arrayInto(st.slotOf);
+      for (const a of SLOT_ARRAYS(st)) rd.arrayInto(a);
+      realms.clear();
+      realmList = [];
+      const nr = rd.i32();
+      for (let k = 0; k < nr; k++) {
+        const r = realmOf(rd.i32());
+        for (const a of [r.price, r.supCur, r.demCur, r.sup, r.dem, r.prodCur, r.consCur, r.prod, r.cons, r.stock, r.stockCur]) rd.arrayInto(a);
+        const gt = new Int32Array(GOOD_COUNT);
+        rd.arrayInto(gt);
+        r.goodTax.set(gt);
+        rd.arrayInto(r.stratumTax);
+        r.tariff = rd.i32();
+        r.prodTax = rd.i32();
+        rd.arrayInto(r.armyNeed);
+        rd.arrayInto(r.armyGot);
+        r.armySupply = rd.f64();
+        r.armyPerKPop = rd.f64();
+        for (const a of [r.strataPopCur, r.solPopCur, r.strataPop, r.sol]) rd.arrayInto(a);
+        r.instrCur = rd.f64();
+        r.instr = rd.f64();
+        r.pop = rd.f64();
+        r.headCur = rd.f64();
+        r.goodsCur = rd.f64();
+        r.prodTaxCur = rd.f64();
+        r.subsCur = rd.f64();
+        const ey = new Int32Array(EVT_TYPES);
+        rd.arrayInto(ey);
+        r.evtYear.set(ey);
+        r.seen = rd.i32();
+        r.tier = rd.u8();
+        r.lastMonth = rd.i32();
+        r.aiCooldown = rd.i32();
+        r.ideaMul = rd.f64();
+        r.budget = JSON.parse(rd.str()) as BudgetView;
+      }
+      treaties = JSON.parse(rd.str()) as Treaty[];
+      hist = newHistory();
+      hist.owner = rd.i32();
+      hist.n = rd.i32();
+      hist.head = rd.i32();
+      for (const a of [hist.day, hist.treasury, hist.income, hist.expense, hist.strataPop, hist.sol, hist.instrucao, hist.armySupply, hist.price, hist.produced, hist.consumed, hist.stock]) rd.arrayInto(a);
+      if (rd.u8() === 1 && coreHook) coreHook.codec.load(rd);
+      events = [];
+      freeHint = 0;
+      histDirty = mapDirty = true;
+      citiesSentDay = -1000;
+    },
+  };
+  // ---- api ----
+  const api = {
+    codec,
+    state: () => st,
+    stats,
+    init(dp: EconomyDeps) {
+      deps = dp as EconomyDepsExt;
+      reconcile(0);
+    },
+    daily(day: number) {
+      if (!deps) return;
+      const t0 = now();
+      lastDay = day;
+      const slot = day % ECON_CYCLE_DAYS;
+      if (slot === 0) reconcile(day);
+      const d = deps;
+      // A new dynasty (logged order: deterministic) gets its full-detail tiers at once, not at the next yearly.
+      const pl = d.playerPolity();
+      if (pl !== tierPlayer) {
+        tierPlayer = pl;
+        if (pl) recomputeTiers();
+      }
+      // Settlements on this slot.
+      for (let i = slot; i < st.n; i += ECON_CYCLE_DAYS) {
+        const id = st.sid[i];
+        if (id < 0) continue;
+        const s = d.settlement(id);
+        if (!s) continue;
+        const r = realms.get(st.pol[i]) ?? realmOf(st.pol[i]);
+        settlementMonth(i, s, r, day);
+      }
+      // Realms on this slot (+ their treaties).
+      for (let k = 0; k < realmList.length; k++) {
+        const r = realmList[k];
+        if (r.id % ECON_CYCLE_DAYS !== slot) continue;
+        realmMonth(r, day);
+      }
+      for (let k = 0; k < treaties.length; k++) if (treaties[k].id % ECON_CYCLE_DAYS === slot) treatyMonth(treaties[k], day);
+      const ms = now() - t0;
+      perfMs = perfMs ? perfMs * 0.995 + ms * 0.005 : ms;
+      coreMs = coreMs ? coreMs * 0.995 + coreMsAcc * 0.005 : coreMsAcc;
+      coreMsAcc = 0;
+    },
+    yearly(_yearAS: number, _day: number) {
+      if (!deps) return;
+      recomputeTiers();
+      // Drop dead realms and old closed treaties (compaction, deterministic order kept).
+      const live = new Set<number>();
+      for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0) live.add(st.pol[i]);
+      const keep: Realm[] = [];
+      for (const r of realmList) {
+        if (live.has(r.id)) keep.push(r);
+        else realms.delete(r.id);
+      }
+      realmList = keep;
+      treaties = treaties.filter((t) => t.state === "active" || t.state === "proposed" || lastDay - t.startDay < 360 * 5);
+    },
+    onSettlementFounded(id: SettlementId) {
+      const s = deps?.settlement(id);
+      if (s && slotFor(id) < 0) addSlot(s);
+    },
+    onSettlementRemoved(id: SettlementId) {
+      const slot = slotFor(id);
+      if (slot >= 0) freeSlot(slot);
+    },
+    onSettlementTransferred(id: SettlementId, from: PolityId, to: PolityId) {
+      const slot = slotFor(id);
+      if (slot >= 0) transfer(slot, from, to, lastDay);
+    },
+    applyOrder,
+    armySupply: (p: PolityId) => realms.get(p)?.armySupply ?? 1,
+    armyQualityMul: (p: PolityId) => 0.7 + 0.3 * (realms.get(p)?.armySupply ?? 1),
+    templeFe: (id: SettlementId) => {
+      const slot = coreHook ? slotFor(id) : -1;
+      return slot >= 0 && coreHook ? coreHook.templeFe(slot) : 0;
+    },
+    snapshot,
+    drainEvents() {
+      if (coreHook) {
+        const ce = coreHook.drainEvents();
+        for (let i = 0; i < ce.length; i++) events.push(ce[i]);
+      }
+      if (!events.length) return events;
+      const e = events;
+      events = [];
+      return e;
+    },
+    checksum: () => checksum(),
+    perfMsPerDay: () => perfMs,
+    /** Part of perfMsPerDay spent in econ-core (full-detail settlements). */
+    coreMsPerDay: () => coreMs,
+    /** Install econ-core (wire.ts). Must run before a checkpoint restore. */
+    installCore(h: EconCoreHook | null) {
+      coreHook = h;
+    },
+    realmPrice: (p: PolityId, g: GoodId) => realms.get(p)?.price[g] ?? BASE_PRICE[g],
+    realmTotals(p: PolityId) {
+      const r = realms.get(p);
+      return r ? { prod: r.prod, cons: r.cons, stock: r.stock, price: r.price, budget: r.budget, tier: r.tier } : null;
+    },
+    onRecruit(p: PolityId, men: number) {
+      const slot = capitalSlot(p);
+      if (slot < 0) return;
+      const k = men / 1000;
+      const G = GOOD_COUNT;
+      st.stock[slot * G + GOOD.armas] = Math.max(0, st.stock[slot * G + GOOD.armas] - k);
+      st.stock[slot * G + GOOD.tecidos] = Math.max(0, st.stock[slot * G + GOOD.tecidos] - 0.5 * k);
+    },
+    /** Installers for the parts that land later (ai/economy.ts, construction.ts). */
+    setAi(fn: ((p: PolityId, day: number) => void) | null) {
+      aiHook = fn;
+    },
+    setLotOrder(fn: typeof lotOrder) {
+      lotOrder = fn;
+    },
+    realmView(p: PolityId) {
+      return realms.get(p) ?? null;
+    },
+  };
+  const checked: EconomyApi = api;
+  void checked;
+  return api;
+}
+
+export type EconomyImpl = ReturnType<typeof createEconomy>;
+export type { Realm as EconRealm };

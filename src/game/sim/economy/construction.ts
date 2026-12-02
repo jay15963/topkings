@@ -1,0 +1,780 @@
+/**
+ * M4 econ-core — construction and the settlement month (docs/M4-SPEC.md §3, §4, §10):
+ *  - lot orders (buildInLot / demolish / setMethod) with validation → OrderRejectReason;
+ *  - construction queue per city: obra points/month = (20 + pop/1000 × 4) × (1 + 0.5 × tools) +
+ *    Estrada/obras bonus, spent on lots under construction in lot order; goods (pedra, madeira,
+ *    ferramentas) are paid when a level starts;
+ *  - organic investment: every 3rd month artesãos/letrados spend savings on the best-ROI workshop or
+ *    extraction (ROI ≥ 15 %), and switch their lots (and AI crown lots) to the best unlocked method;
+ *  - runSlotMonth / coreDaily (standalone cadence) and `createCoreParts` (adapter for index.ts).
+ */
+import {
+  ECON_CYCLE_DAYS,
+  GOOD,
+  GOOD_COUNT,
+  MAX_LOTS,
+  STRATA_COUNT,
+  type EconOrder,
+  type EconSettlementView,
+  type EconomyDeps,
+} from "./types";
+import type { OrderRejectReason, StateCodec, StateReader, StateWriter } from "../types";
+import { BUILDINGS } from "./catalog";
+import {
+  LOT_OWNER_CROWN,
+  SCR_PRICE,
+  SLOT_DEPOSITS,
+  bestMethod,
+  cacheDeposits,
+  clearLot,
+  closeMonth,
+  coreTables,
+  createCore,
+  ensureFeira,
+  loadPrices,
+  lotsFor,
+  maxLevelAt,
+  methodMargin,
+  methodsMask,
+  produceSlot,
+  type EconCore,
+  type EconCoreCtx,
+  type EconFiscalPort,
+  type EconMarketPort,
+} from "./production";
+import { popsSlot } from "./pops";
+import { fnvWord, FNV_OFFSET } from "../world/math";
+
+const G = GOOD_COUNT;
+const L = MAX_LOTS;
+const S = STRATA_COUNT;
+/** Moedas per obra point when estimating an investment's cost (labour of the builders). */
+const OBRA_PRICE = 0.25;
+/** Minimum yearly ROI for organic investment. */
+const MIN_ROI = 0.15;
+/** Tools used by the builders per obra point (for the +50 % obra bonus). */
+const OBRA_TOOLS = 0.02;
+
+// ---------------------------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------------------------
+
+/** First eligible deposit within reach for building b (revealed, active, free, not exhausted). */
+export function pickDeposit(st: EconCore, slot: number, b: number, ideas: number, green: number, wanted: number): number {
+  const T = coreTables();
+  const mask = T.depositGoods[b];
+  if (mask === 0) return -1;
+  const o = slot * SLOT_DEPOSITS;
+  for (let i = 0; i < SLOT_DEPOSITS; i++) {
+    const d = st.slotDeps[o + i];
+    if (d < 0) continue;
+    if (wanted >= 0 && d !== wanted) continue;
+    const dep = st.deposits[d];
+    if (((mask >>> dep.good) & 1) === 0) continue;
+    if (dep.revealIdea) {
+      const ii = T.ideaIndex.get(dep.revealIdea);
+      if (ii !== undefined && ((ideas >>> ii) & 1) === 0) continue;
+    }
+    if (dep.needsGreen > 0 && green < dep.needsGreen) continue;
+    if (st.depReserve[d] === 0) continue;
+    const owner = st.depLot[d];
+    if (owner >= 0 && ((owner / L) | 0) !== slot) continue;
+    return d;
+  }
+  return -1;
+}
+
+/** Money value of one level's goods at current SCR_PRICE (+ obra labour estimate). */
+function levelCost(b: number): number {
+  const c = BUILDINGS[b].cost;
+  let v = c.obra * OBRA_PRICE;
+  for (const g of c.goods) v += g.qty * SCR_PRICE[g.good];
+  return v;
+}
+
+/** Take a level's goods from the stock/Feira; all-or-nothing (returns false and restores). */
+function payGoods(st: EconCore, slot: number, b: number, market: EconMarketPort): boolean {
+  const c = BUILDINGS[b].cost;
+  const go = slot * G;
+  const f = st.feira[slot];
+  let ok = true;
+  let i = 0;
+  for (; i < c.goods.length; i++) {
+    const g = c.goods[i];
+    const got = market.take(slot, f, g.good, g.qty);
+    st.consumedCur[go + g.good] += got;
+    if (got < g.qty - 1e-6) {
+      // Restore what this line and the previous ones took (into the own stock).
+      st.stock[go + g.good] += got;
+      st.consumedCur[go + g.good] -= got;
+      ok = false;
+      break;
+    }
+  }
+  if (!ok)
+    for (let j = 0; j < i; j++) {
+      const g = c.goods[j];
+      st.stock[go + g.good] += g.qty;
+      st.consumedCur[go + g.good] -= g.qty;
+    }
+  return ok;
+}
+
+/**
+ * Start a building (or +1 level of the same building) in a lot. `owner` 0 crown (paid by the Tesouro
+ * through fiscal.pay "obras"), 1/2 organic (paid from that stratum's savings). Prices must be loaded.
+ */
+export function startBuild(
+  st: EconCore,
+  slot: number,
+  s: EconSettlementView,
+  lot: number,
+  b: number,
+  depositId: number,
+  owner: number,
+  ctx: EconCoreCtx,
+): OrderRejectReason | null {
+  const T = coreTables();
+  if (b < 0 || b >= BUILDINGS.length) return "invalid";
+  const def = BUILDINGS[b];
+  if (lot < 0 || lot >= lotsFor(s.stage) || (lot | 0) !== lot) return "noLot";
+  if (s.stage < def.minStage) return "noLot";
+  if (def.coastal && ctx.deps.grid.coastKm[s.cell] > 15) return "noLot";
+  const ideas = ctx.deps.ideasMask(s.polity);
+  if (methodsMask(b, ideas, ctx.silenced) === 0) return "methodLocked";
+  const li = slot * L + lot;
+  const cur = st.lotBuilding[li];
+  let dep = -1;
+  if (cur >= 0) {
+    if (cur !== b) return "noLot";
+    if (st.lotBuild[li] > 0) return "noLot";
+    if (owner !== LOT_OWNER_CROWN && st.lotOwner[li] !== owner) return "noLot";
+    dep = st.lotDeposit[li];
+    if (st.lotLevel[li] >= maxLevelAt(st, slot, b, dep)) return "noLot";
+  } else {
+    if (T.depositGoods[b] !== 0) {
+      dep = pickDeposit(st, slot, b, ideas, ctx.deps.saharaGreen(), depositId >= 0 ? depositId : -1);
+      if (dep < 0) return "noDeposit";
+    } else if (T.areaKey[b] >= 0 && st.area[slot * 7 + T.areaKey[b]] === 0) return "noDeposit";
+    if (maxLevelAt(st, slot, b, dep) < 1) return "noDeposit";
+  }
+  // Money first (no goods moved when it fails).
+  let money = 0;
+  for (const g of def.cost.goods) money += g.qty * SCR_PRICE[g.good];
+  if (owner === LOT_OWNER_CROWN) {
+    if (ctx.deps.treasury(s.polity) < money) return "noWealth";
+  } else if (st.savings[slot * S + owner] < money) return "noWealth";
+  if (!payGoods(st, slot, b, ctx.market)) return "noGoods";
+  if (owner === LOT_OWNER_CROWN) ctx.fiscal.pay(s.polity, "obras", money);
+  else st.savings[slot * S + owner] -= money;
+  if (cur < 0) {
+    st.lotBuilding[li] = b;
+    st.lotLevel[li] = 0;
+    st.lotDeposit[li] = dep;
+    st.lotOwner[li] = owner;
+    st.lotProfit[li] = 0;
+    st.lotLoss[li] = 0;
+    const m = bestMethod(st, slot, b, dep, ideas, ctx.silenced, ctx.deps.grid, s.cell);
+    st.lotMethod[li] = m < 0 ? 0 : m;
+    if (dep >= 0) st.depLot[dep] = li;
+  }
+  st.lotBuild[li] = def.cost.obra > 0 ? def.cost.obra : 1;
+  return null;
+}
+
+/** Demolish a lot (no refund). */
+export function demolishLot(st: EconCore, slot: number, lot: number): OrderRejectReason | null {
+  const li = slot * L + lot;
+  if (st.lotBuilding[li] < 0) return "noLot";
+  clearLot(st, slot, lot);
+  return null;
+}
+
+export function setLotMethod(st: EconCore, slot: number, lot: number, m: number, ideas: number, silenced: boolean, grid: EconomyDeps["grid"], cell: number): OrderRejectReason | null {
+  const li = slot * L + lot;
+  const b = st.lotBuilding[li];
+  if (b < 0) return "noLot";
+  const def = BUILDINGS[b];
+  if (!(m >= 0 && m < def.methods.length) || (m | 0) !== m) return "invalid";
+  if (((methodsMask(b, ideas, silenced) >>> m) & 1) === 0) return "methodLocked";
+  if (def.methods[m].needsRiver && grid.river[cell] < 2) return "methodLocked";
+  st.lotMethod[li] = m;
+  return null;
+}
+
+/** Route a lot order (index.ts calls this through setLotOrder). Loads prices for the slot. */
+export function applyLotOrder(st: EconCore, slot: number, o: EconOrder, ctx: EconCoreCtx): OrderRejectReason | null {
+  if (o.kind !== "buildInLot" && o.kind !== "demolish" && o.kind !== "setMethod") return "invalid";
+  const s = ctx.deps.settlement(o.settlementId);
+  if (!s || s.polity !== o.polityId) return "notYours";
+  if (!(o.lot >= 0 && o.lot < lotsFor(s.stage)) || (o.lot | 0) !== o.lot) return "noLot";
+  loadPrices(st, slot, ctx.market);
+  if (o.kind === "demolish") return demolishLot(st, slot, o.lot);
+  if (o.kind === "setMethod") return setLotMethod(st, slot, o.lot, o.method, ctx.deps.ideasMask(s.polity), ctx.silenced, ctx.deps.grid, s.cell);
+  const b = BUILDINGS.findIndex((d) => d.key === o.buildingKey);
+  if (b < 0) return "invalid";
+  return startBuild(st, slot, s, o.lot, b, o.depositId ?? -1, LOT_OWNER_CROWN, ctx);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Construction progress
+// ---------------------------------------------------------------------------------------------
+
+export function constructSlot(st: EconCore, slot: number, s: EconSettlementView, ctx: EconCoreCtx, day: number): void {
+  const lo = slot * L;
+  let pending = 0;
+  for (let l = 0; l < L; l++) if (st.lotBuild[lo + l] > 0) pending++;
+  const base = 20 + (s.pop / 1000) * 4;
+  let toolsSat = 0;
+  if (pending > 0) {
+    const want = base * OBRA_TOOLS;
+    const got = ctx.market.take(slot, st.feira[slot], GOOD.ferramentas, want);
+    st.consumedCur[slot * G + GOOD.ferramentas] += got;
+    toolsSat = want > 0 ? got / want : 0;
+  }
+  let cap = base * (1 + 0.5 * toolsSat) + st.obraBonus[slot];
+  st.obraCap[slot] = cap;
+  if (pending === 0) return;
+  for (let l = 0; l < L && cap > 0; l++) {
+    const li = lo + l;
+    const left = st.lotBuild[li];
+    if (left <= 0) continue;
+    const use = left < cap ? left : cap;
+    cap -= use;
+    st.lotBuild[li] = left - use;
+    if (st.lotBuild[li] <= 1e-6) {
+      st.lotBuild[li] = 0;
+      st.lotLevel[li]++;
+      ctx.events.push({
+        type: "buildingDone",
+        polityId: s.polity,
+        settlementId: s.id,
+        building: st.lotBuilding[li],
+        level: st.lotLevel[li],
+        organic: st.lotOwner[li] !== LOT_OWNER_CROWN,
+        day,
+        lon: s.lon,
+        lat: s.lat,
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Organic investment + method upgrades
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Every 3rd month of the slot: (1) organic lots — and crown lots of AI realms — switch to the best
+ * unlocked method; (2) artesãos then letrados try to fund one level of the best-ROI workshop /
+ * extraction (new free lot or +1 level of a lot they own).
+ */
+export function investSlot(st: EconCore, slot: number, s: EconSettlementView, ideas: number, ctx: EconCoreCtx): void {
+  const T = coreTables();
+  const lo = slot * L;
+  const grid = ctx.deps.grid;
+  const isPlayer = s.polity === ctx.deps.playerPolity();
+  for (let l = 0; l < L; l++) {
+    const li = lo + l;
+    const b = st.lotBuilding[li];
+    if (b < 0 || st.lotLevel[li] === 0) continue;
+    if (st.lotOwner[li] === LOT_OWNER_CROWN && isPlayer) continue;
+    const m = bestMethod(st, slot, b, st.lotDeposit[li], ideas, ctx.silenced, grid, s.cell);
+    if (m >= 0) st.lotMethod[li] = m;
+  }
+  const nLots = lotsFor(s.stage);
+  let freeLot = -1;
+  for (let l = 0; l < nLots; l++)
+    if (st.lotBuilding[lo + l] < 0) {
+      freeLot = l;
+      break;
+    }
+  const green = ctx.deps.saharaGreen();
+  for (let owner = 1; owner <= 2; owner++) {
+    const savings = st.savings[slot * S + owner];
+    if (savings <= 0) continue;
+    let bestRoi = MIN_ROI;
+    let bestB = -1;
+    let bestLot = -1;
+    let bestDep = -1;
+    for (let b = 0; b < BUILDINGS.length; b++) {
+      if (T.kind[b] === 2) continue;
+      const def = BUILDINGS[b];
+      if (s.stage < def.minStage) continue;
+      if (def.coastal && grid.coastKm[s.cell] > 15) continue;
+      const mask = methodsMask(b, ideas, ctx.silenced);
+      if (mask === 0) continue;
+      // Placement: a lot this owner already has with b, else the first free lot.
+      let lot = -1;
+      let dep = -1;
+      for (let l = 0; l < nLots; l++) {
+        const li = lo + l;
+        if (st.lotBuilding[li] === b && st.lotOwner[li] === owner && st.lotBuild[li] <= 0 && st.lotLevel[li] < maxLevelAt(st, slot, b, st.lotDeposit[li])) {
+          lot = l;
+          dep = st.lotDeposit[li];
+          break;
+        }
+      }
+      if (lot < 0) {
+        if (freeLot < 0) continue;
+        if (T.depositGoods[b] !== 0) {
+          dep = pickDeposit(st, slot, b, ideas, green, -1);
+          if (dep < 0) continue;
+        } else if (T.areaKey[b] >= 0 && st.area[slot * 7 + T.areaKey[b]] === 0) continue;
+        if (maxLevelAt(st, slot, b, dep) < 1) continue;
+        lot = freeLot;
+      }
+      const m = bestMethod(st, slot, b, dep, ideas, ctx.silenced, grid, s.cell);
+      if (m < 0) continue;
+      const cost = levelCost(b);
+      if (cost <= 0 || cost > savings) continue;
+      const mm = methodMargin(st, slot, b, m, dep, ideas, ctx.silenced);
+      // Inputs must actually be on hand (own stock + last month's local output, any substitute).
+      const md = def.methods[m];
+      let avail = 1;
+      const go = slot * G;
+      for (let ii = 0; ii < md.inputs.length; ii++) {
+        const inp = md.inputs[ii];
+        let have = st.stock[go + inp.good] + st.produced[go + inp.good];
+        if (inp.alt) for (let j = 0; j < inp.alt.length; j++) have += st.stock[go + inp.alt[j]] + st.produced[go + inp.alt[j]];
+        const a = have / (inp.qty * 3);
+        if (a < avail) avail = a;
+      }
+      if (avail <= 0.05) continue;
+      const roi = ((mm.revenue * avail - mm.cost) * 12) / cost;
+      if (roi > bestRoi) {
+        bestRoi = roi;
+        bestB = b;
+        bestLot = lot;
+        bestDep = dep;
+      }
+    }
+    if (bestB >= 0) {
+      const r = startBuild(st, slot, s, bestLot, bestB, bestDep, owner, ctx);
+      if (r === null && st.lotBuilding[lo + bestLot] === bestB && freeLot === bestLot) {
+        freeLot = -1;
+        for (let l = 0; l < nLots; l++)
+          if (st.lotBuilding[lo + l] < 0) {
+            freeLot = l;
+            break;
+          }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settlement month and standalone cadence
+// ---------------------------------------------------------------------------------------------
+
+/** One settlement's economic month: production → strata → construction → investment → close. */
+export function runSlotMonth(st: EconCore, slot: number, s: EconSettlementView, ctx: EconCoreCtx, day: number): void {
+  if (s.polity !== st.polity[slot]) st.polity[slot] = s.polity;
+  const ideas = ctx.deps.ideasMask(s.polity);
+  loadPrices(st, slot, ctx.market);
+  produceSlot(st, slot, s, ideas, ctx, day);
+  popsSlot(st, slot, s, ctx, day);
+  constructSlot(st, slot, s, ctx, day);
+  const mo = st.months[slot];
+  if (mo % 3 === slot % 3) investSlot(st, slot, s, ideas, ctx);
+  st.months[slot] = (mo + 1) & 0xffff;
+  st.lastSlotDay[slot] = day;
+  closeMonth(st, slot);
+}
+
+/** Standalone daily step: slots with slot % 30 === day % 30. */
+export function coreDaily(st: EconCore, day: number, ctx: EconCoreCtx): void {
+  for (let slot = day % ECON_CYCLE_DAYS; slot < st.count; slot += ECON_CYCLE_DAYS) {
+    const id = st.slotId[slot];
+    if (id < 0) continue;
+    const s = ctx.deps.settlement(id);
+    if (!s) continue;
+    runSlotMonth(st, slot, s, ctx, day);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Adapter for index.ts (econ-integration): EconParts.settlementMonth + setLotOrder
+// ---------------------------------------------------------------------------------------------
+
+/** The fields of index.ts EconState that econ-core aliases (same SoA layout from types.ts). */
+export interface HostSlots {
+  cap: number;
+  n: number;
+  slotOf: Int32Array;
+  sid: Int32Array;
+  pol: Int32Array;
+  stock: Float32Array;
+  produced: Float32Array;
+  consumed: Float32Array;
+  lotBuilding: Int8Array;
+  lotLevel: Uint8Array;
+  lotMethod: Uint8Array;
+  lotDeposit: Int32Array;
+  lotStaff: Float32Array;
+  lotEff: Float32Array;
+  lotProfit: Float32Array;
+  lotBuild: Float32Array;
+  lotOwner: Uint8Array;
+  strataShare: Float32Array;
+  sol: Float32Array;
+  wage: Float32Array;
+  savings: Float32Array;
+  employed: Float32Array;
+  instrucao: Float32Array;
+  obraCap: Float32Array;
+  feira: Uint16Array;
+  famine: Uint8Array;
+}
+
+/** The realm ledger fields of index.ts Realm the adapter feeds (virtual Feira + budget accumulators). */
+export interface HostRealm {
+  price: Float32Array;
+  supCur: Float32Array;
+  demCur: Float32Array;
+  prodCur: Float32Array;
+  consCur: Float32Array;
+  stockCur: Float32Array;
+  goodTax: Int16Array;
+  stratumTax: Uint8Array;
+  prodTax: number;
+  headCur: number;
+  goodsCur: number;
+  prodTaxCur: number;
+  subsCur: number;
+  armyNeed: Float32Array;
+  armyGot: Float32Array;
+  armyPerKPop: number;
+  strataPopCur: Float32Array;
+  solPopCur: Float32Array;
+  instrCur: number;
+}
+
+const HEAD_TAX = [0, 0.05, 0.1, 0.2, 0.35];
+
+export interface CoreParts {
+  /** EconParts.settlementMonth. */
+  settlementMonth(host: HostSlots, slot: number, s: EconSettlementView, realm: HostRealm, day: number): void;
+  /** For setLotOrder(...). */
+  lotOrder(host: HostSlots, slot: number, o: EconOrder, day: number, source: "player" | "ai"): OrderRejectReason | null;
+  /** econ-core extras (area, lot loss, institutions, months, deposit reserves…): add to the economy codec/checksum. */
+  readonly codec: StateCodec;
+  checksum(): number;
+  /** Chronicle-bound events (buildingDone, workshopClosed, depositExhausted, famine). */
+  drainEvents(): import("./types").EconEvent[];
+  /** Internal core (aliased to the host arrays after the first call). */
+  core(): EconCore;
+  /** Fé / Lume / commerce outputs of institutions by slot (faith, Lume, trade capacity hooks). */
+  templeFe(slot: number): number;
+}
+
+/**
+ * Build the econ-core parts for createEconomy. `getDeps` returns the live deps (null before init);
+ * `deposits` the world's deposits (generateDeposits); `silenced` whether the Silêncio fell; `area`
+ * fills the 7 area potentials of a slot (econ-data areaPotentials) when a slot gets a new settlement.
+ * `army` = ARMY_NEED rows of index.ts ([good, qty per 1000 men]).
+ */
+export function createCoreParts(opts: {
+  getDeps: () => EconomyDeps | null;
+  deposits: () => import("./types").Deposit[];
+  silenced?: () => boolean;
+  area?: (s: EconSettlementView, out: Uint8Array, off: number) => void;
+  army?: readonly (readonly [number, number, number?])[];
+}): CoreParts {
+  const core = createCore(16);
+  let attachedDeposits: import("./types").Deposit[] | null = null;
+  /** Settlement id the extras of a slot belong to (−1 = none): detects slot reuse. */
+  let boundId = new Int32Array(16).fill(-1);
+  let realm: HostRealm | null = null;
+  let host: HostSlots | null = null;
+  const events: import("./types").EconEvent[] = [];
+  let deps: EconomyDeps | null = null;
+
+  const market: EconMarketPort = {
+    price: (_slot, _f, g) => (realm ? realm.price[g] : coreTables().basePrice[g]),
+    take(slot, _f, g, qty) {
+      if (realm) realm.demCur[g] += qty;
+      const i = slot * G + g;
+      const v = core.stock[i];
+      const got = v < qty ? (v > 0 ? v : 0) : qty;
+      core.stock[i] = v - got;
+      return got;
+    },
+    offer(_slot, _f, g, qty) {
+      if (realm) realm.supCur[g] += qty;
+    },
+  };
+  const fiscal: EconFiscalPort = {
+    headTaxRate: (_p, k) => (realm ? HEAD_TAX[realm.stratumTax[k]] ?? 0.1 : 0.1),
+    productionTaxRate: () => (realm ? realm.prodTax / 100 : 0.1),
+    goodRate: (_p, g) => (realm ? realm.goodTax[g] / 100 : 0),
+    collect(p, line, v) {
+      if (!realm || v <= 0) return;
+      if (line === "capitacao") realm.headCur += v;
+      else if (line === "bens") realm.goodsCur += v;
+      else if (line === "producao") realm.prodTaxCur += v;
+      else if (deps) deps.addTreasury(p, v);
+    },
+    pay(p, line, v) {
+      if (v <= 0) return 0;
+      if (line === "subsidios" && realm) {
+        realm.subsCur += v;
+        return v;
+      }
+      if (!deps) return 0;
+      const t = deps.treasury(p);
+      const paid = t > 0 ? Math.min(t, v) : 0;
+      if (paid > 0) deps.addTreasury(p, -paid);
+      return paid;
+    },
+  };
+  const ctx: EconCoreCtx = {
+    deps: null as unknown as EconomyDeps,
+    market,
+    fiscal,
+    events,
+    silenced: false,
+  };
+
+  function bind(h: HostSlots): void {
+    host = h;
+    const d = opts.deposits();
+    if (d !== attachedDeposits) {
+      attachedDeposits = d;
+      core.deposits = d;
+      if (core.depReserve.length !== d.length) {
+        core.depReserve = new Float64Array(d.length);
+        core.depLot = new Int32Array(d.length).fill(-1);
+        for (let i = 0; i < d.length; i++) core.depReserve[i] = d[i].reserve;
+      }
+    }
+    if (h.cap > core.cap) {
+      // Grow the extras (core-owned arrays) to the host capacity; the aliased ones are reassigned below.
+      const fresh = createCore(h.cap);
+      const keep = core;
+      const copy = <T extends Float32Array | Uint8Array | Uint16Array | Int32Array>(dst: T, src: T) => dst.set(src.subarray(0, Math.min(src.length, dst.length)) as never);
+      copy(fresh.producedCur, keep.producedCur);
+      copy(fresh.consumedCur, keep.consumedCur);
+      copy(fresh.area, keep.area);
+      copy(fresh.lotLoss, keep.lotLoss);
+      copy(fresh.income, keep.income);
+      copy(fresh.basketSat, keep.basketSat);
+      for (const k of ["instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume"] as const) copy(fresh[k], keep[k]);
+      copy(fresh.lastSlotDay, keep.lastSlotDay);
+      copy(fresh.months, keep.months);
+      copy(fresh.slotDeps, keep.slotDeps);
+      for (const k of ["producedCur", "consumedCur", "area", "lotLoss", "income", "basketSat", "instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume", "lastSlotDay", "months", "slotDeps"] as const)
+        (core as unknown as Record<string, unknown>)[k] = fresh[k];
+      core.cap = h.cap;
+      const nb = new Int32Array(h.cap).fill(-1);
+      nb.set(boundId.subarray(0, Math.min(boundId.length, h.cap)));
+      boundId = nb;
+    }
+    core.count = h.n;
+    core.slotOf = h.slotOf;
+    core.slotId = h.sid;
+    core.polity = h.pol;
+    core.stock = h.stock;
+    core.produced = h.produced;
+    core.consumed = h.consumed;
+    core.lotBuilding = h.lotBuilding;
+    core.lotLevel = h.lotLevel;
+    core.lotMethod = h.lotMethod;
+    core.lotDeposit = h.lotDeposit;
+    core.lotStaff = h.lotStaff;
+    core.lotEff = h.lotEff;
+    core.lotProfit = h.lotProfit;
+    core.lotBuild = h.lotBuild;
+    core.lotOwner = h.lotOwner;
+    core.strataShare = h.strataShare;
+    core.sol = h.sol;
+    core.wage = h.wage;
+    core.savings = h.savings;
+    core.employed = h.employed;
+    core.instrucao = h.instrucao;
+    core.obraCap = h.obraCap;
+    core.feira = h.feira;
+    core.famine = h.famine;
+  }
+
+  /** New occupant of a slot: reset the extras, area potentials, nearby deposits, starting farm. */
+  function adopt(slot: number, s: EconSettlementView): void {
+    boundId[slot] = s.id;
+    core.producedCur.fill(0, slot * G, slot * G + G);
+    core.consumedCur.fill(0, slot * G, slot * G + G);
+    core.lotLoss.fill(0, slot * L, slot * L + L);
+    core.income.fill(0, slot * S, slot * S + S);
+    core.basketSat.fill(0, slot * 9, slot * 9 + 9);
+    for (const k of ["instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume"] as const) core[k][slot] = 0;
+    core.months[slot] = 0;
+    core.area.fill(0, slot * 7, slot * 7 + 7);
+    if (opts.area) opts.area(s, core.area, slot * 7);
+    else defaultArea(deps!, s, core.area, slot * 7);
+    cacheDeposits(core, slot, s.lon, s.lat);
+    // Starting farm (crown) for villages with fields, if the host left the lots empty.
+    const lo = slot * L;
+    let any = false;
+    for (let l = 0; l < L; l++) if (core.lotBuilding[lo + l] >= 0) any = true;
+    if (!any && s.stage >= 1 && core.area[slot * 7] > 0) {
+      const fb = BUILDINGS.findIndex((b) => b.key === "fazenda");
+      if (fb >= 0) {
+        core.lotBuilding[lo] = fb;
+        core.lotLevel[lo] = 1;
+        core.lotMethod[lo] = 0;
+        core.lotOwner[lo] = LOT_OWNER_CROWN;
+        core.lotBuild[lo] = 0;
+      }
+    }
+  }
+
+  function prep(h: HostSlots, slot: number, s: EconSettlementView, r: HostRealm | null): boolean {
+    deps = opts.getDeps();
+    if (!deps) return false;
+    ctx.deps = deps;
+    ctx.silenced = opts.silenced ? opts.silenced() : false;
+    realm = r;
+    bind(h);
+    if (boundId[slot] !== s.id) adopt(slot, s);
+    return true;
+  }
+
+  return {
+    settlementMonth(h, slot, s, r, day) {
+      if (!prep(h, slot, s, r)) return;
+      const go = slot * G;
+      // Army draw (§8) before the baskets: this town's share of the realm's men.
+      const armyK = r.armyPerKPop * (s.pop / 1000);
+      if (armyK > 0 && opts.army)
+        for (let i = 0; i < opts.army.length; i++) {
+          const g = opts.army[i][0];
+          const q = opts.army[i][1] * armyK;
+          const v = core.stock[go + g];
+          const got = q < v ? q : v > 0 ? v : 0;
+          core.stock[go + g] = v - got;
+          core.consumedCur[go + g] += got;
+          r.armyNeed[i] += q;
+          r.armyGot[i] += got;
+          r.demCur[g] += q;
+        }
+      runSlotMonth(core, slot, s, ctx, day);
+      // Realm accumulators (index.ts closes them in the realm's slot).
+      for (let g = 0; g < G; g++) {
+        r.prodCur[g] += core.produced[go + g];
+        r.consCur[g] += core.consumed[go + g];
+        r.stockCur[g] += core.stock[go + g];
+      }
+      for (let k = 0; k < S; k++) {
+        const ppl = s.pop * core.strataShare[slot * S + k];
+        r.strataPopCur[k] += ppl;
+        r.solPopCur[k] += ppl * core.sol[slot * S + k];
+      }
+      r.instrCur += core.instrucao[slot] * s.pop;
+      realm = null;
+    },
+    lotOrder(h, slot, o, _day, _source) {
+      const d = opts.getDeps();
+      if (!d) return "invalid";
+      const s = d.settlement((o as { settlementId: number }).settlementId);
+      if (!s) return "notYours";
+      if (!prep(h, slot, s, null)) return "invalid";
+      return applyLotOrder(core, slot, o, ctx);
+    },
+    codec: {
+      version: 1,
+      save(w: StateWriter) {
+        w.i32(core.cap);
+        w.array(boundId);
+        w.array(core.producedCur);
+        w.array(core.consumedCur);
+        w.array(core.area);
+        w.array(core.lotLoss);
+        w.array(core.income);
+        w.array(core.basketSat);
+        for (const k of ["instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume"] as const) w.array(core[k]);
+        w.array(core.lastSlotDay);
+        w.array(core.months);
+        w.array(core.slotDeps);
+        w.i32(core.depReserve.length);
+        w.array(core.depReserve);
+        w.array(core.depLot);
+        w.i32(core.feiraBestSlot.length);
+        w.array(core.feiraBestSlot);
+        w.array(core.feiraBestSol);
+        w.array(core.feiraBestDay);
+      },
+      load(r: StateReader) {
+        const cap = r.i32();
+        const fresh = createCore(cap);
+        for (const k of ["producedCur", "consumedCur", "area", "lotLoss", "income", "basketSat", "instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume", "lastSlotDay", "months", "slotDeps"] as const)
+          (core as unknown as Record<string, unknown>)[k] = fresh[k];
+        core.cap = cap;
+        boundId = new Int32Array(cap);
+        r.arrayInto(boundId);
+        r.arrayInto(core.producedCur);
+        r.arrayInto(core.consumedCur);
+        r.arrayInto(core.area);
+        r.arrayInto(core.lotLoss);
+        r.arrayInto(core.income);
+        r.arrayInto(core.basketSat);
+        for (const k of ["instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume"] as const) r.arrayInto(core[k]);
+        r.arrayInto(core.lastSlotDay);
+        r.arrayInto(core.months);
+        r.arrayInto(core.slotDeps);
+        const nd = r.i32();
+        core.depReserve = new Float64Array(nd);
+        core.depLot = new Int32Array(nd);
+        r.arrayInto(core.depReserve);
+        r.arrayInto(core.depLot);
+        const d = opts.deposits();
+        attachedDeposits = d.length === nd ? d : null;
+        core.deposits = d;
+        const nf = r.i32();
+        core.feiraBestSlot = new Int32Array(nf);
+        core.feiraBestSol = new Float32Array(nf);
+        core.feiraBestDay = new Int32Array(nf);
+        r.arrayInto(core.feiraBestSlot);
+        r.arrayInto(core.feiraBestSol);
+        r.arrayInto(core.feiraBestDay);
+      },
+    },
+    checksum() {
+      let h = FNV_OFFSET;
+      const n = host ? host.n : 0;
+      for (let i = 0; i < n; i++) h = fnvWord(h, boundId[i]);
+      for (let i = 0; i < n * 7; i++) h = fnvWord(h, core.area[i]);
+      for (let i = 0; i < n * L; i++) h = fnvWord(h, core.lotLoss[i]);
+      for (let i = 0; i < n; i++) h = fnvWord(h, Math.round(core.instPts[i] * 4096) | 0);
+      for (let i = 0; i < n; i++) h = fnvWord(h, core.months[i]);
+      for (let i = 0; i < core.depReserve.length; i++) h = fnvWord(h, Math.round(core.depReserve[i]) | 0);
+      return h >>> 0;
+    },
+    drainEvents() {
+      if (events.length === 0) return EMPTY;
+      const out = events.slice();
+      events.length = 0;
+      return out;
+    },
+    core: () => core,
+    templeFe: (slot) => (slot >= 0 && slot < core.cap ? core.fe[slot] : 0),
+  };
+}
+const EMPTY: import("./types").EconEvent[] = [];
+
+/** Fallback area potentials from the settlement cell alone (when econ-data's areaPotentials isn't wired). */
+export function defaultArea(deps: EconomyDeps, s: EconSettlementView, out: Uint8Array, off: number): void {
+  const g = deps.grid;
+  const c = s.cell;
+  const to255 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255));
+  const moist = g.moisture[c] / 255;
+  const fert = g.fertility[c] ?? 0;
+  const slope = g.slope[c] / 255;
+  out[off] = to255(fert);
+  out[off + 1] = to255(moist >= 0.2 && moist <= 0.6 ? 0.8 * (1 - slope) : 0.2);
+  out[off + 2] = to255(g.tempC[c] >= 12 && g.tempC[c] <= 28 && moist >= 0.35 ? 0.7 : g.river[c] >= 3 ? 0.5 : 0);
+  out[off + 3] = to255(g.coastKm[c] <= 15 ? 1 : g.river[c] / 12);
+  out[off + 4] = to255(moist > 0.45 ? moist : moist * 0.5);
+  out[off + 5] = to255(slope * 2);
+  out[off + 6] = to255(g.river[c] >= 2 ? 0.8 : 0.1);
+}
+
+export { createCore, ensureFeira };
