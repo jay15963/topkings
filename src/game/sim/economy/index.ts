@@ -138,6 +138,22 @@ interface Realm {
   /** View only (not saved): subsidies asked for this month, and the share paid at the last realm month. */
   subsWantCur: number;
   subsPaid: number;
+  /**
+   * View only (not saved): Tesouro moves outside the lines since the last realm month (budget.extra):
+   * crown workshops' profit, loot, the realm's own orders; and the Tesouro after the last realm month
+   * (NaN = unknown: first month, a restore, or a realm the war module has not booked yet).
+   */
+  coroaCur: number;
+  saqueCur: number;
+  ordemCur: number;
+  tPrev: number;
+  /** budget.net without the extra lines (the saved value; codec bytes do not depend on the view). */
+  baseNet: number;
+  /**
+   * View only: tier the budget lines were booked under (−1 = none yet). A realm that just changed
+   * detail (e.g. chosen by the player: aggregated → econ-core) shows no lines until its first month.
+   */
+  bookTier: number;
   /** Last event year per type (rate limit). */
   evtYear: Int16Array;
   /** Bit g = good ever present in the realm (goodArrived). */
@@ -215,6 +231,12 @@ function newRealm(id: PolityId): Realm {
     corteCur: 0,
     subsWantCur: 0,
     subsPaid: 1,
+    coroaCur: 0,
+    saqueCur: 0,
+    ordemCur: 0,
+    tPrev: NaN,
+    baseNet: 0,
+    bookTier: -1,
     evtYear: new Int16Array(EVT_TYPES).fill(-32768),
     seen: 0,
     tier: 0,
@@ -233,6 +255,7 @@ function emptyBudget(): BudgetView {
   return {
     income: { capitacao: 0, comercio: 0, producao: 0, bens: 0, tratados: 0, terra: 0 },
     expense: { subsidios: 0, exercito: 0, obras: 0, tratados: 0, corte: 0 },
+    extra: { coroa: 0, saques: 0, ordens: 0, outras: 0 },
     treasury: 0,
     net: 0,
   };
@@ -302,6 +325,10 @@ export interface EconomyDepsExt extends EconomyDeps {
   settlementName?(id: SettlementId): string;
   /** Settlement loyalty 0..100 (AI temple/tax choices). */
   loyalty?(id: SettlementId): number;
+  /** True once the war module keeps books (a Tesouro) for the realm; before that treasury() reads 0. */
+  hasTreasury?(polity: PolityId): boolean;
+  /** Tesouro shown before the realm's first books (war/economy.ts START_RIQUEZA). */
+  startTreasury?: number;
 }
 
 /** Hook econ-core installs to replace the baseline settlement month (same slot arrays). */
@@ -695,7 +722,10 @@ export function createEconomy(parts: EconParts = {}) {
     }
     st.pol[slot] = to;
     slotsVer++;
-    if (loot > 0 && from !== to && from > 0) deps!.addTreasury(to, loot * 0.25);
+    if (loot > 0 && from !== to && from > 0) {
+      deps!.addTreasury(to, loot * 0.25);
+      rTo.saqueCur += loot * 0.25;
+    }
   }
 
   // ---- settlement month (baseline) ----
@@ -1070,7 +1100,26 @@ export function createEconomy(parts: EconParts = {}) {
     r.obrasCur = r.corteCur = 0;
     b.treasury = d.treasury(r.id);
     const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
-    b.net = inc - exp;
+    // Tesouro moves outside the lines (view only): crown workshops, loot, own orders, and the rest of
+    // the real change since the last realm month ("outras"), so the month's net is what the Tesouro did.
+    let x = b.extra;
+    if (!x) x = b.extra = { coroa: 0, saques: 0, ordens: 0, outras: 0 };
+    x.coroa = r.coroaCur / mo;
+    x.saques = r.saqueCur / mo;
+    x.ordens = r.ordemCur / mo;
+    r.coroaCur = r.saqueCur = r.ordemCur = 0;
+    const booked = inc - exp + x.coroa + x.saques - x.ordens;
+    const booksOpen = d.hasTreasury ? d.hasTreasury(r.id) : true;
+    let other = 0;
+    if (booksOpen && r.tPrev === r.tPrev) {
+      other = (b.treasury - r.tPrev) / mo - booked;
+      if (other < 0.05 && other > -0.05) other = 0;
+    }
+    x.outras = other;
+    r.tPrev = booksOpen ? b.treasury : NaN;
+    r.baseNet = inc - exp;
+    b.net = booked + other;
+    r.bookTier = r.tier;
     r.headCur = r.goodsCur = r.prodTaxCur = r.subsCur = 0;
     b.income.tratados = 0;
     b.expense.tratados = 0;
@@ -1225,6 +1274,7 @@ export function createEconomy(parts: EconParts = {}) {
         const amt = o.amount > 0 ? o.amount : -Math.min(-o.amount, st.savings[i]);
         st.savings[i] += amt;
         d.addTreasury(o.polityId, -amt);
+        realmOf(o.polityId).ordemCur += amt;
         break;
       }
       case "proposeTreaty": {
@@ -1486,8 +1536,8 @@ export function createEconomy(parts: EconParts = {}) {
     return {
       polityId: viewer,
       month: Math.floor(day / ECON_CYCLE_DAYS),
-      treasury: r ? d.treasury(viewer) : 0,
-      budget: r ? structuredBudget(r.budget, d.treasury(viewer)) : null,
+      treasury: r ? viewTreasury(viewer) : 0,
+      budget: r ? (r.bookTier === r.tier ? structuredBudget(r.budget, viewTreasury(viewer)) : { ...emptyBudget(), treasury: viewTreasury(viewer) }) : null,
       taxes: r ? taxView(r) : null,
       stock: r ? new Float32Array(r.stock) : new Float32Array(G),
       produced: r ? new Float32Array(r.prod) : new Float32Array(G),
@@ -1508,7 +1558,18 @@ export function createEconomy(parts: EconParts = {}) {
     };
   }
   function structuredBudget(b: BudgetView, treasury: number): BudgetView {
-    return { income: { ...b.income }, expense: { ...b.expense }, treasury, net: b.net };
+    const x = b.extra;
+    return { income: { ...b.income }, expense: { ...b.expense }, extra: x ? { ...x } : { coroa: 0, saques: 0, ordens: 0, outras: 0 }, treasury, net: b.net };
+  }
+  function savedBudget(r: Realm): Omit<BudgetView, "extra"> {
+    const b = r.budget;
+    return { income: b.income, expense: b.expense, treasury: b.treasury, net: r.baseNet };
+  }
+  /** Tesouro for the view: before the war module opens the realm's books it holds its starting Riqueza. */
+  function viewTreasury(p: PolityId): number {
+    const d = deps!;
+    if (d.hasTreasury && !d.hasTreasury(p)) return d.startTreasury ?? 0;
+    return d.treasury(p);
   }
   function historyView(): EconHistory {
     const h = hist;
@@ -1651,7 +1712,8 @@ export function createEconomy(parts: EconParts = {}) {
         // v4: the court share (realmMonth) reads this month's obras/corte already paid, so they are state.
         w.f64(r.obrasCur);
         w.f64(r.corteCur);
-        w.str(JSON.stringify(r.budget));
+        // budget.extra is view only (it reads unsaved month accumulators): saved without it, net without it.
+        w.str(JSON.stringify(savedBudget(r)));
       }
       w.str(JSON.stringify(treaties));
       w.i32(hist.owner);
@@ -1716,6 +1778,9 @@ export function createEconomy(parts: EconParts = {}) {
         r.obrasCur = rd.f64();
         r.corteCur = rd.f64();
         r.budget = JSON.parse(rd.str()) as BudgetView;
+        r.budget.extra = { coroa: 0, saques: 0, ordens: 0, outras: 0 };
+        r.baseNet = r.budget.net;
+        r.bookTier = r.tier;
       }
       treaties = JSON.parse(rd.str()) as Treaty[];
       syncPolTiers();
@@ -1908,6 +1973,19 @@ export function createEconomy(parts: EconParts = {}) {
     },
     realmView(p: PolityId) {
       return realms.get(p) ?? null;
+    },
+    /**
+     * Ledger hook for Tesouro moves made outside the economy (view only: the Orçamento's extra lines).
+     * Call right after the Riqueza change. kind "saque": war plunder / tribute received (amount > 0);
+     * "ordem": the realm's own order paid from the Tesouro (amount > 0 spent, < 0 refunded).
+     * Anything not booked here still shows, as "outras", in the month's reconciliation.
+     */
+    bookExternal(p: PolityId, kind: "saque" | "ordem", amount: number): void {
+      if (!Number.isFinite(amount) || amount === 0) return;
+      const r = realms.get(p);
+      if (!r) return;
+      if (kind === "saque") r.saqueCur += amount;
+      else r.ordemCur += amount;
     },
   };
   const checked: EconomyApi = api;

@@ -1123,7 +1123,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     }
   }
 
-  // Per-member store views of the two Feiras of the route being run (resolved once per route month,
+  // Per-member store views of the Feiras the day's routes touch (resolved once per Feira per day,
   // not once per member per pick): refArr[k], refOff[k], refCore[k] by member index k.
   const refArr: (Float32Array | Float64Array | null)[] = [];
   let refOff = new Int32Array(64);
@@ -1250,7 +1250,6 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       return;
     }
     rBlocked[k] = 0;
-    refStamp++; // store views resolve lazily, on the first pick that reads a Feira
     const popMin = fPop[a] < fPop[b] ? fPop[a] : fPop[b];
     let capLeft = 15 + popMin * 0.003;
     const fr0 = 0.1 + rKm[k] / 3000;
@@ -1324,6 +1323,9 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       if (count === 0) return;
       const rs = byId;
       for (let f = 1 + ((slot + ECON_CYCLE_DAYS - 1) % ECON_CYCLE_DAYS); f <= count; f += ECON_CYCLE_DAYS) feiraMonth(f, rs);
+      // Store views resolve lazily (first pick that reads a Feira) and stay valid for the whole day's
+      // routes: nothing outside the net changes a store's tier, capital or backing array between them.
+      refStamp++;
       for (let k = slot; k < nRoutes; k += ECON_CYCLE_DAYS) routeMonth(k, day, rs);
       if (slot === ECON_CYCLE_DAYS - 1) {
         let fl = 0;

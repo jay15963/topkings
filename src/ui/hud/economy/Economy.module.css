@@ -2198,3 +2198,80 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ------------------------------------------------------------------ quality pass (M4 p5) */
+/* Chart with fewer than two months of history: an inked note instead of a blank plot. */
+.chartEmpty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 18px;
+  font-family: var(--font-ink, inherit);
+  font-style: italic;
+  font-size: 13.5px;
+  text-align: center;
+  color: var(--gold-deep, #8a6421);
+  border: 1px dashed rgba(138, 100, 33, 0.35);
+  border-radius: 8px;
+  background: repeating-linear-gradient(135deg, rgba(212, 169, 74, 0.07) 0 6px, transparent 6px 12px);
+  animation: chartEmptyIn 0.6s ease both;
+  pointer-events: none;
+}
+.chartEmpty i {
+  font-style: normal;
+  font-size: 18px;
+  animation: chartQuill 2.4s ease-in-out infinite;
+}
+@keyframes chartEmptyIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes chartQuill {
+  0%,
+  100% {
+    transform: rotate(-8deg) translateY(0);
+  }
+  50% {
+    transform: rotate(6deg) translateY(-2px);
+  }
+}
+.nowrap {
+  white-space: nowrap;
+}
+.priceTable th {
+  white-space: nowrap;
+}
+
+/* Phone landscape: the most informative cards come first, the Feira price table drops the trend
+   column and scrolls sideways if needed, toasts sit low so they never cover the charts. */
+@media (max-height: 520px) {
+  .grid2 > .card[data-first="true"] {
+    order: -1;
+  }
+  .card h3 {
+    font-size: 13px;
+  }
+  .priceTable th:last-child,
+  .priceTable td:last-child {
+    display: none;
+  }
+  .scrollBox {
+    overflow-x: auto;
+    max-height: calc(100dvh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 150px);
+  }
+  .toasts {
+    bottom: calc(var(--safe-bottom) + 10px);
+  }
+  .toast {
+    padding: 5px 13px;
+    font-size: 12.5px;
+  }
+  .chartEmpty {
+    font-size: 12px;
+  }
+}

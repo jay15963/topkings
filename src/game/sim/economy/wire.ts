@@ -16,6 +16,7 @@ import { SLOT_DEPOSITS } from "./production";
 import type { Deposit, DepositView } from "./types";
 import { installEconomyAi } from "../ai/economy";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
+import { START_RIQUEZA } from "../war/economy";
 
 const ECON_KINDS = new Set<string>(ECON_ORDER_KINDS);
 export function isEconOrder(o: { kind: string }): o is EconOrder {
@@ -36,7 +37,7 @@ export interface EconHost {
 interface WarEngineLike {
   S: { econ: Map<number, { riqueza: number; income: number; upkeep: number }>; order: Iterable<number>; polity: ArrayLike<number>; men: ArrayLike<number>; kind: ArrayLike<number> };
   addRiqueza(p: number, a: number): void;
-  econHooks?: { qualityMul(p: number): number; onRecruit(p: number, men: number): void } | null;
+  econHooks?: { qualityMul(p: number): number; onRecruit(p: number, men: number): void; book?(p: number, kind: "saque" | "ordem", amount: number): void } | null;
 }
 
 export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
@@ -124,6 +125,8 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     polityName: (p) => bridge?.shortName(p) ?? "",
     settlementName: (id) => bridge?.raw(id)?.name ?? "",
     loyalty: (id) => bridge?.raw(id)?.loyalty ?? 50,
+    hasTreasury: (p) => !!engine && engine.S.econ.has(p),
+    startTreasury: START_RIQUEZA,
   };
   const daily = econ.daily;
   (econ as { daily: (d: number) => void }).daily = (d: number) => {
@@ -188,7 +191,7 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
   econ.installBaseline(createBaseline(() => deps));
   econ.init(deps);
   // Army quality + recruit hooks in the war engine (§8; additive field read by war/engine.ts).
-  if (engine) engine.econHooks = { qualityMul: (p) => econ.armyQualityMul(p), onRecruit: (p, men) => econ.onRecruit(p, men) };
+  if (engine) engine.econHooks = { qualityMul: (p) => econ.armyQualityMul(p), onRecruit: (p, men) => econ.onRecruit(p, men), book: (p, kind, amount) => econ.bookExternal(p, kind, amount) };
   installEconomyAi(econ, deps);
 }
 

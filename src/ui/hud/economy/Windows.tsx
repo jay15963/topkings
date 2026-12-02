@@ -481,7 +481,7 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
           <div className={styles.scrollBox}>
             <table className={`${styles.table} ${styles.priceTable}`}>
               <thead>
-                <tr><th>Bem</th><th>Preço</th><th>× base</th><th>Oferta</th><th>Demanda</th><th>{capital ? "Tendência" : ""}</th></tr>
+                <tr><th>Bem</th><th>Preço</th><th className={styles.nowrap}>× base</th><th>Oferta</th><th>Demanda</th><th className={styles.trendCol}>{capital ? "Tendência" : ""}</th></tr>
               </thead>
               <tbody>
                 {GOODS_UI.map((gd) => {

@@ -5,8 +5,8 @@
  * Visão geral, Estoque, Produção, Mercado, Impostos, População, Orçamento, Tratados. Opens with the
  * top-bar ledger button or the L key; Esc closes. Reads EconStore only; orders go through store.order.
  */
-import { useMemo, useState } from "react";
-import { GOOD_COUNT, GOOD_GROUP_LABEL, GOOD_TAX_MAX, GOOD_TAX_MIN, STRATUM_LABEL, type EconSnapshot, type TreatyView } from "@/game/sim/economy/types";
+import { useEffect, useMemo, useState } from "react";
+import { GOOD_COUNT, GOOD_GROUP_LABEL, GOOD_TAX_MAX, GOOD_TAX_MIN, STRATUM_LABEL, type BudgetView, type EconSnapshot, type TreatyView } from "@/game/sim/economy/types";
 import { yearASFromDay } from "@/game/time/calendar";
 import { attachSimHud, fmtYear } from "../simHud";
 import { haptic } from "../hudStore";
@@ -33,6 +33,31 @@ const EXPENSE_LABEL: Record<string, [string, string]> = {
   tratados: ["Tratados", "#b98ae0"],
   corte: ["Corte", "#5d3a6a"],
 };
+
+type DonutItem = { label: string; color: string; value: number };
+/** Income slices of a month's budget, with the Tesouro moves outside the fixed lines (budget.extra). */
+function incomeItems(b: BudgetView): DonutItem[] {
+  const out: DonutItem[] = Object.entries(b.income).map(([k, v]) => ({ label: INCOME_LABEL[k]?.[0] ?? k, color: INCOME_LABEL[k]?.[1] ?? "#9c968a", value: v }));
+  const x = b.extra;
+  if (x) {
+    if (x.coroa > 0) out.push({ label: "Oficinas da Coroa", color: "#d4a35a", value: x.coroa });
+    if (x.saques > 0) out.push({ label: "Tributos e saques", color: "#b0503a", value: x.saques });
+    if (x.ordens < 0) out.push({ label: "Ordens devolvidas", color: "#8aa0b8", value: -x.ordens });
+    if (x.outras > 0.005) out.push({ label: "Outras receitas", color: "#6f6a60", value: x.outras });
+  }
+  return out;
+}
+/** Expense slices of a month's budget, with the realm's own orders and any other outflow. */
+function expenseItems(b: BudgetView): DonutItem[] {
+  const out: DonutItem[] = Object.entries(b.expense).map(([k, v]) => ({ label: EXPENSE_LABEL[k]?.[0] ?? k, color: EXPENSE_LABEL[k]?.[1] ?? "#9c968a", value: v }));
+  const x = b.extra;
+  if (x) {
+    if (x.ordens > 0) out.push({ label: "Ordens do reino", color: "#4a6a8a", value: x.ordens });
+    if (x.outras < -0.005) out.push({ label: "Outras despesas", color: "#6f6a60", value: -x.outras });
+  }
+  return out;
+}
+const itemsTotal = (items: DonutItem[]) => items.reduce((a, it) => a + it.value, 0);
 
 export default function Ledger({ store }: { store: EconStore }) {
   const s = store.snap;
@@ -129,9 +154,9 @@ function goodSeries(arr: Float32Array | undefined, n: number, good: number): Flo
   return out;
 }
 
-function Card({ title, children, wide, tall }: { title: string; children: React.ReactNode; wide?: boolean; tall?: boolean }) {
+function Card({ title, children, wide, tall, first }: { title: string; children: React.ReactNode; wide?: boolean; tall?: boolean; first?: boolean }) {
   return (
-    <div className={styles.card} data-wide={wide} data-tall={tall}>
+    <div className={styles.card} data-wide={wide} data-tall={tall} data-first={first}>
       <h3>{title}</h3>
       {children}
     </div>
@@ -623,7 +648,7 @@ function Taxes({ store, s }: { store: EconStore; s: EconSnapshot }) {
         </Card>
         {s.budget && (
           <Card title="Receita do mês">
-            <Donut items={Object.entries(s.budget.income).map(([k, v]) => ({ label: INCOME_LABEL[k][0], color: INCOME_LABEL[k][1], value: v }))} fmt={fmtMoney} center={<><b>{fmtMoney(sum(s.budget.income))}</b><span>moedas</span></>} size={130} />
+            <Donut items={incomeItems(s.budget)} fmt={fmtMoney} center={<><b>{fmtMoney(itemsTotal(incomeItems(s.budget)))}</b><span>moedas</span></>} size={130} />
           </Card>
         )}
       </div>
@@ -744,7 +769,25 @@ function People({ store, s }: { store: EconStore; s: EconSnapshot }) {
 
 // ------------------------------------------------------------------ VII. Orçamento
 
+/** Phone landscape (short screen): charts shrink so the cards below them are reachable. */
+function useShortScreen(): boolean {
+  const [short, setShort] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-height: 520px)");
+    const on = () => setShort(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return short;
+}
+
+function rangeTitle(m: number): string {
+  return m >= 120 ? "dez anos" : `${m} meses`;
+}
+
 function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
+  const short = useShortScreen();
   const h = store.history;
   const n = h?.n ?? 0;
   const b = s.budget;
@@ -752,10 +795,10 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
   if (h) for (let i = 0; i < n; i++) net[i] = h.income[i] - h.expense[i];
   return (
     <div className={styles.grid2}>
-      <Card title="Receitas e despesas (dez anos)" wide>
+      <Card title={`Receitas e despesas (${rangeTitle(store.range)})`} wide first>
         <StackedArea
           series={h ? [{ label: "Despesas", color: "#a8321e", values: h.expense.subarray(0, n) }, { label: "Saldo", color: "#3f7a3a", values: net.map((v) => Math.max(0, v)) }] : []}
-          height={180}
+          height={short ? 96 : 180}
           fmt={fmtMoney}
           xLabel={monthLabel(store)} tail={store.range}
         />
@@ -764,16 +807,16 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
       {b && (
         <>
           <Card title="Receitas do mês">
-            <Donut items={Object.entries(b.income).map(([k, v]) => ({ label: INCOME_LABEL[k][0], color: INCOME_LABEL[k][1], value: v }))} fmt={fmtMoney} center={<><b>{fmtMoney(sum(b.income))}</b><span>receita</span></>} />
+            <Donut items={incomeItems(b)} fmt={fmtMoney} center={<><b>{fmtMoney(itemsTotal(incomeItems(b)))}</b><span>receita</span></>} />
           </Card>
           <Card title="Despesas do mês">
-            <Donut items={Object.entries(b.expense).map(([k, v]) => ({ label: EXPENSE_LABEL[k][0], color: EXPENSE_LABEL[k][1], value: v }))} fmt={fmtMoney} center={<><b>{fmtMoney(sum(b.expense))}</b><span>despesa</span></>} />
+            <Donut items={expenseItems(b)} fmt={fmtMoney} center={<><b>{fmtMoney(itemsTotal(expenseItems(b)))}</b><span>despesa</span></>} />
           </Card>
         </>
       )}
       {s.taxes?.soldValue && <SalesTaxBase s={s} />}
       <Card title="Tesouro Real" wide>
-        <LineChart series={h ? [{ label: "Tesouro", color: "#c99a2e", values: h.treasury.subarray(0, n) }] : []} height={140} fmt={fmtMoney} xLabel={monthLabel(store)} tail={store.range} />
+        <LineChart series={h ? [{ label: "Tesouro", color: "#c99a2e", values: h.treasury.subarray(0, n) }] : []} height={short ? 90 : 140} fmt={fmtMoney} xLabel={monthLabel(store)} tail={store.range} />
       </Card>
     </div>
   );
@@ -787,7 +830,7 @@ function SalesTaxBase({ s }: { s: EconSnapshot }) {
     .sort((a, b) => b.sold * Math.max(0, b.rate) - a.sold * Math.max(0, a.rate) || b.sold - a.sold)
     .slice(0, 6);
   return (
-    <Card title="De onde vem o imposto sobre bens" wide>
+    <Card title="De onde vem o imposto sobre bens" wide first>
       <table className={styles.table}>
         <thead>
           <tr><th>Bem</th><th>Vendido no reino/mês</th><th>Alíquota</th><th>Imposto/mês</th></tr>

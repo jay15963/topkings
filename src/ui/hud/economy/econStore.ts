@@ -177,6 +177,7 @@ export class EconStore {
   }
   setCity(id: number): void {
     if (id && id !== this.cityId) econSfx(this.bus, "open");
+    else if (!id && this.cityId) econSfx(this.bus, "close");
     this.cityId = id;
     this.notify();
   }

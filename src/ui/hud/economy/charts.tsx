@@ -98,7 +98,13 @@ function Hover({ n, height, axis, xLabel, rows, children }: HoverProps) {
       onPointerLeave={() => setHover(-1)}
     >
       {children(hover)}
-      {axis && <AxisLabels {...axis} />}
+      {axis && n > 1 && <AxisLabels {...axis} />}
+      {n < 2 && (
+        <div className={styles.chartEmpty}>
+          <i aria-hidden>✒</i>
+          <span>O escriba ainda tem poucos meses no livro. A curva aparece a partir do segundo mês.</span>
+        </div>
+      )}
       {hover >= 0 && n > 1 && (
         <>
           <div className={styles.crosshair} style={{ left: `${(hover / (n - 1)) * 100}%` }} />

@@ -473,6 +473,8 @@ export interface HostRealm {
   corteCur?: number;
   /** View-only: subsidies asked for this month (before the Tesouro cut). */
   subsWantCur?: number;
+  /** View-only: crown workshops' profit paid into the Tesouro this month (budget.extra.coroa). */
+  coroaCur?: number;
   armyNeed: Float32Array;
   armyGot: Float32Array;
   armyPerKPop: number;
@@ -551,7 +553,10 @@ export function createCoreParts(opts: {
       if (line === "capitacao") realm.headCur += v;
       else if (line === "bens") realm.goodsCur += v;
       else if (line === "producao") realm.prodTaxCur += v;
-      else if (deps) deps.addTreasury(p, v);
+      else if (deps) {
+        deps.addTreasury(p, v);
+        if (line === "coroa") realm.coroaCur = (realm.coroaCur ?? 0) + v;
+      }
     },
     pay(p, line, v) {
       if (v <= 0) return 0;

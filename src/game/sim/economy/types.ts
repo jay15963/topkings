@@ -544,6 +544,16 @@ export interface BudgetView {
   /** Moedas last month. */
   income: { capitacao: number; comercio: number; producao: number; bens: number; tratados: number; terra: number };
   expense: { subsidios: number; exercito: number; obras: number; tratados: number; corte: number };
+  /**
+   * Tesouro moves outside the lines above, last month (moedas/month). Kept apart so the line maps stay
+   * stable; `net` includes them, so net = the Tesouro's real change over the month.
+   * - coroa (≥ 0): profit of the crown's own workshops and institutions ("Oficinas da Coroa");
+   * - saques (≥ 0): conquest loot of town stores and war plunder ("Tributos e saques");
+   * - ordens (≥ 0 spent, < 0 taken back): the realm's own orders paid from the Tesouro (raising hosts,
+   *   colonists, reliquaries, coffers of a town) ("Ordens do reino");
+   * - outras (signed): whatever else moved the Tesouro (the rest of the real change; + income, − expense).
+   */
+  extra?: { coroa: number; saques: number; ordens: number; outras: number };
   treasury: number;
   net: number;
 }

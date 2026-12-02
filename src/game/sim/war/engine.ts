@@ -529,7 +529,12 @@ export class WarEngine {
   readonly planner: PathPlanner;
   S: WarState = newState();
   /** M4 econ-integration: equipment → quality (0.7..1) and recruit consumption (armas/tecidos). */
-  econHooks: { qualityMul(polity: number): number; onRecruit(polity: number, men: number): void } | null = null;
+  econHooks: {
+    qualityMul(polity: number): number;
+    onRecruit(polity: number, men: number): void;
+    /** M4 ledger (view only): Tesouro moves made here, shown in the Orçamento. */
+    book?(polity: number, kind: "saque" | "ordem", amount: number): void;
+  } | null = null;
   readonly occupation = new Uint16Array(SIM_CELLS);
   private seed: number;
   private slotOf = new Map<number, number>();
@@ -2623,6 +2628,7 @@ export class WarEngine {
         }
       }
       this.econOf(pol).riqueza += loot;
+      this.econHooks?.book?.(pol, "saque", loot);
       S.morale[s] = Math.min(1, S.morale[s] + 0.02);
       this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} saqueia`, `A hoste pilhou a terra inimiga: +${Math.round(loot)} de Riqueza. A terra saqueada fica esgotada por anos.`);
     }
@@ -2655,6 +2661,7 @@ export class WarEngine {
       return { ok: false, reason: why };
     }
     r.riqueza -= ORDER_COST.colonistsRiqueza;
+    this.econHooks?.book?.(polity, "ordem", ORDER_COST.colonistsRiqueza);
     r.autoridade -= ORDER_COST.colonistsAutoridade;
     b.addPop(sid, -COLONIST_MEN);
     this.S.drawn[s] = COLONIST_MEN;
@@ -3277,6 +3284,7 @@ export class WarEngine {
     if (r.riqueza < cost) return { ok: false, reason: "noWealth" };
     if (r.autoridade < ORDER_COST.raiseAutoridade) return { ok: false, reason: "noAuthority" };
     r.riqueza -= cost;
+    this.econHooks?.book?.(polity, "ordem", cost);
     r.autoridade -= ORDER_COST.raiseAutoridade;
     r.mao -= men;
     // The town gives up to 30 % of its people; the rest comes from the countryside (rural pop).
@@ -3862,6 +3870,7 @@ export class WarEngine {
     const r = this.econOf(polity);
     if (r.riqueza < amount) return false;
     r.riqueza -= amount;
+    this.econHooks?.book?.(polity, "ordem", amount);
     return true;
   }
 
