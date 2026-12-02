@@ -84,6 +84,7 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
     });
     // Dev handle for screenshots and checks.
     (window as unknown as { __topkingsEcon?: EconStore }).__topkingsEcon = store;
+    (window as unknown as { __topkingsM5?: typeof m5 }).__topkingsM5 = m5;
     return () => {
       window.removeEventListener("keydown", onKey, true);
       off();

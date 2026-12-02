@@ -7,6 +7,8 @@
   --stripH: 56px;
   --gap: 4px;
   --base: calc(var(--safe-bottom) + 8px);
+  /* Room kept free at the top for the shell (realm line, button row, pause ribbon). */
+  --topClear: 140px;
   position: absolute;
   inset: 0;
   z-index: 16;
@@ -361,6 +363,10 @@
   animation: aim 1.2s ease-in-out infinite;
 }
 
+.order svg {
+  flex: none;
+}
+
 /* Colonizar on the folded bar (a colono in the army): gold, like the city card's main action. */
 .order[data-gold] {
   color: #2a1a06;
@@ -416,7 +422,7 @@
   left: var(--x);
   bottom: calc(var(--base) + var(--barH) + var(--stripH) + 2 * var(--gap) + 4px);
   width: var(--w);
-  max-height: calc(100dvh - var(--safe-top) - 64px - (var(--base) + var(--barH) + var(--stripH) + 2 * var(--gap) + 4px));
+  max-height: calc(100dvh - var(--safe-top) - var(--topClear) - (var(--base) + var(--barH) + var(--stripH) + 2 * var(--gap) + 4px));
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -442,6 +448,8 @@
 
 .panel > *:not(.paper) {
   position: relative;
+  /* The panel scrolls; its rows never squash. */
+  flex: none;
 }
 
 .panelHead {
@@ -965,8 +973,28 @@
     scrollbar-width: none;
     mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 18px), transparent 100%);
   }
-  .chip {
+  .chip,
+  .action {
     flex: none;
+  }
+  .actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: 0 -12px;
+    padding: 0 12px 2px;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 18px), transparent 100%);
+  }
+  .root {
+    --topClear: 104px;
+  }
+  /* Four orders on a phone: Colonizar keeps only its house glyph. */
+  .order[data-gold] {
+    flex: 0 0 54px;
+    padding: 0;
+  }
+  .order[data-gold] .orderLabel {
+    display: none;
   }
   .panel {
     gap: 5px;

@@ -186,7 +186,7 @@ const HAND: CodexEntry[] = [
     title: "Painel de unidades",
     category: "tempo",
     body:
-      "No canto superior direito: todos os seus [[exercito|exércitos]] e [[unidades]] numa lista rolável, cada um com a [[desgaste|barra de desgaste]]. Arraste para criar **grupos** com ícone e cor. Clique para selecionar e voar até eles.",
+      "No canto superior direito: todos os seus [[exercito|exércitos]] e [[unidades]] numa lista rolável, cada um com a [[desgaste|barra de desgaste]]. Arraste para criar **grupos** com ícone e cor. Clique para selecionar e voar até eles; para soltar, veja [[desselecionar|Selecionar e desselecionar]].",
   },
   {
     id: "camera",
@@ -201,8 +201,17 @@ const HAND: CodexEntry[] = [
     category: "tempo",
     summary: "Na cidade abre a janela da cidade; no território, o cartão do reino. Uma janela por vez.",
     body:
-      "Um clique no mapa abre **uma** janela só.\n\n• **Na sua cidade** (ou bem perto dela): a **janela da cidade**, com lotes, celeiro, construir unidades e foco.\n\n• **No seu território**, longe das cidades: o **cartão do seu reino**, com a lista de cidades, exércitos e vizinhos. Clicar numa cidade dessa lista, ou em **Construir unidades**, abre a janela da cidade.\n\n• **Num reino estrangeiro** (no território ou numa cidade dele): o [[cartao-diplomatico|cartão diplomático]], com capital, povo, terras, relação, tratados e guerra.\n\n• **No mar ou em terra de ninguém**: fecha o que estiver aberto.\n\nCom uma unidade ou frota selecionada, o clique é uma ordem (destino), não abre janelas. Esc fecha.",
+      "Um clique no mapa abre **uma** janela só.\n\n• **Na sua cidade** (ou bem perto dela): a **janela da cidade**, com lotes, celeiro, construir unidades e foco.\n\n• **No seu território**, longe das cidades: o **cartão do seu reino**, com a lista de cidades, exércitos e vizinhos. Clicar numa cidade dessa lista, ou em **Construir unidades**, abre a janela da cidade.\n\n• **Num reino estrangeiro** (no território ou numa cidade dele): o [[cartao-diplomatico|cartão diplomático]], com capital, povo, terras, relação, tratados e guerra.\n\n• **No mar ou em terra de ninguém**: fecha o que estiver aberto.\n\nCom uma unidade ou frota selecionada, o clique é uma ordem (destino), não abre janelas. Esc fecha. Botão direito solta a unidade: veja [[desselecionar|Selecionar e desselecionar]].",
     aliases: ["clique no mapa", "clicar na cidade", "janela da cidade", "cartão do reino"],
+  },
+  {
+    id: "desselecionar",
+    title: "Selecionar e desselecionar",
+    category: "tempo",
+    summary: "Clique numa unidade para selecioná-la; botão direito no mapa, um novo clique nela, o ✕ ou Esc a soltam.",
+    body:
+      "Clique numa unidade sua (no mapa ou no [[painel-unidades|painel de unidades]]) para selecioná-la. Embaixo, à esquerda, aparecem a faixa da unidade, o painel com posturas e [[unidades]] e a barra de ordens (**Mover**, **Acampar**, **OK**).\n\nPara **soltar** a unidade, use qualquer um:\n\n• **Botão direito** em qualquer ponto do mapa. Se uma escolha estiver armada (destino do **Mover**, alvo do **Seguir**, colonos, Prodígio, alvo de uma frota), o primeiro clique direito só a cancela; o segundo solta a unidade.\n\n• **Clique de novo** na unidade selecionada.\n\n• O **✕** na faixa da unidade (Desselecionar).\n\n• **Esc**.\n\nO botão direito também solta uma [[frota]] selecionada. Arrastar com o botão direito continua movendo a câmera.",
+    aliases: ["desselecionar", "soltar unidade", "botão direito", "selecionar"],
   },
   {
     id: "salvar",

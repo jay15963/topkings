@@ -435,7 +435,7 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
             <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
               <path d="M-8 8 L-8 -1 L0 -8 L8 -1 L8 8 Z M-3 8 L-3 2 L3 2 L3 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
             </svg>
-            Colonizar
+            <span className={styles.orderLabel}>Colonizar</span>
           </button>
         )}
         <button type="button" className={styles.ok} disabled={!pv || locked} data-ready={(pv && !locked) || undefined} onClick={ok}>
