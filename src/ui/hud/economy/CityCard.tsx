@@ -28,6 +28,8 @@ import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from ".
 import type { EconStore } from "./econStore";
 import { methodMarginUi } from "./Windows";
 import styles from "./Economy.module.css";
+import ShipShop from "../navy/ShipShop";
+import { unitDef } from "@/game/sim/war/units";
 
 const AREA_LABEL = ["Campos", "Pasto", "Pomar", "Pesca", "Mata", "Rocha", "Barro"];
 const STRATA_COLOR = ["#7fa35a", "#c9804a", "#5d7fa3"];
@@ -53,6 +55,7 @@ export default function CityCard({ store }: { store: EconStore }) {
         <button type="button" className={styles.closeBtn} aria-label="Fechar" onClick={close}>✕</button>
       </header>
       <CityActions store={store} sid={c.settlementId} name={c.name} />
+      <ShipShop bus={store.bus} c={c} />
       <div className={styles.cityBody}>
         <div>
           <div className={styles.lots}>
@@ -335,7 +338,7 @@ function CityActions({ store, sid, name }: { store: EconStore; sid: number; name
           )}
         </span>
         <div className={styles.unitList}>
-          {m5.unitCatalog().map((u, i) => {
+          {m5.unitCatalog().filter((u) => unitDef(u.kind)?.domain !== "sea").map((u, i) => {
             const poor = !!r && (u.riqueza > r.riqueza || u.maoDeObra > r.maoDeObra);
             const small = u.pop !== undefined && st.pop < u.pop * 2;
             const why = !u.unlocked

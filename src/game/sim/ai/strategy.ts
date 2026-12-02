@@ -26,6 +26,7 @@ import { fnvWord } from "../world/math";
 import { readJson, writeJson } from "../save/codec";
 import { monthOf, pairKey } from "../crown/shared";
 import type { AiArmy, AiHost } from "./host";
+import type { NavyAi, NavyState } from "./navy";
 
 export interface WarIntent {
   target: PolityId;
@@ -84,6 +85,8 @@ const NEAR_GATES: WarGates = { minStage: 1, cooldownYears: 10, minAgeYears: 10, 
 const FAR_GATES: WarGates = { minStage: 2, cooldownYears: 20, minAgeYears: 15, legitimacy: 30, chance: [0, 0, 0.02, 0.04, 0.04], ratio: 1.4, opportunistRatio: 1.0, km: 800 };
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
+/** Yearly roll of a coastal realm with a fleet to pick a target across the water (M5 Passada B). */
+const SEA_WAR_CHANCE = 0.08;
 /** Share a defending last-stand realm commits (every hand). */
 const LAST_STAND_SHARE = 1;
 /**
@@ -102,6 +105,8 @@ export class Strategy {
   intents = new Map<PolityId, WarIntent>();
   /** Polities that think this month whatever their shard (a war just started on them). */
   urgent = new Set<PolityId>();
+  /** M5 Passada B naval AI (set by createWarAi): overseas targets + its state rides this save. */
+  navy: NavyAi | null = null;
 
   constructor(host: AiHost) {
     this.host = host;
@@ -222,7 +227,7 @@ export class Strategy {
         this.emit({ kind: "declareWar", polityId: p.id, targetId: it.target }, day, isPlayer);
       } else if (it.mode === "real") this.raise(p, day, isPlayer, true);
     } else if (!dip.warsOf(p.id)) {
-      const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day) || this.pickReachTarget(p, day);
+      const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day) || this.pickReachTarget(p, day) || this.pickSeaTarget(p, day);
       if (pick) {
         const mode = dip.lodMode(p.id, pick, h.playerPolity, day);
         this.intents.set(p.id, { target: pick, day, mode });
@@ -339,7 +344,43 @@ export class Strategy {
   private validTarget(p: PolityInfo, target: PolityId, day: number): boolean {
     const h = this.host;
     if (!h.sh.isAlive(target) || h.dip.atWar(p.id, target) || h.dip.hasTruce(p.id, target, day) || h.warBlocked(p.id, target, day)) return false;
-    return h.borders(day).has(pairKey(p.id, target)) || this.marchNeighbours(p.id, target);
+    return h.borders(day).has(pairKey(p.id, target)) || this.marchNeighbours(p.id, target) || (!!h.seaWars && (this.navy?.seaReach(p.id, target, day) ?? false));
+  }
+
+  /**
+   * M5 Passada B: a coastal AI realm with a fleet may strike a realm across the water (islands and
+   * opposite coasts had no war target at all). NEAR gates, a lower roll, the weakest within reach.
+   */
+  private pickSeaTarget(q: PolityInfo, day: number): PolityId {
+    const h = this.host;
+    const navy = this.navy;
+    if (!navy || !h.seaWars || q.id === h.playerPolity) return 0;
+    const si = POLITY_STAGE_INDEX[q.stage];
+    if (si < 2 || !q.capitalId || q.legitimacy < NEAR_GATES.legitimacy) return 0;
+    const last = h.dip.lastWarEnd.get(q.id) ?? -1e9;
+    if ((day - last) / 365 < NEAR_GATES.cooldownYears || (day - q.bornDay) / 365 < NEAR_GATES.minAgeYears) return 0;
+    let hasFleet = false;
+    for (const f of navy.fleetsToday(day))
+      if (f.polityId === q.id && f.transport > 0) {
+        hasFleet = true;
+        break;
+      }
+    if (!hasFleet || !h.sh.rngFor("seaIntent", q.id, day).chance(SEA_WAR_CHANCE)) return 0;
+    let best = 0;
+    let bestScore = 0;
+    for (const p of h.sh.politiesToday(day)) {
+      if (p.id === q.id || !p.capitalId || p.stage === "band" || !h.sh.isAlive(p.id)) continue;
+      if (q.pop < p.pop * NEAR_GATES.ratio || POLITY_STAGE_INDEX[p.stage] > si + 1) continue;
+      if (p.id === h.playerPolity && (h.dip.warsOf(p.id) > 0 || this.anyIntentOn(p.id))) continue;
+      const km = kmBetween(q.capitalLon, q.capitalLat, p.capitalLon, p.capitalLat);
+      if (km > 700) continue;
+      const score = (q.pop / p.pop) * (1 - km / 840);
+      if (score <= bestScore) continue;
+      if (!this.validTarget(q, p.id, day)) continue;
+      bestScore = score;
+      best = p.id;
+    }
+    return best;
   }
 
   /** Option (b) (§12): one of the two is the player's realm and the other is within WAR_REACH_DAYS of march. */
@@ -490,11 +531,13 @@ export class Strategy {
   }
 
   save(w: StateWriter): void {
-    writeJson(w, { intents: [...this.intents], urgent: [...this.urgent].sort((a, b) => a - b) });
+    writeJson(w, { intents: [...this.intents], urgent: [...this.urgent].sort((a, b) => a - b), navy: this.navy?.saveState() });
   }
   load(r: StateReader): void {
-    const s = readJson<{ intents: [number, WarIntent][]; urgent: number[] }>(r);
+    const s = readJson<{ intents: [number, WarIntent][]; urgent: number[]; navy?: NavyState }>(r);
     this.intents = new Map(s.intents);
     this.urgent = new Set(s.urgent);
+    // Older saves have no naval errands: the navy AI starts with none.
+    this.navy?.loadState(s.navy);
   }
 }

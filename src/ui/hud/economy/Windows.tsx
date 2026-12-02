@@ -12,6 +12,7 @@
  *  - Feira: all 30 prices with trend, supply × demand scatter (balance diagonal) and the table.
  * Everything reads the EconStore and the sim catalog (src/game/sim/economy/catalog.ts).
  */
+import NavyHud from "../navy/NavyHud";
 import { useMemo, useState } from "react";
 import { BUILDINGS, DEPOSIT_GOOD, methodsMaskFor } from "@/game/sim/economy/catalog";
 import { GOOD, GOOD_COUNT, GOOD_GROUP_LABEL, GOOD_TAX_MAX, GOOD_TAX_MIN, STRATUM_LABEL, type BuildingDef, type EconSnapshot, type MethodDef } from "@/game/sim/economy/types";
@@ -104,7 +105,17 @@ function ioList(list: { good: number; qty: number; alt?: number[] }[], depositGo
 
 // ------------------------------------------------------------------ root
 
+/** M5 Passada B: the naval HUD (fleet card, map picks, city opener) rides with the economy windows. */
 export default function EconWindows({ store }: { store: EconStore }) {
+  return (
+    <>
+      <NavyHud bus={store.bus} />
+      <EconFolios store={store} />
+    </>
+  );
+}
+
+function EconFolios({ store }: { store: EconStore }) {
   const s = store.snap;
   if (!s || !store.windows.length) return null;
   return (

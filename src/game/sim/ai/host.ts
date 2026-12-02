@@ -48,4 +48,9 @@ export interface AiHost {
   readonly playerPolity: PolityId;
   /** declareWar would refuse att → def today for a "cooldown" reason (married, the dynasty's breathing truce). */
   warBlocked(att: PolityId, def: PolityId, day: number): boolean;
+  /**
+   * M5 Passada B (navy-ai): the crown's declareWar accepts a target across the water when
+   * `seaNeighbour(att, def, day)` (NavyAi.seaReach) holds. Unset → the AI never picks sea targets.
+   */
+  readonly seaWars?: boolean;
 }

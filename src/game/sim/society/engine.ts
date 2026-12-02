@@ -58,7 +58,7 @@ import { pickColor, oklchToRgb, fitGamut } from "./color";
 import { computeDensityFields } from "./density";
 import { clamp, compassPt, fnv, kmBetween, offsetKm, wrapDLon, dcosDeg, dlog, dsinDeg, KM_PER_DEG } from "./dmath";
 import { colonyFlag, flagHash, kinFlag, newFlag, rebelFlag, unionFlag, withTotemic, type FlagEnv } from "./flags";
-import { applyChanges, createRootLanguage, personName, rootSeedFor, soundChangeLabel, splitLanguage, word, type LangRec } from "./lang";
+import { applyChanges, createRootLanguage, ethnicForms, personName, rootSeedFor, soundChangeLabel, splitLanguage, word, type LangRec } from "./lang";
 import type { Culture, LineageStats, NascenteRec, Nume, Polity, Settlement } from "./model";
 import { acceptableRoot, colonyRoot, composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName, vb, withArticle, yearPhrase, type ComposedName, type NameStyle } from "./naming";
 import * as T from "./tuning";
@@ -3874,6 +3874,46 @@ export class SocietyEngine {
   setPlayerControlled(polity: number, on: boolean): void {
     if (on) this.playerCtl.add(polity);
     else this.playerCtl.delete(polity);
+  }
+
+  /**
+   * M5 Passada B "Criar civilização" (create-civ): the player's chosen realm root, people/language
+   * name, colour hue and flag, applied once at the founding ceremony (an order: replays match). The
+   * values are saved with the polity/culture records (the society codec saves the whole graph).
+   */
+  applyCustomCiv(polity: number, civ: { realmName: string; cultureName: string; hue: number; flag: import("../types").FlagSpec | null }): boolean {
+    const p = this.pol.get(polity);
+    if (!p || p.died) return false;
+    if (civ.realmName) {
+      p.root = civ.realmName;
+      this.rename(p);
+      p.info.root = p.root;
+      p.info.name = p.name;
+      p.info.shortName = p.root;
+    }
+    if (civ.hue >= 0 && civ.hue <= 360) {
+      p.color = fitGamut({ l: p.color.l, c: Math.max(0.11, p.color.c), h: civ.hue });
+      p.rgb = oklchToRgb(p.color);
+      p.info.color = p.rgb;
+      p.info.colorOklch = p.color;
+    }
+    if (civ.flag) {
+      p.flag = withTotemic(civ.flag, p.flag.totemic);
+      p.info.flag = p.flag;
+    }
+    if (civ.cultureName) {
+      const c = this.cultureById.get(p.culture);
+      if (c) {
+        const f = ethnicForms(civ.cultureName);
+        c.lang.name = f.language;
+        c.lang.adjective = f.adjective;
+        c.lang.people = f.people;
+        c.info.name = f.people;
+        c.info.adjective = f.adjective;
+        this.culturesRev++;
+      }
+    }
+    return true;
   }
 
   /** Legitimacy 0..100 of a live polity (economy: Autoridade term). */

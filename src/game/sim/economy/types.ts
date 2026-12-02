@@ -467,6 +467,24 @@ export interface EconomyApi {
   checksum(): number;
   /** Harness: worker ms spent in daily() over the last 360 days, per day. */
   perfMsPerDay(): number;
+  // ---- M5 Passada B: naval economy (econ-navy) ----
+  /** Finished building `key` (level ≥ 1) in the settlement's lots, e.g. "estaleiro". */
+  hasBuilding(id: SettlementId, key: string): boolean;
+  /** Charges goods (ship construction / naval upkeep); returns the value share delivered 0..1. */
+  chargeGoods(polity: PolityId, goods: readonly { good: GoodId; qty: number }[], opts?: NavalChargeOpts): number;
+  /** Celeiro ⇄ fleet stock. */
+  celeiroStock(id: SettlementId, good: GoodId): number;
+  celeiroTake(id: SettlementId, good: GoodId, amount: number): number;
+  celeiroPut(id: SettlementId, good: GoodId, amount: number): number;
+}
+
+/**
+ * Options of EconomyApi.chargeGoods: `settlementId` = celeiro drawn first (the port/shipyard town);
+ * `buy` = buy any shortfall at 1.5× the realm price from the Tesouro and book it on that Orçamento line.
+ */
+export interface NavalChargeOpts {
+  settlementId?: SettlementId;
+  buy?: "manutencao" | "ordem" | false;
 }
 
 // ---------------------------------------------------------------------------------------------

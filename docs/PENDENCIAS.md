@@ -39,6 +39,26 @@ Integração de 2026-12-02. tsc e eslint sem erros; selftests da economia e das 
 - Reinos distantes (tier 0 da economia) não recebem os efeitos de construção e educação do Orçamento.
 - O motor ainda aceita a ordem antiga `raiseArmy` (o bot usa); só a interface deixou de oferecer.
 
+## M5 Passada B — o que ficou aberto
+Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval, criar civilização, interface e mapa naval, Enciclopédia). tsc e eslint sem erros; selftests da economia (inclusive o novo `selftest-naval`) e das Ideias passam. Corrigido na integração: o gancho `chargeGoods` da marinha mandava um objeto `{bem: qtd}` para a economia, que espera uma lista `[{good, qty}]` — a madeira dos navios e da manutenção saía **de graça** sem aviso; agora converte, manda o porto (`ordem`) ou a manutenção (`manutencao`) e só aceita entrega completa. Os ganchos `granaryTake/granaryGive` (carga da frota) não estavam ligados; agora usam `celeiroTake/celeiroPut`, então carregar a frota tira de verdade do celeiro.
+- Fotografado (desktop 1600×900): Criar civilização (abas Campo, Símbolo, Reino), cartão da frota (casco, desgaste, porão, navios) e insígnias coloridas das frotas, usando as frotas de demonstração `?navyfake=1`. Corrigido: a tela de título rolava 151 px ao abrir Criar civilização (cabeçalho cortado; agora `overflow: clip`) e `?navyfake` não aparecia na loja de frotas quando o snapshot mandava lista vazia. Ainda **sem foto**: loja de navios na cidade, botão Embarcar com tropas reais, aviso "Mar fechado", frotas reais da IA (num jogo novo a IA só tem navios depois de ~200 anos), celular paisagem.
+- Guerra pelo mar **ligada** (`seaWars: true`; a IA declara a reinos que alcança por mar com `ai.seaReach`). O jogador ainda só declara a vizinhos ou reinos alcançáveis por terra.
+- Desenho a confirmar: Barco a Remo só navega na costa (não em mar aberto) — `shipRouteOpts` em `war/seaPath.ts`.
+- Galé Grande pede Galé + Ferro e Nau à Vela pede Vela (catálogo das Ideias desbloqueia as duas).
+- A IA não constrói Estaleiro fora da capital (`econ.orderEstaleiro` existe mas a IA naval não chama), então quase não há Galé Grande/Nau da IA.
+- A IA não procura batalha naval, não devolve estoque ao celeiro; o reino delegado do jogador e o bot não usam marinha.
+- Frotas estrangeiras não passam pela névoa (o snapshot manda todas as frotas).
+- Embarcar uma hoste que o Lume segue dispara `armyGone` e o vínculo do herói se perde.
+- O aviso "Mar fechado" do cursor depende de `window.__topkingsNavy` (ligação frágil entre NavyHud e o mapa) e não pergunta ao worker; a rota recusada só aparece depois da ordem.
+- Interface sem fundir/dividir frotas (o motor tem `mergeFleets`/`splitFleet`). Frota e exército podem ter o mesmo id no `ctx.picks`; o toque escolhe o exército.
+- Sem sons próprios da marinha, sem fumaça/faíscas na batalha naval; os shaders dos navios compilam na primeira frota (possível engasgo único).
+- A cor escolhida em Criar civilização pode ser deslocada pelo contraste com vizinhos no mapa.
+- Rotas longas: a IA naval pode replanejar rotas longas com frequência (primeira rota Lisboa→Mumbai ~22 ms; depois cache).
+- **Desempenho** (otimizado depois da integração): 300 anos 0,51–0,54 ms/dia (Passada A: 0,67–0,77), `war.daily` 0,12–0,13 ms, `crown.monthly` p95 1,8–2,2 e pico 5,6–7,2 ms (era 316 ms: buscas de rota marítima impossíveis iam até o teto; agora a água conectada é pré-calculada por modo de navio, falhas ficam em cache e mares fechados são testados antes). Ainda acima das metas M2a (0,42 ms/dia; `war.daily` 0,015). No fim do jogo `war.daily` ~0,3 ms: mais hostes por guerras além-mar e o desgaste diário de ~200 frotas (amortizar exige um contador de revisão das cidades). Economia 0,08–0,12 ms/dia (meta 0,06).
+- **Verificação final (1000 anos, A7F3, bot):** DETERMINISM OK, REPLAY OK, RESUME OK (800 anos idênticos depois de carregar em 3800 a.S.). 1508 guerras reais, ~1,0 ms/dia com dois sims em paralelo (0,92 sozinho; a Passada A media 0,67–0,77 sem marinha), `crown.monthly` pico 8,6–11 ms.
+- **RESUME corrigido**: um jogo carregado divergia do ininterrupto (bug latente da M4, não da marinha). Quando um reino morria, a Feira continuava contando a população dele até a reconstrução mensal; o jogo carregado já o descartava. Agora a rede de Feiras religa os reinos logo depois da compactação anual e quando um reino é criado (`economy/market.ts relink`). Sem mudança no formato do save. Os checksums de jogos antigos mudam a partir do primeiro reino morto numa Feira.
+- Contadores de depuração `navyStats` (construídos, afundados, dias de batalha) em `war/naval.ts`: não são estado nem entram no save.
+
 ## Visual
 - **Mapa Fé** quase vazio no começo, sob o mar de nuvens.
 - **Frentes de Ideias** desenhadas como anéis pequenos por cima do mar de nuvens (terra não explorada): devem respeitar a névoa e ter um visual mais bonito.

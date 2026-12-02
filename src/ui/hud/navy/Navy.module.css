@@ -1,0 +1,505 @@
+/* M5 Passada B naval UI (ui-navy): fleet card, ship shop, embark chip. Dark lacquer + gold, sea teal. */
+
+.card {
+  position: fixed;
+  left: 16px;
+  bottom: 132px;
+  z-index: 34;
+  width: min(380px, calc(100vw - 32px));
+  max-height: calc(100vh - 220px);
+  overflow: hidden auto;
+  padding: 12px 14px 12px;
+  border-radius: 12px;
+  color: #efe6cf;
+  background:
+    radial-gradient(120% 80% at 0% 0%, rgba(67, 183, 176, 0.18), transparent 60%),
+    linear-gradient(180deg, rgba(20, 30, 38, 0.96), rgba(12, 18, 24, 0.97));
+  border: 1px solid rgba(246, 217, 138, 0.38);
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+  pointer-events: auto;
+  animation: cardIn 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.card[data-tier="red"] {
+  border-color: rgba(255, 90, 58, 0.6);
+}
+@keyframes cardIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.96);
+  }
+}
+.waves {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 34px;
+  pointer-events: none;
+  opacity: 0.22;
+  background: repeating-radial-gradient(circle at 50% 160%, transparent 0 10px, rgba(111, 211, 200, 0.6) 11px 12px, transparent 13px 22px);
+  background-size: 44px 34px;
+  animation: waves 6s linear infinite;
+}
+@keyframes waves {
+  to {
+    background-position: 44px 0;
+  }
+}
+
+.head {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.headIcon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #f6d98a;
+  background: rgba(67, 183, 176, 0.18);
+  border: 1px solid rgba(246, 217, 138, 0.4);
+  animation: bob 3.2s ease-in-out infinite;
+}
+@keyframes bob {
+  50% {
+    transform: translateY(-2px) rotate(-3deg);
+  }
+}
+.title h3 {
+  margin: 0;
+  font-family: var(--font-display, serif);
+  font-size: 17px;
+  color: #f6d98a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kicker {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgba(239, 230, 207, 0.7);
+}
+.close {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(246, 217, 138, 0.35);
+  background: transparent;
+  color: #f6d98a;
+  cursor: pointer;
+}
+.close:hover {
+  background: rgba(246, 217, 138, 0.14);
+}
+
+.meters {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 8px;
+}
+.meter {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) 62px;
+  gap: 8px;
+  align-items: center;
+}
+.meter > span {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: rgba(239, 230, 207, 0.8);
+}
+.meter em {
+  font-style: normal;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.meter em[data-tier="red"] {
+  color: #ff7a5a;
+}
+.meter em[data-tier="yellow"] {
+  color: #f2d35a;
+}
+.meter em[data-tier="green"] {
+  color: #7fe0a8;
+}
+
+.attr {
+  position: relative;
+  display: block;
+  height: 6px;
+  min-width: 40px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.attrFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  transition:
+    width 0.6s ease,
+    background 0.6s ease;
+}
+.attr[data-tier="green"] .attrFill {
+  background: linear-gradient(90deg, #2f7d5b, #6fd39a);
+}
+.attr[data-tier="yellow"] .attrFill {
+  background: linear-gradient(90deg, #b08a1e, #f2d35a);
+}
+.attr[data-tier="red"] .attrFill {
+  background: linear-gradient(90deg, #8c1d0e, #ff5a3a);
+  animation: redPulse 1.2s ease-in-out infinite;
+}
+@keyframes redPulse {
+  50% {
+    filter: brightness(1.6);
+  }
+}
+
+.supply[data-tier="green"] {
+  color: #6fd39a;
+}
+.supply[data-tier="yellow"] {
+  color: #f2d35a;
+}
+.supply[data-tier="red"] {
+  color: #ff5a3a;
+  animation: redPulse 0.9s ease-in-out infinite;
+}
+.glyph {
+  flex: none;
+}
+
+.ships {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.ship {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 80px 34px auto;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #d8eee9;
+  animation: rowIn 0.28s ease both;
+}
+.ship small {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: rgba(239, 230, 207, 0.7);
+}
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+.mini {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(239, 230, 207, 0.2);
+  background: transparent;
+  color: rgba(239, 230, 207, 0.7);
+  font-size: 11px;
+  cursor: pointer;
+}
+.mini[data-armed] {
+  border-color: #ff5a3a;
+  color: #ff9b80;
+  background: rgba(194, 56, 31, 0.2);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.pill {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(246, 217, 138, 0.12);
+  color: #f6d98a;
+  font-variant-numeric: tabular-nums;
+}
+.good {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 230, 207, 0.18);
+  background: rgba(0, 0, 0, 0.25);
+  color: #efe6cf;
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease;
+}
+.good:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(246, 217, 138, 0.6);
+}
+.good:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+.good[aria-pressed="true"] {
+  border-color: #f6d98a;
+}
+.muted {
+  color: rgba(239, 230, 207, 0.55);
+  font-size: 12px;
+  margin: 2px 0 8px;
+}
+.load {
+  padding: 8px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(67, 183, 176, 0.08);
+  border: 1px dashed rgba(111, 211, 200, 0.35);
+}
+.loadHead {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: rgba(239, 230, 207, 0.8);
+}
+.loadGoods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+}
+.action {
+  flex: 1;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(246, 217, 138, 0.45);
+  background: linear-gradient(180deg, rgba(246, 217, 138, 0.16), rgba(246, 217, 138, 0.04));
+  color: #f6d98a;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    transform 0.12s ease;
+}
+.action:hover:not(:disabled) {
+  background: rgba(246, 217, 138, 0.26);
+}
+.action:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.action[data-on] {
+  background: #f6d98a;
+  color: #1b1408;
+  box-shadow: 0 0 14px rgba(246, 217, 138, 0.5);
+}
+.pickHint {
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: #6fd3c8;
+  animation: blink 1.4s ease-in-out infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* ---------------------------------------------------------------- city window: shipyard */
+.shop {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background:
+    radial-gradient(100% 120% at 100% 0%, rgba(67, 183, 176, 0.14), transparent 60%),
+    rgba(0, 0, 0, 0.14);
+  border: 1px solid rgba(111, 211, 200, 0.28);
+}
+.shopHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+.req {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 11px;
+  border: 1px solid currentColor;
+}
+.req[data-ok="true"] {
+  color: #6fd39a;
+}
+.req[data-ok="false"] {
+  color: #ff8a6a;
+}
+.ships5 {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px;
+}
+.shipBuy {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  padding: 6px 8px;
+  border-radius: 8px;
+  text-align: left;
+  border: 1px solid rgba(111, 211, 200, 0.3);
+  background: rgba(10, 30, 34, 0.35);
+  color: inherit;
+  cursor: pointer;
+  animation: rowIn 0.3s ease both;
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.shipBuy:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: #6fd3c8;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.3);
+}
+.shipBuy[data-open] {
+  border-color: #f6d98a;
+  box-shadow: 0 0 0 1px #f6d98a inset;
+}
+.shipBuy:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.shipBuy b {
+  display: block;
+}
+.shipBuy small {
+  display: block;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.bad {
+  color: #ff8a6a;
+}
+
+/* ---------------------------------------------------------------- embark chip (army bar) */
+.embark {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.embarkSplit {
+  font-size: 11px;
+  color: #6fd3c8;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ship build queue (city window) */
+.queue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.queueItem {
+  position: relative;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 8px 4px;
+  overflow: hidden;
+  border-radius: 8px;
+  font-size: 11px;
+  background: rgba(67, 183, 176, 0.14);
+  color: #d8eee9;
+}
+.queueItem i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #43b7b0, #f6d98a);
+  transition: width 0.6s ease;
+}
+
+.closedSea {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #ffd8cc;
+  background: linear-gradient(90deg, rgba(194, 56, 31, 0.5), rgba(194, 56, 31, 0.15));
+  border: 1px solid rgba(255, 90, 58, 0.6);
+  animation: shake 0.45s ease both;
+}
+@keyframes shake {
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
+/* mobile landscape (extra) */
+@media (max-height: 430px) and (orientation: landscape) {
+  .card {
+    bottom: 96px;
+    width: min(330px, 46vw);
+    max-height: calc(100dvh - 120px);
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .ship {
+    grid-template-columns: 20px minmax(0, 1fr) 54px 28px auto;
+  }
+  .ships5 {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .ship,
+  .shipBuy,
+  .headIcon,
+  .waves,
+  .closedSea {
+    animation: none;
+  }
+}

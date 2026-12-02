@@ -87,6 +87,14 @@ export class CrownShared {
     return this.listDay === day ? this.polList : this.polities(day);
   }
 
+  /**
+   * The cached list as it is, never refreshed (views only: a refresh moves the cache's schedule, and a
+   * resumed run starts with an empty cache, so a view that refreshed it would change what the AI reads).
+   */
+  peekPolities(): readonly PolityInfo[] {
+    return this.polList;
+  }
+
   /** Invalidate the polity cache (after a transfer / death within the same day). */
   dirtyPolities(): void {
     this.polDay = -1;
@@ -157,29 +165,35 @@ export class CrownShared {
   /** Add the bordering pairs of rows [y0, y1) (each cell vs its east and south neighbour) to `set`. */
   scanBorders(y0: number, y1: number, set: Set<number>): void {
     const owner = this.ctx.field.owner;
-    const c1 = y1 * SIM_W;
+    const rows = SIM_CELLS / SIM_W;
     // Borders run along rows: the same pair repeats cell after cell, so skip the Set for repeats.
+    // Perf (M5 Passada B): row by row (no modulo per cell), interior cells (same owner east and south)
+    // cost two reads and two compares.
     let lastE = -1;
     let lastS = -1;
-    for (let c = y0 * SIM_W; c < c1; c++) {
-      const o = owner[c];
-      if (!o) continue;
-      const x = c % SIM_W;
-      const e = owner[c - x + (x === SIM_W - 1 ? 0 : x + 1)];
-      if (e && e !== o) {
-        const k = o < e ? o * 65536 + e : e * 65536 + o;
-        if (k !== lastE) {
-          set.add(k);
-          lastE = k;
-        }
-      }
-      if (c + SIM_W < SIM_CELLS) {
-        const s = owner[c + SIM_W];
-        if (s && s !== o) {
-          const k = o < s ? o * 65536 + s : s * 65536 + o;
-          if (k !== lastS) {
+    for (let y = y0; y < y1; y++) {
+      const r0 = y * SIM_W;
+      const south = y + 1 < rows;
+      for (let x = 0; x < SIM_W; x++) {
+        const c = r0 + x;
+        const o = owner[c];
+        if (!o) continue;
+        const e = owner[x === SIM_W - 1 ? r0 : c + 1];
+        if (e !== o && e) {
+          const k = o < e ? o * 65536 + e : e * 65536 + o;
+          if (k !== lastE) {
             set.add(k);
-            lastS = k;
+            lastE = k;
+          }
+        }
+        if (south) {
+          const s = owner[c + SIM_W];
+          if (s !== o && s) {
+            const k = o < s ? o * 65536 + s : s * 65536 + o;
+            if (k !== lastS) {
+              set.add(k);
+              lastS = k;
+            }
           }
         }
       }

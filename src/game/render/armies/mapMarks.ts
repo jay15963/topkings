@@ -95,7 +95,7 @@ function reasonOf(x: unknown): { icon: AttrIcon; text: string } {
 }
 
 /** The player's allies, from whichever M5 shape sim-diplo publishes. */
-function alliesOf(s: SimSnapshot, player: number): Set<number> {
+export function alliesOf(s: SimSnapshot, player: number): Set<number> {
   const out = new Set<number>();
   if (!player) return out;
   const any = s as unknown as Record<string, unknown>;

@@ -10,6 +10,9 @@
  */
 import { BUILDINGS_UI, GOODS_UI, KIND_LABEL } from "@/ui/hud/economy/meta";
 import { IDEAS, IDEA_KIND_LABEL } from "@/game/sim/ideas/catalog";
+import { UNIT_DEFS, type UnitDef } from "@/game/sim/war/units";
+import { SHIP_DEFS, SHIP_IDEA, type ShipDef } from "@/game/sim/war/naval";
+import { SETTLEMENT_STAGE_LABEL } from "@/game/sim/types";
 
 export type CodexCategory =
   | "inicio"
@@ -23,6 +26,7 @@ export type CodexCategory =
   | "pesquisa"
   | "guerra"
   | "unidades"
+  | "marinha"
   | "diplomacia";
 
 export const CATEGORY_ORDER: readonly CodexCategory[] = [
@@ -37,6 +41,7 @@ export const CATEGORY_ORDER: readonly CodexCategory[] = [
   "pesquisa",
   "guerra",
   "unidades",
+  "marinha",
   "diplomacia",
 ];
 
@@ -52,6 +57,7 @@ export const CATEGORY_LABEL: Record<CodexCategory, string> = {
   pesquisa: "Pesquisa e Ideias",
   guerra: "Guerra",
   unidades: "Unidades e suprimento",
+  marinha: "Marinha",
   diplomacia: "Diplomacia",
 };
 
@@ -68,6 +74,7 @@ export const CATEGORY_COLOR: Record<CodexCategory, string> = {
   pesquisa: "#4fd0e8",
   guerra: "#c2381f",
   unidades: "#a04040",
+  marinha: "#3f7fb0",
   diplomacia: "#2f7d5b",
 };
 
@@ -109,6 +116,15 @@ const HAND: CodexEntry[] = [
     category: "inicio",
     body:
       "Este livro. Tem busca, categorias e uma aba de **Tutorial** com os passos da primeira hora. Abra pelo botão da barra abaixo do [[cartao-reino|cartão do reino]] ou clicando no título de qualquer tooltip. Regra de ouro do jogo: toda atualização atualiza a Enciclopédia.",
+  },
+  {
+    id: "criar-civilizacao",
+    title: "Criar civilização",
+    category: "inicio",
+    summary: "Na tela inicial: bandeira, cor, nome do reino, Casa, cultura e lugar de início, escolhido ou sorteado.",
+    body:
+      "Na tela inicial, **Criar civilização** abre uma carta iluminada. Nas abas do arauto você monta a [[bandeiras|bandeira]]: **Campo** (divisão e cores), **Símbolo** (busca entre 630 símbolos, cor e quantidade), **Peças** (peça honrosa e borda) e **Brasão** (escudo, coroa, louros). **Sortear** usa o mesmo gerador do jogo. Até ~1500 a.S. a bandeira é levada como estandarte totêmico.\n\nNa aba **Reino**: a **cor do reino**, o **nome do reino**, o nome da **Casa** da [[dinastia]], o da **cultura e língua** ([[nomes]]) e o **lugar de início**, escolhido no mapa ou sorteado. **Fundar** começa o mundo com o seu povo; tudo fica salvo no jogo e continua determinístico ([[seed]]).",
+    aliases: ["criar civilização", "nova civilização", "civilização personalizada", "editor de bandeira"],
   },
   {
     id: "legado",
@@ -259,7 +275,7 @@ const HAND: CodexEntry[] = [
     title: "Bandeiras",
     category: "mundo",
     body:
-      "Cada reino tem bandeira hereditária: divisões, ordinários, bordas, brasões e centenas de cargas (animais, plantas, astros, ferramentas, arquitetura). Rebeldes invertem as cores; uniões esquartejam; colônias levam a mãe no cantão.",
+      "Cada reino tem bandeira hereditária: divisões, ordinários, bordas, brasões e 630 símbolos (animais, plantas, astros, ferramentas, armas, arquitetura, formas). Você pode desenhar a sua em [[criar-civilizacao|Criar civilização]]. Rebeldes invertem as cores; uniões esquartejam; colônias levam a mãe no cantão.",
   },
   {
     id: "nomes",
@@ -492,7 +508,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Entradas e saídas do Tesouro, e o nível de gasto de cada setor do Estado.",
     body:
-      "Mostra todas as entradas e saídas do [[tesouro|Tesouro]] mês a mês. Desde a M5 tem **controles por setor** (0–100%, padrão 60%):\n\n**Exército** e **marinha**: abaixo de 30% → barra [[desgaste|vermelha]] (perdas lentas), abaixo de 50% → amarela, a partir de 50% → verde (o padrão de 60% já é verde). **Construção**: ritmo das obras. **Educação**: [[instrucao|Instrução]] e [[pesquisa]]. **Corte**: gastos da corte.",
+      "Mostra todas as entradas e saídas do [[tesouro|Tesouro]] mês a mês. Desde a M5 tem **controles por setor** (0–100%, padrão 60%):\n\n**Exército** e **marinha**: o soldo e a manutenção custam de 0,4× (0%) a 1,4× (100%); abaixo de 30% → barra [[desgaste|vermelha]] (perdas lentas), abaixo de 50% → amarela, a partir de 50% → verde (o padrão de 60% já é verde). A marinha também multiplica a manutenção em madeira das [[frota|frotas]]. **Construção**: ritmo das obras. **Educação**: [[instrucao|Instrução]] e [[pesquisa]]. **Corte**: gastos da corte.",
     aliases: ["orçamento", "setores", "soldo"],
   },
   {
@@ -649,7 +665,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Construídas nas cidades com bens, Riqueza, mão de obra e tempo; mantidas com soldo.",
     body:
-      "Cada cidade constrói unidades na sua janela. Custam bens, [[riqueza|Riqueza]], [[mao-de-obra|mão de obra]] e tempo, e se mantêm com soldo e bens por mês. Tipos iniciais: [[lanceiros|Lanceiros]], [[arqueiros|Arqueiros]] e [[cavaleiros|Cavaleiros]]; outros são liberados por [[pesquisa|Ideias]]. E as civis: [[colono|Colono]] e [[explorador|Explorador]].\n\nCada unidade tem **homens sãos, feridos e mortos**: feridos voltam com o tempo (barra verde), mortos não.",
+      "Cada cidade constrói unidades na sua janela. Custam bens, [[riqueza|Riqueza]], [[mao-de-obra|mão de obra]] e tempo, e se mantêm com soldo e bens por mês. Tipos iniciais: [[lanceiros|Lanceiros]], [[arqueiros|Arqueiros]] e [[cavaleiros|Cavaleiros]]. [[pesquisa|Ideias]] liberam [[carro-de-guerra|Carros de Guerra]], [[falange|Falange]], [[arqueiros-montados|Arqueiros Montados]], [[arqueiros-compostos|Arqueiros de Arco Composto]], [[cavalaria-pesada|Cavalaria Pesada]] e os [[marinha|navios]]. E as civis: [[colono|Colono]] e [[explorador|Explorador]].\n\nCada cidade tem uma fila de até **4** unidades; cancelar devolve metade da Riqueza e toda a mão de obra.\n\nCada unidade tem **homens sãos, feridos e mortos**: feridos voltam com o tempo (barra verde), mortos não.",
     aliases: ["unidade", "tropas", "recrutar", "construir unidade"],
   },
   {
@@ -662,14 +678,46 @@ const HAND: CodexEntry[] = [
     id: "arqueiros",
     title: "Arqueiros",
     category: "unidades",
-    body: "Atiram antes do choque e sofrem no corpo a corpo. Melhoram com o Arco Composto.",
+    body: "Atiram antes do choque e sofrem no corpo a corpo. A Ideia Arco Composto libera uma unidade melhor, os [[arqueiros-compostos|Arqueiros de Arco Composto]].",
   },
   {
     id: "cavaleiros",
     title: "Cavaleiros",
     category: "unidades",
-    body: "Rápidos e fortes no ataque; exigem [[bem-cavalos|cavalos]]. A Cavalaria Pesada vem com Ideias.",
+    body: "Rápidos e fortes no ataque, caros de manter; só uma **Cidade** (20 mil) os forma, e o exército consome [[bem-cavalos|cavalos]] do mercado. A [[cavalaria-pesada|Cavalaria Pesada]] vem com Ideias.",
     aliases: ["cavalaria"],
+  },
+  {
+    id: "carro-de-guerra",
+    title: "Carros de Guerra",
+    category: "unidades",
+    body: "Carros puxados a cavalo: choque terrível em campo aberto, mas caros e poucos homens. Liberados pela Ideia Carro de Guerra.",
+    aliases: ["carros de guerra", "carro de guerra"],
+  },
+  {
+    id: "falange",
+    title: "Falange",
+    category: "unidades",
+    body: "Muralha de lanças longas em fileiras cerradas: a infantaria pesada que segura qualquer carga. Liberada por Ideia.",
+  },
+  {
+    id: "arqueiros-montados",
+    title: "Arqueiros Montados",
+    category: "unidades",
+    body: "Flechas a galope: o terror da estepe. Enxergam longe e podem ser formados até numa Aldeia. Liberados por Ideia.",
+  },
+  {
+    id: "arqueiros-compostos",
+    title: "Arqueiros de Arco Composto",
+    category: "unidades",
+    body: "Arcos de chifre e tendão: flechas que voam o dobro. A evolução dos [[arqueiros|Arqueiros]], liberada pela Ideia Arco Composto.",
+    aliases: ["arco composto"],
+  },
+  {
+    id: "cavalaria-pesada",
+    title: "Cavalaria Pesada",
+    category: "unidades",
+    body: "Cavaleiros couraçados: a carga que decide batalhas, e a unidade mais cara de manter. Liberada por Ideia.",
   },
   {
     id: "colono",
@@ -677,7 +725,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Tira gente da cidade, come muita comida até fundar uma aldeia com Colonizar.",
     body:
-      "Construído numa cidade, leva parte da população dela e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). A IA usa o mesmo sistema.",
+      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
     aliases: ["colonizar", "colonos", "colonização"],
   },
   {
@@ -685,7 +733,7 @@ const HAND: CodexEntry[] = [
     title: "Explorador",
     category: "unidades",
     body:
-      "Rápido e de olhar longo: revela o [[nevoa|mar de nuvens]] cerca de 3× mais longe que as outras unidades. Também sofre [[desgaste]], e isso é o limite natural de até onde chega a pé.",
+      "Rápido e de olhar longo: revela o [[nevoa|mar de nuvens]] cerca de 3× mais longe que as outras unidades. Também sofre [[desgaste]]: longe das suas cidades perde homens, e esse é o limite natural de até onde chega a pé. Num [[barco-remo|Barco a Remo]] ele explora a costa.",
     aliases: ["exploradores", "exploração"],
   },
   {
@@ -694,7 +742,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Cada cidade sustenta algumas unidades; acima disso, ou longe de cidades, há desgaste.",
     body:
-      "Cada cidade sustenta um número de unidades militares proporcional à população. Acima do limite, ou longe de cidades, há [[desgaste]]. Unidades reabastecem em cidades próprias, de [[alianca|aliados]] e de quem tem [[fronteiras-abertas|fronteiras abertas]] com você.",
+      "Cada assentamento sustenta unidades militares conforme a população: **1 + 1 a cada 5 mil** pessoas (Acampamentos e Aldeias, só 1 se passarem de 1.500). O limite é a soma do reino. Acima dele a barra fica **amarela**; muito acima (mais de 50%), **vermelha**.\n\nNa sua própria terra a unidade está sempre abastecida. Fora dela precisa estar a até **~220 km** de uma cidade sua ou em terra que você ocupa. Em terra de [[alianca|aliados]] e de quem tem [[fronteiras-abertas|fronteiras abertas]] ela pode entrar; [[portos-compartilhados|portos compartilhados]] e o [[estoque-frota|estoque de uma frota]] também abastecem.",
     aliases: ["abastecimento", "limite de suprimento"],
   },
   {
@@ -703,7 +751,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Barra sobre cada unidade: vermelho perde homens, amarelo estável, verde cura feridos.",
     body:
-      "Toda unidade tem uma barra: **vermelho** perde homens devagar (feridos viram mortos), **amarelo** está estável, **verde** recupera os feridos. A cor final é a **pior** entre o [[suprimento]] e o setor de exército do [[orcamento|Orçamento]].\n\nUm ícone acima da unidade mostra o motivo: cidade sem capacidade (\"sustenta 2, há 4\"), longe de cidades, território fechado ou orçamento cortado. Passe o mouse nele.",
+      "Toda unidade tem uma barra: **vermelho** perde homens devagar (feridos morrem ~2% ao dia e, com excesso de unidades, território fechado ou orçamento cortado, sãos viram feridos), **amarelo** está estável, **verde** recupera ~3% dos feridos por dia. A cor final é a **pior** entre o [[suprimento]] e o setor de exército do [[orcamento|Orçamento]].\n\nUm ícone acima da unidade mostra o motivo: cidades sem capacidade (\"sustenta 2, há 4\"), longe de cidades, território fechado, sem comida ou orçamento cortado/apertado. Passe o mouse nele. Navios têm o seu próprio [[desgaste-mar|desgaste no mar]].",
     aliases: ["atrito", "attrition", "feridos", "mortos"],
   },
   {
@@ -712,8 +760,164 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Não se entra em território alheio sem fronteiras abertas, aliança ou guerra.",
     body:
-      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo.",
+      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. No mar vale a [[zona-maritima|zona marítima]].",
     aliases: ["fronteira fechada", "território"],
+  },
+
+  // ---------------- Marinha (Passada B) ----------------
+  {
+    id: "marinha",
+    title: "Marinha",
+    category: "marinha",
+    summary: "Navios construídos em cidades com porto formam frotas que exploram, transportam, abastecem e lutam no mar.",
+    body:
+      "Cidades costeiras constroem **navios** na janela da cidade (até 3 na fila). Navios formam [[frota|frotas]], que andam pelo mar como os [[exercito|exércitos]] andam pela terra: exploram a costa, levam tropas e colonos ([[embarcar|embarque]]), carregam [[estoque-frota|estoque]] para abastecer hostes e lutam em [[batalha-naval|batalhas navais]].\n\nOs cinco navios: [[barco-remo|Barco a Remo]], [[barca-carga|Barca de Carga]], [[gale|Galé]], [[gale-grande|Galé Grande]] e [[nau-vela|Nau Mercante à Vela]]. Os de guerra e a Nau exigem um [[estaleiro|Estaleiro]]. Construir custa [[riqueza|Riqueza]], [[bem-madeira|madeira]] e [[mao-de-obra|mão de obra]] (a tripulação); a manutenção é paga todo mês em **madeira** e um pouco de Riqueza, sempre pelo dono, multiplicada pelo setor **marinha** do [[orcamento|Orçamento]].\n\nNo mar há [[desgaste-mar|desgaste]]: lento na costa, rápido em alto mar. Navios no vermelho [[afundar|afundam]].",
+    aliases: ["navio", "navios", "naval"],
+    see: ["frota", "porto-naval", "zona-maritima"],
+  },
+  {
+    id: "porto-naval",
+    title: "Cidades com porto",
+    category: "marinha",
+    summary: "Só cidades na costa constroem navios; cidades de rio com saída para o mar fazem Barcos a Remo.",
+    body:
+      "Uma cidade **costeira** pode construir navios. Uma cidade de **rio com saída para o mar** só faz o [[barco-remo|Barco a Remo]], que desce o rio até a costa. [[gale|Galé]], [[gale-grande|Galé Grande]] e [[nau-vela|Nau]] exigem também um [[estaleiro|Estaleiro]] na cidade.\n\nO ícone de **mar** acima de um [[colono|Colono]] avisa se a aldeia nova terá porto.",
+    aliases: ["porto de navios", "cidade portuária", "cidade costeira"],
+  },
+  {
+    id: "estaleiro",
+    title: "Estaleiro",
+    category: "marinha",
+    summary: "Instituição de cidade costeira que permite construir Galés, Galés Grandes e Naus.",
+    body:
+      "Uma **Instituição** construída num [[lotes|lote]] de cidade costeira. Sem ela a cidade só faz [[barco-remo|Barcos a Remo]] e [[barca-carga|Barcas de Carga]]; com ela, também [[gale|Galés]], [[gale-grande|Galés Grandes]] e [[nau-vela|Naus Mercantes]]. Cascos pedem [[bem-madeira|madeira]] e [[bem-piche|piche]].",
+    aliases: ["estaleiros"],
+  },
+  {
+    id: "barco-remo",
+    title: "Barco a Remo",
+    category: "marinha",
+    summary: "O primeiro barco: explora a costa e os rios e leva pouca gente. Única embarcação de cidades de rio.",
+    body:
+      "Troncos escavados e remos. Pode ser feito em cidade costeira **ou** de rio com saída para o mar, sem Estaleiro. Barato, ótimo para explorar a costa e levar um [[explorador|Explorador]] ou um [[colono|Colono]]. Casco fraco: em alto mar se desgasta depressa.",
+    aliases: ["barco a remo", "barcos a remo", "barcoRemo", "canoa"],
+  },
+  {
+    id: "barca-carga",
+    title: "Barca de Carga",
+    category: "marinha",
+    summary: "Bojuda e lenta: leva muita gente e muito estoque, quase não luta.",
+    body:
+      "Feita em qualquer porto, sem Estaleiro. Leva muitos homens e bastante [[estoque-frota|estoque]]: é o navio de abastecer hostes do outro lado do mar. Luta mal; proteja-a com [[gale|Galés]]. Se afundar, a carga vai junto.",
+    aliases: ["barca de carga", "barcas de carga", "barcaCarga", "cargueiro"],
+  },
+  {
+    id: "gale",
+    title: "Galé",
+    category: "marinha",
+    summary: "Remos em fileira e esporão: o navio de guerra da costa. Exige Estaleiro.",
+    body:
+      "Remos em fileiras e esporão na proa; exige [[estaleiro|Estaleiro]]. É o navio de guerra da costa: bom combate, transporte médio, a mais rápida dos navios a remo. Em alto mar se desgasta rápido.",
+    aliases: ["galé", "galés"],
+  },
+  {
+    id: "gale-grande",
+    title: "Galé Grande",
+    category: "marinha",
+    summary: "Casco reforçado: a rainha das batalhas no mar. Exige Estaleiro.",
+    body:
+      "Mais fileiras de remos e casco reforçado; exige [[estaleiro|Estaleiro]]. A rainha das [[batalha-naval|batalhas navais]]: o maior casco e o maior combate, e a manutenção mais cara.",
+    aliases: ["galé grande", "galés grandes", "galeGrande"],
+  },
+  {
+    id: "nau-vela",
+    title: "Nau Mercante à Vela",
+    category: "marinha",
+    summary: "Vela e porão fundo: viagens longas, o maior estoque, desgasta pouco no alto mar. Exige Estaleiro.",
+    body:
+      "O vento empurra o casco: menos remadores, mais carga. Exige [[estaleiro|Estaleiro]]. É o navio mais rápido, leva mais gente e mais [[estoque-frota|estoque]] que qualquer outro e **quase não se desgasta em alto mar**: o navio das travessias longas. Luta pouco. Navios de alto mar de verdade (caravelas) não existem nesta era.",
+    aliases: ["nau", "naus", "nau mercante", "nauVela", "veleiro"],
+  },
+  {
+    id: "frota",
+    title: "Frota",
+    category: "marinha",
+    summary: "Um grupo de navios que navega junto; soma combate, transporte e estoque.",
+    body:
+      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Selecione-a e clique num ponto do mar: aparece a rota marítima com o tempo de viagem; clique de novo para confirmar. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas no mesmo lugar, **separar** navios e **dissolver** navio por navio.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
+    aliases: ["frotas", "esquadra"],
+  },
+  {
+    id: "desgaste-mar",
+    title: "Desgaste no mar",
+    category: "marinha",
+    summary: "O casco se gasta no mar: devagar na costa (até ~80 km), depressa em alto mar. No vermelho, navios afundam.",
+    body:
+      "Todo dia no mar o **casco** se gasta: devagar na **costa** (até ~80 km de terra), depressa em **alto mar** (a [[nau-vela|Nau à Vela]] muito menos). Parada num porto amigo, a frota não se gasta.\n\nA barra da frota fica **amarela** em alto mar, depois de 120 dias longe de um porto amigo, com o orçamento da marinha apertado ou com a tropa embarcada sem comida. Fica **vermelha** se a madeira da manutenção não foi paga, se o orçamento da marinha foi cortado ou depois de 240 dias longe de porto: aí o casco se gasta em dobro e navios com menos da metade do casco podem [[afundar|afundar]] a qualquer dia.\n\nCom a barra **verde**, num porto amigo, o casco se [[reparo|repara]]. Passe o mouse no ícone da frota para ver o motivo.",
+    aliases: ["desgaste no mar", "desgaste naval", "alto mar"],
+  },
+  {
+    id: "reparo",
+    title: "Reparo do casco",
+    category: "marinha",
+    summary: "Com a barra verde, parada a até ~40 km de uma cidade sua, aliada ou com portos compartilhados, a frota recupera 5% do casco por dia.",
+    body:
+      "Navios recuperam o casco **só com a barra verde**, **parados** a até ~40 km de uma cidade **sua**, de um [[alianca|aliado]] ou de um reino com quem você tem [[portos-compartilhados|portos compartilhados]]: cerca de **5% do casco por dia**. Longe de portos amigos o casco só cai.",
+    aliases: ["reparar", "consertar", "casco"],
+  },
+  {
+    id: "afundar",
+    title: "Naufrágio",
+    category: "marinha",
+    summary: "Navios sem casco, ou no vermelho com o casco abaixo da metade, afundam de vez, levando tropa e carga além da capacidade.",
+    body:
+      "Um navio afunda quando o casco chega a zero, em [[desgaste-mar|desgaste]] ou em [[batalha-naval|batalha]], e no **vermelho** um navio com menos da metade do casco pode ir ao fundo a qualquer dia. **Não há feridos no mar:** navios afundados não voltam.\n\nA frota perde a capacidade daquele navio: a tropa embarcada e o [[estoque-frota|estoque]] que não cabem mais nos navios restantes se perdem. Se o último navio afunda, a frota inteira se perde com quem estiver a bordo.",
+    aliases: ["afundar", "naufrágio", "afundado"],
+  },
+  {
+    id: "estoque-frota",
+    title: "Estoque da frota",
+    category: "marinha",
+    summary: "Bens carregados a bordo; a tropa embarcada e as hostes a até ~40 km de uma frota sua ou aliada comem dele.",
+    body:
+      "Com a frota a até ~40 km de uma cidade **sua**, o cartão da frota deixa **carregar** bens do [[celeiro]] dessa cidade ou **descarregar** de volta. A capacidade é a soma dos navios ([[nau-vela|Nau]] e [[barca-carga|Barca de Carga]] levam mais).\n\nComida (grão, peixe, gado, frutas) alimenta primeiro a tropa embarcada; depois, as hostes de terra a até **~40 km** de uma frota sua ou aliada se abastecem dela como de uma cidade. Um pequeno ícone sobre a frota mostra o nível: **vermelho** é crítico. Assim um exército vive do mar numa costa estrangeira.",
+    aliases: ["estoque da frota", "carregar", "descarregar", "abastecer pelo mar", "suprimento naval"],
+  },
+  {
+    id: "embarcar",
+    title: "Embarcar e desembarcar",
+    category: "marinha",
+    summary: "Uma hoste a até ~30 km de uma frota sua na costa sobe a bordo; o botão mostra quantos sobem e quantos ficam.",
+    body:
+      "Leve a hoste até a costa, a até **~30 km** de uma [[frota]] sua, e use **Embarcar**: o botão mostra \"sobem X · ficam Y\", porque só sobe quem cabe na capacidade de transporte. [[colono|Colonos]] e [[explorador|Exploradores]] também embarcam.\n\nPara **Desembarcar**, aponte um ponto em terra perto da costa: a frota navega até lá e a tropa desce. Quem está a bordo come do [[estoque-frota|estoque]] e afunda junto se o navio [[afundar|afundar]].",
+    aliases: ["embarque", "desembarcar", "desembarque", "transporte", "travessia"],
+  },
+  {
+    id: "zona-maritima",
+    title: "Zona marítima",
+    category: "marinha",
+    summary: "O mar a até ~60 km da costa de um reino é dele: navios alheios não entram sem guerra, tratado ou aliança.",
+    body:
+      "Cada reino tem uma faixa de mar invisível ao longo da sua costa (até **~60 km**). Navios de fora não entram nela, como nas [[fronteiras]] de terra, a não ser em [[guerra]], com [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]] ou [[portos-compartilhados|portos compartilhados]]. Uma rota que cruza águas fechadas é recusada e o cursor avisa **mar fechado**.",
+    aliases: ["zona marítima", "mar fechado", "águas territoriais"],
+  },
+  {
+    id: "portos-compartilhados",
+    title: "Portos compartilhados",
+    category: "marinha",
+    summary: "Tratado: as frotas de cada lado entram na zona marítima do outro e se reparam nos portos dele.",
+    body:
+      "Um [[tratados|tratado]] mútuo, mais fácil que fronteiras abertas ([[relutancia|relutância]] 20). As frotas de cada lado podem entrar na [[zona-maritima|zona marítima]] do outro e [[reparo|reparar o casco]] perto das cidades dele. Proponha pelo [[cartao-diplomatico|cartão diplomático]]; a IA também propõe. Romper custa −10 de relação.",
+    aliases: ["portos compartilhados", "portshare", "compartilhar portos"],
+  },
+  {
+    id: "batalha-naval",
+    title: "Batalha naval",
+    category: "marinha",
+    summary: "Frotas inimigas a até ~20 km lutam todo dia; combate e casco decidem; a mais fraca foge para o porto.",
+    body:
+      "Quando frotas em [[guerra]] chegam a ~20 km uma da outra, lutam todo dia: o dano que cada lado causa cresce com o **combate** somado dos navios, e o **casco** o absorve. Quando um lado fica com menos de um terço da força do outro, foge para o porto. [[gale|Galés]] e [[gale-grande|Galés Grandes]] são feitas para isso; transportes lutam mal. Navios perdidos [[afundar|afundam]] com a carga e a tropa.",
+    aliases: ["batalha no mar", "combate naval"],
   },
 
   // ---------------- Diplomacia ----------------
@@ -731,7 +935,7 @@ const HAND: CodexEntry[] = [
     category: "diplomacia",
     summary: "De −100 a +100 entre cada par de reinos; decidem se um tratado é aceito.",
     body:
-      "Sobem com presentes, tratados, casamentos e a ação **Melhorar relações**; caem com guerras, disputas de fronteira, recusas e rivalidade, e derivam devagar todo mês. Um reino só aceita um tratado se relação + interesse vencer a [[relutancia|relutância]].",
+      "Sobem com presentes, tratados, casamentos e a ação **Melhorar relações** (um enviado: +3 por mês durante 24 meses, um por reino); caem com guerras (−60 ao declarar), disputas de fronteira, recusas (−5 por proposta recusada, −30 por chamado de aliado recusado) e rivalidade, e voltam devagar (1 por mês) ao nível natural do par. Entrar na guerra de um aliado dá +15. Um reino só aceita um tratado se relação + interesse vencer a [[relutancia|relutância]].",
     aliases: ["relação", "melhorar relações"],
   },
   {
@@ -739,14 +943,14 @@ const HAND: CodexEntry[] = [
     title: "Relutância",
     category: "diplomacia",
     body:
-      "A trava dos [[tratados]]: cada tipo exige uma soma mínima de [[relacoes|relação]] e interesse. Aliança é o mais difícil; compartilhar mapas, o mais fácil.",
+      "A trava dos [[tratados]]: cada tipo exige uma soma mínima de [[relacoes|relação]] e interesse. **Compartilhar mapas 5**, **portos compartilhados 20**, **fronteiras abertas 25**, **aliança 50** (e ninguém tem mais de 3 aliados). Uma proposta recusada só pode ser repetida depois de um ano.",
   },
   {
     id: "tratados",
     title: "Tratados",
     category: "diplomacia",
     body:
-      "Acordos entre dois reinos: [[compartilhar-mapas|compartilhar mapas]], [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]], portos compartilhados (com a marinha) e [[tratados-comerciais|comércio]]. Assinar um tratado revela o território do outro reino. Romper um tratado custa relação.",
+      "Acordos entre dois reinos: [[compartilhar-mapas|compartilhar mapas]], [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]], [[portos-compartilhados|portos compartilhados]] e [[tratados-comerciais|comércio]]. Assinar um tratado revela o território do outro reino. Romper custa relação: mapas −5, portos −10, fronteiras −15, aliança −35.",
     aliases: ["tratado", "romper tratado"],
   },
   {
@@ -769,7 +973,7 @@ const HAND: CodexEntry[] = [
     category: "diplomacia",
     summary: "Aliados são chamados para guerras defensivas e ofensivas e precisam aceitar; recusar custa relação.",
     body:
-      "O tratado mais forte. Quando um aliado entra em guerra, **defensiva ou ofensiva**, ele chama os aliados; cada um precisa **aceitar** o chamado, e recusar custa cerca de −30 de [[relacoes|relação]]. Você também é chamado e decide. Aliados abrem fronteiras e [[suprimento]] um ao outro. Cidades aliadas têm placa azul no mapa; inimigas, vermelha.",
+      "O tratado mais forte. Quando um aliado entra em guerra, **defensiva ou ofensiva**, ele chama os aliados; cada um precisa **aceitar** o chamado, e recusar custa cerca de −30 de [[relacoes|relação]]. Você também é chamado e decide. Aliados abrem as fronteiras um ao outro (e os portos, para [[reparo]]). No máximo **3** alianças por reino. Cidades aliadas têm placa azul no mapa; inimigas, vermelha.",
     aliases: ["aliado", "aliados", "chamar aliados"],
   },
   {
@@ -789,6 +993,91 @@ const HAND: CodexEntry[] = [
     aliases: ["potências", "posição", "classificação"],
   },
 ];
+
+// ---------------- generated: unit and ship numbers (always match war/units.ts) ----------------
+
+/** Unit kind (sim key) → entry id. Ships are listed even before navy-core adds them to UNIT_DEFS. */
+const UNIT_ENTRY: Record<string, string> = {
+  lanceiros: "lanceiros",
+  arqueiros: "arqueiros",
+  cavaleiros: "cavaleiros",
+  colono: "colono",
+  explorador: "explorador",
+  falange: "falange",
+  carroDeGuerra: "carro-de-guerra",
+  cavalariaPesada: "cavalaria-pesada",
+  arqueirosCompostos: "arqueiros-compostos",
+  arqueirosMontados: "arqueiros-montados",
+  barcoRemo: "barco-remo",
+  barcaCarga: "barca-carga",
+  gale: "gale",
+  galeGrande: "gale-grande",
+  nauVela: "nau-vela",
+};
+
+function fmt(n: number): string {
+  return n.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+}
+
+/** Ideas that gate a unit or ship kind (from the Ideas catalog, so it always matches research). */
+function ideasFor(kinds: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const i of IDEAS) for (const u of i.unlocks ?? []) if (kinds.includes(u.kind) && !out.includes(i.name)) out.push(i.name);
+  return out;
+}
+
+function unitStats(def: UnitDef): string {
+  const parts: string[] = [`${fmt(def.men)} homens`, `${fmt(def.days)} dias de obra`, `${fmt(def.riqueza)} de Riqueza`];
+  if (def.mao) parts.push(`${fmt(def.mao)} de mão de obra`);
+  if (def.popCost) parts.push(`${fmt(def.popCost)} pessoas da cidade`);
+  if (def.upkeepMonth) parts.push(`soldo ${fmt(def.upkeepMonth)}/mês`);
+  if (def.foodMonth) parts.push(`come ${fmt(def.foodMonth)}/mês`);
+  parts.push(`visão ${fmt(def.visionKm)} km`);
+  const stage = SETTLEMENT_STAGE_LABEL[def.minStage];
+  if (stage) parts.push(`exige ${stage} ou maior`);
+  if (!def.military) parts.push("não conta no limite de suprimento");
+  const ideas = ideasFor([def.kind]);
+  if (ideas.length) parts.push(`Ideia: ${ideas.join(", ")}`);
+  return `**Números:** ${parts.join(" · ")}.`;
+}
+
+function pct(x: number): string {
+  return `${fmt(x * 100)}%`;
+}
+
+function shipStats(d: ShipDef): string {
+  const parts: string[] = [
+    `casco ${fmt(d.hull)}`,
+    `combate ${fmt(d.combat)}`,
+    `transporte ${fmt(d.transport)} homens`,
+    `estoque ${fmt(d.stock)}`,
+    `${fmt(d.kmDay)} km/dia`,
+    `desgaste ${pct(d.wearCoast)}/dia na costa, ${pct(d.wearOpen)}/dia em alto mar`,
+    `custa ${fmt(d.riqueza)} de Riqueza, ${fmt(d.madeira)} de madeira e ${fmt(d.mao)} de mão de obra`,
+    `${fmt(d.days)} dias de obra`,
+    `manutenção ${fmt(d.woodMonth)} de madeira e ${fmt(d.riquezaMonth)} de Riqueza/mês`,
+    d.shipyard ? "exige Estaleiro" : d.river ? "porto ou rio com saída para o mar" : "qualquer porto",
+  ];
+  const ideas = ideasFor([d.kind, SHIP_IDEA[d.kind]]);
+  if (ideas.length) parts.push(`Ideia: ${ideas.join(", ")}`);
+  return `**Números:** ${parts.join(" · ")}.`;
+}
+
+function appendStats(kind: string, text: string, blurb: string): void {
+  const id = UNIT_ENTRY[kind];
+  const e = id ? HAND.find((x) => x.id === id) : undefined;
+  if (!e) return;
+  e.body = `${e.body}\n\n${text}`;
+  if (!e.summary && blurb) e.summary = blurb;
+}
+
+for (const def of Object.values(UNIT_DEFS) as UnitDef[]) appendStats(def.kind, unitStats(def), def.blurb);
+for (const d of Object.values(SHIP_DEFS) as ShipDef[]) appendStats(d.kind, shipStats(d), d.blurb);
+
+/** Entry id of a unit or ship kind (sim key, e.g. "galeGrande" → "gale-grande"). */
+export function unitEntryId(kind: string): string | undefined {
+  return UNIT_ENTRY[kind];
+}
 
 // ---------------- generated: goods, buildings, Ideas ----------------
 
@@ -891,7 +1180,9 @@ const BY_ID = new Map<string, CodexEntry>();
 const BY_ALIAS = new Map<string, CodexEntry>();
 for (const e of ENTRIES) {
   BY_ID.set(e.id, e);
-  BY_ALIAS.set(normalize(e.title), e);
+  // First title wins (hand-written before generated: the ship "Galé" before the Idea "Galé").
+  const k = normalize(e.title);
+  if (!BY_ALIAS.has(k)) BY_ALIAS.set(k, e);
 }
 // Aliases of hand-written entries win over generated ones (e.g. "cobre" the Idea vs the good: good first).
 for (const e of ENTRIES) {

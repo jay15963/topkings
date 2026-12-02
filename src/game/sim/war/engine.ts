@@ -92,6 +92,7 @@ import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from
 import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
 import { ATTRITION_REASON_BIT, ATTRITION_REASONS, ATTRITION_TIERS, DEFAULT_UNIT_HOOKS, GREEN_HEAL_PER_DAY, MAX_BUILDS_PER_CITY, MAX_UNITS_PER_ARMY, MILITARY_KINDS, RED_DIE_PER_DAY, RED_WOUND_PER_DAY, settlementSupply, UNIT_CODE, UNIT_DEFS, UNIT_OF_CODE, unitDef, WOUNDED_SHARE, type AttritionInfo, type BuildRec, type UnitBuildInfo, type UnitHooks, type UnitInfo, type UnitOrder, type UnitRec, type UnitTypeId } from "./units";
+import { NavyEngine, newNavyState, type CargoRec, type NavyHost, type NavyOrder, type NavyState } from "./naval";
 import { RASCUNHO_ACTS, RASCUNHO_EVENT_CHANCE, RASCUNHO_REACH_KM, SEASON, seasonAt, seasonAttrition, seasonMarch, SUPPLY_EVERY_DAYS, SUPPLY_FOOD_PER_DAY, SUPPLY_KM, UNSUPPLIED_LOSS_PER_DAY } from "./depth";
 
 /** Daily loss share of a host on mountain / glacier cells outside its realm (PROPOSED). */
@@ -390,6 +391,8 @@ interface WarState {
   attWhy: Int32Array;
   /** Per polity: [military units, supply limit] (monthly). */
   cap: Map<number, number[]>;
+  // ---- M5 Passada B navy-core (codec v4) ----
+  navy: NavyState;
 }
 
 interface SiegeRec {
@@ -486,6 +489,7 @@ function newState(): WarState {
     attTier: new Uint8Array(MAX),
     attWhy: new Int32Array(MAX),
     cap: new Map(),
+    navy: newNavyState(),
   };
 }
 
@@ -580,6 +584,8 @@ export class WarEngine {
   lumeHooks: WarLumeHooks | null = null;
   /** M5 injected dependencies (diplomacy borders, fog, budget, research); permissive defaults. */
   unitHooks: UnitHooks = DEFAULT_UNIT_HOOKS;
+  /** M5 Passada B: fleets (./naval). Its state is S.navy (saved with the war codec). */
+  readonly navy: NavyEngine = this.makeNavy();
   /** Profile (harness; view only). */
   readonly prof = { playerPlanMs: [] as number[], planWork: 0 };
   now: () => number = () => 0;
@@ -1077,6 +1083,7 @@ export class WarEngine {
     while (S.clashes.length && day - S.clashes[0].day > CLASH_SEASON_DAYS) S.clashes.shift();
     while (S.wards.length && S.wards[0].until <= day) S.wards.shift();
     if (S.builds.length) this.buildStep(day);
+    if (S.navy.fleets.length || S.navy.builds.length) this.navy.daily(day);
     if (!S.order.length && !S.queue.length && !S.battles.length) {
       S.budget = Math.min(PLAN_BUDGET_CARRY, S.budget + PLAN_BUDGET_PER_DAY);
       return;
@@ -1343,6 +1350,7 @@ export class WarEngine {
         }
       }
     }
+    if (!v && S.navy.fleets.length) v = this.navy.suppliesAt(pol, S.lon[s], S.lat[s]);
     ok[s] = v ? 1 : 0;
     if (was && !v && S.kind[s] === 0) this.alertFor(s, "starving", "armyArrived", day, `${S.names[s]} perdeu o suprimento`, "A hoste marchou além das linhas de suprimento: agora vive dos víveres que carrega. Volte para perto de suas cidades ou de terra ocupada.");
     return v;
@@ -3153,6 +3161,7 @@ export class WarEngine {
     }
     if (S.order.length) this.sweepIdle(day);
     this.unitsMonth(day);
+    if (S.navy.fleets.length) this.navy.monthly(day);
     this.plunderMonth(day);
     if (S.ravaged.size) for (const [c, until] of S.ravaged) if (until <= day) {
       S.ravaged.delete(c);
@@ -3318,6 +3327,17 @@ export class WarEngine {
       case "disbandUnit":
       case "colonize":
         return this.unitOrder(order, day);
+      case "buildShip":
+      case "cancelShip":
+      case "moveFleet":
+      case "stopFleet":
+      case "mergeFleets":
+      case "splitFleet":
+      case "disbandShip":
+      case "embark":
+      case "disembark":
+      case "fleetStock":
+        return this.navy.applyOrder(order as NavyOrder, day) as Result;
       case "sendColonists":
         return this.sendColonists(order.polityId, order.settlementId, order.toLon, order.toLat, day);
       case "prodigy":
@@ -4732,6 +4752,185 @@ export class WarEngine {
     return out;
   }
 
+  // ===========================================================================================
+  // M5 Passada B navy-core: the war services the fleets (./naval) call.
+  // ===========================================================================================
+
+  private makeNavy(): NavyEngine {
+    const n = new NavyEngine(this.navyHost());
+    n.S = this.S.navy;
+    return n;
+  }
+
+  private navyHost(): NavyHost {
+    const grid = () => this.ctx.world.grid;
+    const seedOf = () => this.seed;
+    return {
+      get seed() {
+        return seedOf();
+      },
+      coastKmAt: (lon, lat) => grid().coastKm[simCellOf(wrapLon(lon), lat)],
+      isWater: (lon, lat) => grid().land[simCellOf(wrapLon(lon), lat)] < 128,
+      hostile: (a, b) => this.hostile(a, b),
+      atWar: (p) => this.ctx.diplomacy.warsOf(p) > 0,
+      budgetTier: (p) => this.unitHooks.budgetTier(p, "navy"),
+      budgetLevel: (p) => {
+        const h = this.econHooks as { budgetLevel?(p: number, sector: string): number } | null;
+        return h?.budgetLevel ? h.budgetLevel(p, "navy") : 0.6;
+      },
+      unitUnlocked: (p, kind) => this.unlocked(p, kind as UnitTypeId),
+      spendRiqueza: (p, amount) => {
+        const r = this.econOf(p);
+        if (r.riqueza < amount) return false;
+        r.riqueza -= amount;
+        return true;
+      },
+      spendManpower: (p, sid, men) => {
+        void sid;
+        const r = this.econOf(p);
+        if (r.mao < men) return false;
+        r.mao -= men;
+        return true;
+      },
+      book: (p, kind, amount) => this.unitHooks.book?.(p, kind, amount),
+      town: (sid) => {
+        const st = this.bridge?.raw(sid);
+        return st ? { id: st.id, polity: st.polity, lon: st.lon, lat: st.lat, cell: st.cell, stage: st.stage, name: st.name } : null;
+      },
+      townsOf: (p) => (this.bridge ? this.bridge.settlementsOf(p) : []),
+      townPos: (sid) => this.bridge?.raw(sid) ?? null,
+      townObjsOf: (p) => (this.bridge ? this.bridge.settlementObjsOf(p) : []),
+      townNear: (lon, lat, km, ok, among) => {
+        // Perf (M5 B): `ok` is asked once per realm (it only reads the owner), then only the towns of
+        // the realms that pass are measured (was: every settlement of the world). `among` narrows the
+        // realms to a known list (the fleet's port partners).
+        let best = 0;
+        let bestKm = km;
+        const b = this.bridge;
+        if (!b) return 0;
+        if (among) {
+          for (const p of among) {
+            if (!ok(p)) continue;
+            for (const sid of b.settlementsOf(p)) {
+              const st = b.raw(sid);
+              if (!st || st.mobile || st.polity !== p) continue;
+              if (Math.abs(st.lat - lat) > 1) continue;
+              const d = kmBetween(lon, lat, st.lon, st.lat);
+              if (d <= bestKm) {
+                bestKm = d;
+                best = st.id;
+              }
+            }
+          }
+          return best;
+        }
+        for (const p of b.polityList()) {
+          if (!p.settlements.length || !ok(p.id)) continue;
+          for (const st of p.settlements) {
+            if (!st.alive || st.mobile || st.polity !== p.id) continue;
+            if (Math.abs(st.lat - lat) > 1) continue;
+            const d = kmBetween(lon, lat, st.lon, st.lat);
+            if (d <= bestKm) {
+              bestKm = d;
+              best = st.id;
+            }
+          }
+        }
+        return best;
+      },
+      shortName: (p) => this.bridge?.shortName(p) ?? "",
+      takeFromHost: (p, armyId, room, lon, lat, km) => this.navyTake(p, armyId, room, lon, lat, km),
+      hostBoardable: (p, armyId, room) => {
+        const s = this.slot(armyId);
+        if (s < 0 || this.S.polity[s] !== p) return null;
+        const us = this.S.units.get(armyId) ?? [];
+        let board = 0;
+        let all = 0;
+        for (const u of us) {
+          const m = u.men + u.wounded;
+          all += m;
+          if (board + m <= room) board += m;
+        }
+        return { board: Math.round(board), stay: Math.round(all - board) };
+      },
+      landHost: (p, c, lon, lat, day) => this.navyLand(p, c, lon, lat, day),
+      mayLand: (p, lon, lat) => this.mayEnter(p, lon, lat),
+      forHostsNear: (lon, lat, km, fn) => {
+        const S = this.S;
+        for (const s of S.order) if (S.kind[s] === 0 && Math.abs(S.lat[s] - lat) < 1 && kmBetween(lon, lat, S.lon[s], S.lat[s]) <= km) fn(S.polity[s], S.men[s]);
+      },
+      alert: (p, title, body, lon, lat, day) => {
+        if (!p || p !== this.ctx.diplomacy.playerPolity) return;
+        this.alerts.push({ kind: "armyArrived", category: "armyArrived", day, title, body, lon, lat, armyId: 0, battleId: 0, siegeId: 0 });
+      },
+      revealAround: (p, lon, lat, km) => this.unitHooks.revealAround(p, lon, lat, km),
+    };
+  }
+
+  /** Embark whole units of a host (≤ room men) onto a fleet; the host shrinks or leaves the map. */
+  private navyTake(polity: number, armyId: number, room: number, lon: number, lat: number, km: number): CargoRec | null {
+    const S = this.S;
+    const s = this.slot(armyId);
+    if (s < 0 || S.polity[s] !== polity) return null;
+    if (S.battle[s] || S.targetSettlement[s]) return null;
+    if (kmBetween(lon, lat, S.lon[s], S.lat[s]) > km) return null;
+    const us = S.units.get(armyId) ?? [];
+    const go: UnitRec[] = [];
+    const stay: UnitRec[] = [];
+    let used = 0;
+    for (const u of us) {
+      const m = u.men + u.wounded;
+      if (used + m <= room) {
+        go.push(u);
+        used += m;
+      } else stay.push(u);
+    }
+    if (!go.length) return null;
+    const c: CargoRec = { units: go, quality: S.quality[s], name: S.names[s], kind: S.kind[s] };
+    if (!stay.length) {
+      this.kill(s);
+      return c;
+    }
+    let men = 0;
+    let max = 0;
+    for (const u of go) {
+      men += u.men;
+      max += u.maxMen;
+    }
+    S.units.set(armyId, stay);
+    S.men[s] = Math.max(0, S.men[s] - men);
+    S.menMax[s] = Math.max(S.men[s], S.menMax[s] - max);
+    const k2 = this.kindOfUnits(stay);
+    if (k2 !== S.kind[s]) S.kind[s] = k2;
+    return c;
+  }
+
+  /** A host steps ashore from a fleet. */
+  private navyLand(polity: number, c: CargoRec, lon: number, lat: number, day: number): boolean {
+    const S = this.S;
+    let men = 0;
+    let max = 0;
+    for (const u of c.units) {
+      men += u.men;
+      max += u.maxMen;
+    }
+    if (men < 1) return true; // nothing left to land
+    const kind = this.kindOfUnits(c.units);
+    const cell = simCellOf(wrapLon(lon), lat);
+    const ord = kind === 0 ? this.nextOrdinal(polity) : 0;
+    const home = c.units[0]?.home ?? 0;
+    const t = this.spawn(kind, polity, men, cell, lon, lat, day, home, c.quality, c.name, ord);
+    if (t < 0) return false;
+    S.units.set(S.id[t], c.units);
+    S.menMax[t] = Math.max(men, max);
+    return true;
+  }
+
+  /** M5 Passada B: snapshot of every fleet. */
+  fleetList(): import("./naval").FleetInfo[] {
+    return this.navy.fleetList(this.lastDay);
+  }
+
   /** Supply of a realm: [military units, limit]. */
   supplyOf(polity: number): { used: number; limit: number } {
     const c = this.S.cap.get(polity);
@@ -4787,11 +4986,13 @@ export class WarEngine {
       const us = S.units.get(S.id[s]);
       if (us) for (const u of us) h = fnv(h, u.id * 31 + Math.round(u.men) * 7 + Math.round(u.wounded));
     }
+    // M5 Passada B navy (folded only once a ship exists: older runs keep their checksums).
+    if (S.navy.fleets.length || S.navy.builds.length || S.navy.nextShipId > 1) h = this.navy.checksum(h);
     return h >>> 0;
   }
 
   readonly codec: StateCodec = {
-    version: 3,
+    version: 4,
     save: (w: StateWriter) => {
       this.S.pathCache = this.planner.cache;
       this.S.occ = this.occupation;
@@ -4827,6 +5028,12 @@ export class WarEngine {
       if (!S.attTier) S.attTier = new Uint8Array(MAX);
       if (!S.attWhy) S.attWhy = new Int32Array(MAX);
       if (!S.cap) S.cap = new Map();
+      // Saves from before M5 Passada B (navy).
+      if (!S.navy) S.navy = newNavyState();
+      for (const f of S.navy.fleets) {
+        if (f.fport === undefined) f.fport = 0;
+        if (f.port === undefined) f.port = 0;
+      }
       this.occupation.fill(0);
       this.occList = []; // derived list: rebuilt from the restored overlay on first use
       this.occListDirty = false;
@@ -4836,6 +5043,7 @@ export class WarEngine {
       for (let c = 0; c < this.occupation.length; c++) if (this.occupation[c]) n++;
       S.occCount = n;
       this.S = S;
+      this.navy.S = S.navy;
       this.planner.cache = S.pathCache;
       this.slotOf.clear();
       for (const s of S.order) this.slotOf.set(S.id[s], s);

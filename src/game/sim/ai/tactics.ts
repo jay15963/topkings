@@ -24,6 +24,7 @@ import { fnvWord } from "../world/math";
 import { readJson, writeJson } from "../save/codec";
 import { yearASOf } from "../crown/shared";
 import type { AiArmy, AiHost } from "./host";
+import type { NavyAi } from "./navy";
 
 const DEFEND_DAYS = 20;
 /**
@@ -48,6 +49,8 @@ const power = (a: AiArmy) => a.men * a.quality * a.morale;
 
 export class Tactics {
   readonly host: AiHost;
+  /** M5 Passada B: hosts on a naval errand (and fleets listed among the hosts) are the navy AI's. */
+  navy: NavyAi | null = null;
   /** Last day an order was issued to each army (re-plan throttle), by army id. */
   lastOrder = new Map<number, number>();
   /** Battles (id) and sides already decided this act: id*2 + side. */
@@ -94,6 +97,7 @@ export class Tactics {
     for (const a of armies) {
       if (a.kind !== "army") continue;
       if (a.flags & (ARMY_FLAG.inBattle | ARMY_FLAG.retreating)) continue;
+      if (this.navy?.reserved(a.id)) continue;
       const ctl = this.controller(a);
       if (!ctl) continue;
       const memo = ctl === "bot" ? this.botLastOrder : this.lastOrder;

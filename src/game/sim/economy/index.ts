@@ -42,12 +42,18 @@ import {
   type FeiraView,
   type GoodId,
   type LotView,
+  type NavalChargeOpts,
   type TreatyState,
   type TreatyTerms,
   type TaxView,
   type TreatyView,
 } from "./types";
 import type { EconBaseline } from "./baseline";
+import { BUILDINGS, buildingByKey, ideaBit } from "./catalog";
+
+/** Shortfall of naval goods bought from the Tesouro costs this × the realm price (econ-navy). */
+const NAVAL_BUY_MUL = 1.5;
+const BUILDING_KEYS: readonly string[] = BUILDINGS.map((b) => b.key);
 import { createFeiraNet } from "./market";
 import { aiBudget, armySupplyMul, courtMul, EDU_SHARE, eduRateMul, eduTargetMul, newBudgetLevels, SECTOR_COUNT, SECTOR_INDEX, sectorEffect, wageMul } from "./budget";
 import { BUDGET_SECTORS, budgetTierOf, type BudgetSector, type BudgetSectorView, type BudgetTier } from "./types";
@@ -581,6 +587,8 @@ export function createEconomy(parts: EconParts = {}) {
     polTier.fill(0xff);
     for (const r of realmList) setPolTier(r.id, r.tier);
   };
+  /** Set once the Feira net exists (realmOf may run during setup, before it is created). */
+  let onRealmsChanged = (): void => {};
   const realmOf = (p: PolityId): Realm => {
     let r = realms.get(p);
     if (!r) {
@@ -589,6 +597,8 @@ export function createEconomy(parts: EconParts = {}) {
       realmList.push(r);
       realmListVer++;
       setPolTier(p, r.tier);
+      // A (re)created realm must get its Feira link the same way a load would give it.
+      onRealmsChanged();
     }
     return r;
   };
@@ -638,6 +648,7 @@ export function createEconomy(parts: EconParts = {}) {
     },
     { push: (e: EconEvent) => events.push(e) },
   );
+  onRealmsChanged = () => net.realmsChanged();
 
   /** Tax view of a realm: rates, plus the last month's sales value per good (sales-tax base) and the subsidy cut. */
   function taxView(r: Realm): TaxView {
@@ -1226,6 +1237,41 @@ export function createEconomy(parts: EconParts = {}) {
   }
 
   // ---- treaties (§7) ----
+  // ---- M5 naval economy helpers (econ-navy) ----
+  /** Takes up to `amount` of good g from a slot's celeiro; returns what was taken. */
+  function takeSlot(slot: number, g: GoodId, amount: number): number {
+    const i = slot * GOOD_COUNT + g;
+    const t = Math.min(amount, Math.max(0, st.stock[i]));
+    if (t > 0) st.stock[i] -= t;
+    return t;
+  }
+  /** Pooled store of the slot's realm when it runs aggregated (LOD tier 0), else null. */
+  function poolOfSlot(slot: number): Float64Array | null {
+    if (!baseHook) return null;
+    const r = realms.get(st.pol[slot]);
+    return r && r.tier === 0 ? baseHook.stockArray(r.id) : null;
+  }
+  const buildingIds = new Map<string, number>();
+  function buildingIdOf(key: string): number {
+    let b = buildingIds.get(key);
+    if (b === undefined) {
+      b = buildingByKey(key)?.id ?? -1;
+      buildingIds.set(key, b);
+    }
+    return b;
+  }
+  /** A far aggregated realm's town "has" building b when it could hold it (coastal, stage, Idea). */
+  function couldHold(id: SettlementId, b: number): boolean {
+    const d = deps;
+    const s = d?.settlement(id);
+    if (!d || !s) return false;
+    const def = buildingByKey(BUILDING_KEYS[b]);
+    if (!def || s.stage < def.minStage) return false;
+    if (def.coastal && d.grid.coastKm[s.cell] > 15) return false;
+    const bit = ideaBit(def.idea);
+    return bit < 0 || ((d.ideasMask(s.polity) >>> bit) & 1) === 1;
+  }
+
   function capitalSlot(p: PolityId): number {
     return slotFor(deps!.capitalOf(p));
   }
@@ -1977,7 +2023,6 @@ export function createEconomy(parts: EconParts = {}) {
       prof.fill(0);
       profDays = 0;
       recomputeTiers();
-      net.yearly();
       // Drop dead realms and old closed treaties (compaction, deterministic order kept).
       const live = new Set<number>();
       for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0) live.add(st.pol[i]);
@@ -1989,6 +2034,8 @@ export function createEconomy(parts: EconParts = {}) {
       realmList = keep;
       realmListVer++;
       syncPolTiers();
+      // After the compaction, so the Feira net re-links against the same list a resumed run loads.
+      net.yearly();
       treaties = treaties.filter((t) => t.state === "active" || t.state === "proposed" || lastDay - t.startDay < 360 * 5);
     },
     onSettlementFounded(id: SettlementId) {
@@ -2086,6 +2133,127 @@ export function createEconomy(parts: EconParts = {}) {
       else if (kind === "soldo") r.soldoCur += amount;
       else if (kind === "manutencao") r.manutCur += amount;
       else r.ordemCur += amount;
+    },
+    // ---- M5 Passada B: naval economy (econ-navy; GDD §6c, M5-SPEC "Economia naval") ----
+    /**
+     * True if the settlement has a finished building `key` (level ≥ 1) in one of its lots, e.g.
+     * hasBuilding(id, "estaleiro") for Galé / Galé Grande / Nau. Far aggregated realms (LOD tier 0,
+     * no lots simulated) count it when the town could hold one: coastal, stage ≥ the building's
+     * minimum and the building's Idea adopted. O(MAX_LOTS).
+     */
+    hasBuilding(id: SettlementId, key: string): boolean {
+      const b = buildingIdOf(key);
+      if (b < 0) return false;
+      const slot = slotFor(id);
+      if (slot < 0) return false;
+      const lo = slot * MAX_LOTS;
+      for (let l = 0; l < MAX_LOTS; l++) if (st.lotBuilding[lo + l] === b && st.lotLevel[lo + l] > 0) return true;
+      const r = realms.get(st.pol[slot]);
+      if (!r || r.tier !== 0 || !baseHook || !deps) return false;
+      return couldHold(id, b);
+    },
+    /**
+     * Charges goods to a realm (ship construction, naval upkeep in madeira…): first from `settlementId`'s
+     * celeiro (if it is the realm's), then the capital's; far aggregated realms use their pooled store.
+     * With `buy` set, any shortfall is bought at 1.5× the realm price from the Tesouro, booked in the
+     * Orçamento on that line ("manutencao" = naval upkeep, "ordem" = construction order), so the month's
+     * reconciliation stays exact. Returns the value share delivered, 0..1 (1 = everything paid).
+     */
+    chargeGoods(p: PolityId, goods: readonly { good: GoodId; qty: number }[], opts?: NavalChargeOpts): number {
+      if (!deps || !goods.length) return 1;
+      const r = realms.get(p);
+      const sSlot = opts?.settlementId !== undefined ? slotFor(opts.settlementId) : -1;
+      const s1 = sSlot >= 0 && st.pol[sSlot] === p ? sSlot : -1;
+      const c = capitalSlot(p);
+      const s2 = c >= 0 && st.pol[c] === p && c !== s1 ? c : -1;
+      const pool = r && r.tier === 0 && baseHook ? baseHook.stockArray(p) : null;
+      const G = GOOD_COUNT;
+      let want = 0;
+      let got = 0;
+      let buyCost = 0;
+      const price = r ? r.price : BASE_PRICE;
+      for (let k = 0; k < goods.length; k++) {
+        const g = goods[k].good;
+        const q = goods[k].qty;
+        if (!(g >= 0 && g < G) || !(q > 0) || !Number.isFinite(q)) continue;
+        const v = price[g] > 0 ? price[g] : BASE_PRICE[g];
+        let need = q;
+        if (pool) {
+          const t = Math.min(need, Math.max(0, pool[g]));
+          pool[g] -= t;
+          need -= t;
+        } else {
+          if (s1 >= 0) need -= takeSlot(s1, g, need);
+          if (need > 1e-6 && s2 >= 0) need -= takeSlot(s2, g, need);
+        }
+        want += q * v;
+        got += (q - need) * v;
+        if (need > 1e-6) buyCost += need * v * NAVAL_BUY_MUL;
+      }
+      const buy = opts?.buy;
+      if (buy && buyCost > 0 && r) {
+        const t = deps.treasury(p);
+        const paid = Math.min(buyCost, Math.max(0, t));
+        if (paid > 0) {
+          deps.addTreasury(p, -paid);
+          if (buy === "manutencao") r.manutCur += paid;
+          else r.ordemCur += paid;
+          got += paid / NAVAL_BUY_MUL;
+        }
+      }
+      return want > 0 ? Math.max(0, Math.min(1, got / want)) : 1;
+    },
+    /** Units of `good` in a settlement's celeiro (far aggregated realms: the realm's pooled store). */
+    celeiroStock(id: SettlementId, good: GoodId): number {
+      const slot = slotFor(id);
+      if (slot < 0 || !(good >= 0 && good < GOOD_COUNT)) return 0;
+      const pool = poolOfSlot(slot);
+      return pool ? Math.max(0, pool[good]) : Math.max(0, st.stock[slot * GOOD_COUNT + good]);
+    },
+    /**
+     * Celeiro → fleet stock: takes up to `amount` of `good` from the settlement's celeiro and returns
+     * what was taken (the caller adds it to the fleet). No money moves: the goods change hands
+     * inside the realm, so the Orçamento is untouched.
+     */
+    celeiroTake(id: SettlementId, good: GoodId, amount: number): number {
+      const slot = slotFor(id);
+      if (slot < 0 || !(good >= 0 && good < GOOD_COUNT) || !(amount > 0) || !Number.isFinite(amount)) return 0;
+      const pool = poolOfSlot(slot);
+      if (pool) {
+        const t = Math.min(amount, Math.max(0, pool[good]));
+        pool[good] -= t;
+        return t;
+      }
+      return takeSlot(slot, good, amount);
+    },
+    /** Fleet stock → celeiro: puts `amount` of `good` into the settlement's celeiro; returns what was stored. */
+    celeiroPut(id: SettlementId, good: GoodId, amount: number): number {
+      const slot = slotFor(id);
+      if (slot < 0 || !(good >= 0 && good < GOOD_COUNT) || !(amount > 0) || !Number.isFinite(amount)) return 0;
+      const pool = poolOfSlot(slot);
+      if (pool) pool[good] += amount;
+      else st.stock[slot * GOOD_COUNT + good] += amount;
+      return amount;
+    },
+    /**
+     * AI helper (navy-ai): orders an Estaleiro in a free lot of a coastal town of the realm. null =
+     * accepted (or one already stands / is being built); else the reject reason of buildInLot.
+     */
+    orderEstaleiro(p: PolityId, id: SettlementId, day: number): OrderRejectReason | null {
+      const b = buildingIdOf("estaleiro");
+      const slot = slotFor(id);
+      const s = deps?.settlement(id);
+      if (b < 0 || slot < 0 || !s || s.polity !== p) return "invalid";
+      const lo = slot * MAX_LOTS;
+      const n = LOTS_BY_STAGE[Math.max(0, Math.min(4, s.stage))];
+      let free = -1;
+      for (let l = 0; l < n; l++) {
+        const v = st.lotBuilding[lo + l];
+        if (v === b) return null;
+        if (v < 0 && free < 0) free = l;
+      }
+      if (free < 0) return "noLot";
+      return applyOrder({ kind: "buildInLot", polityId: p, settlementId: id, lot: free, buildingKey: "estaleiro" }, day, "ai");
     },
     /**
      * M5 Orçamento por setor: level 0..1 of a sector (default 0.6 for unknown realms). War/research

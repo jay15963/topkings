@@ -431,7 +431,7 @@ const BUILDING_ROWS: BRow[] = [
     key: "porto", name: "Porto", kind: "instituicao", idea: null, minStage: 1, coastal: true, model: "harbor", color: 0x4f7fa8,
     methods: [
       m("cais", "Cais", null, [i(G.madeira, 1)], [], [40, 40, 0], 0, "Barcos atracam e descarregam.", { institution: { comercio: 300 } }),
-      m("estaleiro", "Estaleiro", "vela", [i(G.madeira, 1), i(G.piche, 0.5)], [], [60, 80, 0], 0.5, "Cascos calafetados com piche: rotas de mar longas.", { institution: { comercio: 800 } }),
+      m("estaleiro", "Docas calafetadas", "vela", [i(G.madeira, 1), i(G.piche, 0.5)], [], [60, 80, 0], 0.5, "Cascos calafetados com piche: rotas de mar longas.", { institution: { comercio: 800 } }),
     ],
   },
   {
@@ -442,6 +442,19 @@ const BUILDING_ROWS: BRow[] = [
       m("calcada", "Estrada calçada", "estradas", [i(G.pedra, 0.5)], [], [40, 10, 0], 0, "Pedra assentada: carroças correm em qualquer estação.", { institution: { comercio: 250, obras: 20 } }),
     ],
   },
+  // ---- M5 Passada B (appended: building ids never renumber) ----------------------------------
+  {
+    // Shipyard (GDD §6c): coastal Instituição lot; Galé, Galé Grande and Nau need one in the port city
+    // (war/naval.ts asks econ.hasBuilding(settlement, "estaleiro")).
+    key: "estaleiro", name: "Estaleiro", kind: "instituicao", idea: "barcoRemo", minStage: 2, coastal: true, model: "harbor", color: 0x7a5a3a,
+    cost: { goods: [{ good: G.madeira, qty: 80 }, { good: G.pedra, qty: 20 }, { good: G.ferramentas, qty: 10 }], obra: 120 },
+    maxLevel: 3,
+    methods: [
+      m("rampa", "Rampa de troncos", "barcoRemo", [i(G.madeira, 0.6)], [], [30, 20, 0], 0.3, "Troncos rolados até a água: cascos simples, remos de freixo.", { institution: { obras: 10, comercio: 50 } }),
+      m("calafeto", "Cascos calafetados", "gale", [i(G.madeira, 0.8), i(G.piche, 0.3)], [], [40, 40, 0], 0.5, "Piche quente nas juntas: galés longas e estanques.", { institution: { obras: 20, comercio: 120 } }),
+      m("velame", "Velame e cordoaria", "vela", [i(G.madeira, 1), i(G.piche, 0.4), i(G.linho, 0.3)], [], [40, 60, 10], 0.6, "Velas de linho e cordas trançadas: naus para o mar aberto.", { institution: { obras: 25, comercio: 200 } }),
+    ],
+  },
 ];
 
 export const BUILDINGS: readonly BuildingDef[] = BUILDING_ROWS.map((r, id) => ({
@@ -450,7 +463,7 @@ export const BUILDINGS: readonly BuildingDef[] = BUILDING_ROWS.map((r, id) => ({
   cost: r.cost ?? DEFAULT_COST[r.kind],
   maxLevel: r.maxLevel ?? 5,
 }));
-export const BUILDING_COUNT = BUILDINGS.length; // 32
+export const BUILDING_COUNT = BUILDINGS.length; // 33 (M5: + estaleiro)
 const BUILDING_BY_KEY = new Map(BUILDINGS.map((b) => [b.key, b] as const));
 export function buildingByKey(key: string): BuildingDef | null {
   return BUILDING_BY_KEY.get(key) ?? null;

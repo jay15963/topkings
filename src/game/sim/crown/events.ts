@@ -172,10 +172,16 @@ export const PACT_OFFER_KEY = "propostaTratado";
 
 /** Pending decisions lapse after this many days (with the last choice). */
 export const EVENT_DAYS = 180;
-/** Monthly chance of an event once the gap has passed. */
-const EVENT_MONTH_CHANCE = 1 / 30;
+/**
+ * Pace (M5 Passada B): no letter in the realm's first EVENT_QUIET_DAYS, then at least EVENT_GAP_DAYS
+ * between two of them and a monthly chance after that (≈ one decision every 4–6 years). Calls to
+ * arms ignore the pace (a war does not wait); treaty offers from the AI respect it (dropped if early).
+ */
+const EVENT_MONTH_CHANCE = 1 / 12;
 /** At least this long between two events. */
-const EVENT_GAP_DAYS = 2 * 365;
+const EVENT_GAP_DAYS = 4 * 365;
+/** No decision event before this many days after the first monthly with a player realm. */
+const EVENT_QUIET_DAYS = 5 * 365;
 
 export interface EventRec {
   id: number;
@@ -233,6 +239,8 @@ export class Events {
   queue: EventRec[] = [];
   nextId = 1;
   lastDay = -1e9;
+  /** First monthly with a player realm (start of the quiet years); -1 = not yet. */
+  firstDay = -1;
   decisionPending = false;
   /** Keys already met recently (no repeat within 3 events). */
   recent: string[] = [];
@@ -245,13 +253,14 @@ export class Events {
   monthly(day: number, player: PolityId): void {
     const h = this.host;
     if (!h || !player) return;
+    if (this.firstDay < 0) this.firstDay = day;
     const pe = this.pending;
     if (pe && (day >= pe.expiresDay || pe.polity !== player || !this.sh.isAlive(pe.polity))) {
       if (pe.polity === player && this.sh.isAlive(player)) this.answer(pe.id, this.defs(pe).choices.length - 1, day);
       else this.pending = null;
     }
     if (!this.pending && this.queue.length) this.promote(day);
-    if (this.pending || day - this.lastDay < EVENT_GAP_DAYS) return;
+    if (this.pending || this.quiet(day)) return;
     if (h.stageIndex(player) < 1) return;
     const rng = this.sh.rngFor("decisionEvent", player, day);
     if (!rng.chance(EVENT_MONTH_CHANCE)) return;
@@ -277,8 +286,15 @@ export class Events {
     else this.open(rec, day);
   }
 
-  /** An AI realm's treaty proposal to `p` (queued behind a pending event; one per proposer). */
+  /** True while new letters wait: the realm's first years, or too soon after the last letter. */
+  quiet(day: number): boolean {
+    if (this.firstDay < 0) this.firstDay = day;
+    return day - this.firstDay < EVENT_QUIET_DAYS || day - this.lastDay < EVENT_GAP_DAYS;
+  }
+
+  /** An AI realm's treaty proposal to `p` (queued behind a pending event; one per proposer; dropped while quiet). */
   pactOffer(p: PolityId, from: PolityId, treaty: DiploTreaty, day: number): void {
+    if (this.quiet(day)) return;
     if ((this.pending?.key === PACT_OFFER_KEY && this.pending.other === from) || this.queue.some((q) => q.key === PACT_OFFER_KEY && q.other === from)) return;
     const rec: EventRec = { id: this.nextId++, key: PACT_OFFER_KEY, polity: p, other: from, day, expiresDay: day + 90, treaty };
     if (this.pending) this.queue.push(rec);
@@ -469,8 +485,8 @@ export class Events {
     return !this.pending && !this.queue.length && this.nextId === 1;
   }
 
-  save(): { pending: EventRec | null; queue: EventRec[]; nextId: number; lastDay: number; recent: string[]; decisionPending: boolean } {
-    return { pending: this.pending, queue: this.queue, nextId: this.nextId, lastDay: this.lastDay, recent: this.recent, decisionPending: this.decisionPending };
+  save(): { pending: EventRec | null; queue: EventRec[]; nextId: number; lastDay: number; firstDay?: number; recent: string[]; decisionPending: boolean } {
+    return { pending: this.pending, queue: this.queue, nextId: this.nextId, lastDay: this.lastDay, firstDay: this.firstDay, recent: this.recent, decisionPending: this.decisionPending };
   }
 
   load(s: ReturnType<Events["save"]> | undefined): void {
@@ -478,6 +494,8 @@ export class Events {
     this.queue = s?.queue ?? [];
     this.nextId = s?.nextId ?? 1;
     this.lastDay = s?.lastDay ?? -1e9;
+    // Older saves: no quiet years (the realm is already under way).
+    this.firstDay = s ? (s.firstDay ?? -1e9) : -1;
     this.recent = s?.recent ?? [];
     this.decisionPending = !!s?.decisionPending;
   }

@@ -64,7 +64,7 @@ const EDGE_MEMO_MAX = 8192;
 const MAX_SEG_CELLS = 20;
 export const MAX_WAYPOINTS = 64;
 
-class MinHeap {
+export class MinHeap {
   keys: Float64Array;
   vals: Int32Array;
   n = 0;

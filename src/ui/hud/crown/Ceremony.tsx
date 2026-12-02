@@ -19,6 +19,7 @@ import { haptic, prefersReducedMotion } from "../hudStore";
 import { attachSimHud, useSimState, useSimWorld } from "../simHud";
 import { type CrownStore, useCrownData } from "./crownStore";
 import { ageYears, rulerTitle } from "./format";
+import { createdHouse } from "../create/civStore";
 import styles from "./Ceremony.module.css";
 
 export interface CeremonyProps {
@@ -220,6 +221,7 @@ export default function Ceremony({ bus, store, sim, time }: CeremonyProps) {
                   >
                     <Seal letter={name.replace(/^Casa\s+/, "").slice(0, 1)} index={i} />
                     <span className={styles.sealName}>{name}</span>
+                    {name === createdHouse() && <span className={styles.sealMine}>a sua criação</span>}
                   </button>
                 ))}
               </div>

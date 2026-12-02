@@ -31,6 +31,8 @@ import type { AiArmy } from "../ai/host";
 import { fnvWord } from "../world/math";
 import { kmBetween } from "../society/dmath";
 import { readJson, writeJson } from "../save/codec";
+import { sanitizeCustomCiv } from "./customCiv";
+import type { CustomCivSpec } from "../crownTypes";
 import { CrownShared, monthOf, yearPhrase } from "./shared";
 import { Diplomacy, OFFER_FROM_PLAYER_ANSWER_DAYS, PLAYER_BREATH_YEARS, WEAR_LOSS, winnersOf, type WarRec } from "./diplomacy";
 import { Dynasty } from "./dynasty";
@@ -133,6 +135,10 @@ export interface CrownImpl extends CrownApi {
   /** Own land, war, open borders or alliance (sim-units movement; render). */
   canEnter(a: PolityId, b: PolityId): boolean;
   isAlly(a: PolityId, b: PolityId): boolean;
+  /** M5 Passada B: fleets of `a` may repair/resupply in `b`'s ports (own, alliance or portShare). */
+  canUsePort(a: PolityId, b: PolityId): boolean;
+  /** M5 Passada B (perf): every realm b with canUsePort(a, b) for b ≠ a (alliance or portShare), ascending. */
+  portPartners(a: PolityId): readonly PolityId[];
   /** The player's diplomacy view (relations, treaties, envoy, allies); null before a dynasty. */
   diploView(day: number): DiploSnapshot | null;
   /** Ranking of powers for the viewer (known flags from sim-explore) and the viewer's entry. */
@@ -213,6 +219,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   const warsEnabled = () => !!dyn.rec && !!ctx.bridge;
 
   const host: AiHost = {
+    seaWars: true, // M5 Passada B: overseas wars (GDD §6c, campanhas ultramar)
     sh,
     dip,
     dyn,
@@ -577,12 +584,17 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     return false;
   };
 
-  /** Ranking inputs: army men per realm from today's army list. */
+  /**
+   * Ranking inputs: army men per realm from today's army list. Perf (M5 Passada B): every other month
+   * (odd months), half of the realms re-read (id % RANK_SLICES), the rest from the ranking's cache; the
+   * polity list is the crown cache as it is (a view never refreshes it: resume determinism).
+   */
+  const RANK_SLICES = 2;
   function computeRanking(day: number): void {
     const men = new Map<number, number>();
     for (const a of host.armiesToday(day)) if (a.kind === "army") men.set(a.polityId, (men.get(a.polityId) ?? 0) + a.men);
     ranking.compute(
-      sh.polities(day, 30),
+      sh.peekPolities(),
       {
         army: (p) => men.get(p) ?? 0,
         navy: (p) => hooks.navy?.(p) ?? 0,
@@ -591,6 +603,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         economy: (p) => (hooks.economy ? hooks.economy(p.id) + 0.05 * p.pop : p.pop),
       },
       day,
+      (monthOf(day) >> 1) % RANK_SLICES,
+      RANK_SLICES,
     );
   }
   // War score field balance (§2.8 M2a-1): Σ men × quality × (½ + ½ morale) of each side's hosts today.
@@ -656,6 +670,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (order.kind === "foundDynasty") return foundDynasty(order.polityId, day);
     const r = dyn.rec;
     if (!r || r.status === "extinct") return rej("noDynasty");
+    if (order.kind === "customCiv") return applyCustomCiv(order.civ, r);
     if (order.polityId !== r.polityId) return rej("notYours");
     if (!sh.isAlive(order.polityId)) return rej("invalid");
     return apply(order, day, true);
@@ -801,6 +816,21 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     return res.ok ? { ok: true, createdId: res.createdId } : rej(res.reason ?? "invalid");
   }
 
+  /** M5 Passada B "Criar civilização": only while the ceremony is open (house not yet named). */
+  function applyCustomCiv(raw: CustomCivSpec, r: NonNullable<typeof dyn.rec>): Res {
+    if (r.status !== "choosing") return rej("invalid");
+    const civ = sanitizeCustomCiv(raw);
+    if (!civ) return rej("invalid");
+    const b = ctx.bridge as (typeof ctx.bridge & { applyCustomCiv?: (p: PolityId, c: CustomCivSpec) => boolean }) | null;
+    if (b && typeof b.applyCustomCiv === "function") b.applyCustomCiv(r.polityId, civ);
+    if (civ.houseName) {
+      const house = `Casa ${civ.houseName}`;
+      r.candidates = [house, ...r.candidates.filter((c) => c !== house)].slice(0, Math.max(1, r.candidates.length));
+    }
+    sh.dirtyPolities();
+    return OK;
+  }
+
   function foundDynasty(polityId: PolityId, day: number): Res {
     if (dyn.rec) return rej("invalid");
     if (!sh.isAlive(polityId)) return rej("invalid");
@@ -827,7 +857,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     // adjacency (≤ 1 year old, same for every run: deterministic) to keep declarations cheap.
     // Option (b) (§12): a march-neighbour of the player's realm (≤ WAR_REACH_DAYS) counts as a neighbour.
     const p0 = playerPolity();
-    const byReach = (att === p0 && reach.has(p0, def)) || (def === p0 && reach.has(p0, att));
+    const byReach = (att === p0 && reach.has(p0, def)) || (def === p0 && reach.has(p0, att)) || (!byPlayer && ai.seaReach(att, def, day));
     const borders = byPlayer && !byReach ? sh.neighboursOf(att, nbScratch) : null;
     if (!byReach && (borders ? !borders.has(def) : !host.borders(day).has(att < def ? att * 65536 + def : def * 65536 + att))) return rej("notNeighbour");
     // Autoridade (economy is sim-war's): pre-check here, the war module charges it in applyOrder.
@@ -1032,7 +1062,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   // ---------------------------------------------------------------------------------------------
 
   /** v2 (M5 sim-diplo): relations, treaties, envoys, decision events, called allies. */
-  const CROWN_CODEC_VERSION = 2;
+  const CROWN_CODEC_VERSION = 3; // 3: M5 Passada B (events.firstDay: quiet years)
 
   const crown: CrownImpl = {
     submitBot(order: Order) {
@@ -1119,8 +1149,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         rel.monthly(day);
         if (calledAllies.length) calledAllies = calledAllies.filter((k) => dip.war(Math.floor(k / 65536)) !== null);
         events.monthly(day, playerPolity());
-        // Perf (M5): the ranking is a view (no sim decision reads it): refreshed every third month.
-        if (ranking.day < 0 || monthOf(day) % 3 === 0) computeRanking(day);
+        // Perf (M5 B): the ranking is a view (no sim decision reads it): a slice of the realms every other month.
+        // Same schedule after a load (no "first time" refresh: it would move the polity cache refresh).
+        if (monthOf(day) % 2 === 1) computeRanking(day);
       }
       // A delegated realm answers its own letters: no fixed pause for them.
       if (realmDelegated && !bot) {
@@ -1293,6 +1324,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     // ---- M5 (sim-diplo) ----
     canEnter,
     isAlly: (a, b) => rel.isAlly(a, b),
+    canUsePort: (a, b) => rel.canUsePort(a, b),
+    portPartners: (a) => rel.portPartners(a),
     relations: rel,
     setDiploHooks(h) {
       hooks = h;

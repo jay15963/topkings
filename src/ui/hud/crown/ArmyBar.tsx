@@ -20,6 +20,7 @@ import { etaText, fmtK } from "./format";
 import CampBar from "./CampBar";
 import styles from "./ArmyBar.module.css";
 import { SupplyLine } from "./m3/DepthBits";
+import EmbarkButton from "../navy/EmbarkButton";
 
 export interface ArmyBarProps {
   bus: Bus;
@@ -307,6 +308,7 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
               </svg>
               Fundir
             </button>
+            {!(a.flags & ARMY_FLAG.embarked) && <EmbarkButton bus={bus} store={store} army={a} className={styles.action} disabled={locked} />}
             <button
               type="button"
               className={styles.action}

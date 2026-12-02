@@ -37,6 +37,7 @@ import { daysCodes, packCodes, PlateGlyphs, strengthCodes } from "./glyphs";
 import { FAKE_POLITIES, WarFake, warFakeMode, type HeroTag } from "./fake";
 import { HeroPlates } from "./heroPlates";
 import { MapMarks } from "./mapMarks";
+import { FleetLayer } from "./fleets";
 import type { RascunhoKind } from "../../core/names";
 import { BATTLE_CLEAR_FRAC, UNIT_CLEAR_FOOT, UnitClearing } from "./clearing";
 import {
@@ -363,6 +364,7 @@ class ArmiesLayer implements RenderLayer {
   private heroPlates = new HeroPlates();
   /** M5: city nameplates + army badges (attrition bar, flag, reason, colony medallion) on the DOM overlay. */
   private marks: MapMarks;
+  private fleets: FleetLayer;
   private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], sieges: [], playerPolity: 0, selectedArmy: 0, preview: null, heroes: this.heroOf, tamed: this.tamedOf };
   private fakeVersionSeen = -1;
   private stats = { units: 0, near: 0, far: 0, pins: 0, routes: 0, battles: 0 };
@@ -370,6 +372,7 @@ class ArmiesLayer implements RenderLayer {
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
     this.marks = new MapMarks(ctx);
+    this.fleets = new FleetLayer(ctx);
     this.object.name = "armies";
     const fm = warFakeMode();
     this.legSnap = new LegSnapper(ctx.assets);
@@ -428,6 +431,7 @@ class ArmiesLayer implements RenderLayer {
     this.routeMesh.visible = false;
     for (const m of [this.decals.mesh, this.routeMesh, this.near.mesh, this.far.mesh, this.props.mesh, this.fx.mesh, this.domes.mesh, this.pins.mesh]) this.object.add(m);
     this.object.add(this.heroPlates.object);
+    this.object.add(this.fleets.object);
     if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
       (window as unknown as Record<string, unknown>).__topkingsArmies = {
         stats: () => ({
@@ -781,7 +785,9 @@ class ArmiesLayer implements RenderLayer {
     const real = u.uRealTime.value;
     const picks = this.ctx.picks;
     picks.begin();
-    if (!feed && this.units.size === 0 && this.battles.size === 0 && this.sieges.size === 0) {
+    // render-navy (M5 Passada B): fleets on the water (own picks: −fleetId)
+    const anyFleet = this.fleets.update(f, picks);
+    if (!anyFleet && !feed && this.units.size === 0 && this.battles.size === 0 && this.sieges.size === 0) {
       this.object.visible = false;
       this.clearing.begin(0, 0);
       this.publishClearing(f);
@@ -1585,6 +1591,7 @@ class ArmiesLayer implements RenderLayer {
     this.glyphs.dispose();
     this.heroPlates.dispose();
     this.marks.dispose();
+    this.fleets.dispose();
     if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsArmies;
   }
 }

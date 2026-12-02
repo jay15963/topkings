@@ -154,7 +154,9 @@ export type UnitOrder =
   | { kind: "splitArmy"; polityId: PolityId; armyId: number; unitIds: number[] }
   | { kind: "mergeArmies"; polityId: PolityId; armyId: number; intoArmyId: number }
   | { kind: "disbandUnit"; polityId: PolityId; unitId: number }
-  | { kind: "colonize"; polityId: PolityId; armyId?: number; unitId?: number };
+  | { kind: "colonize"; polityId: PolityId; armyId?: number; unitId?: number }
+  // M5 Passada B: fleets (./naval).
+  | import("./naval").NavyOrder;
 
 /** Injected dependencies (wired by Simulation / the owners of diplomacy, fog, budget and research). */
 export interface UnitHooks {

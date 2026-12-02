@@ -16,7 +16,7 @@
  * Mãos Nuas carries it twice as fast. A realm ADOPTS an Idea once a third of its settlements hold it
  * and then gets its small effect (growth, loyalty applied here; quality / Lume / march exported).
  *
- * Deterministic (§2.13): once a year (month 6, see `monthly`), iteration by ascending settlement id, every roll from a
+ * Deterministic (§2.13): once a year (months 6–8 in three slices, see `yearSlice`), iteration by ascending settlement id, every roll from a
  * stateless stream derived from the world seed + year (nothing to save but the state below).
  */
 import { createRng, mixSeed } from "../../core/names";
@@ -195,6 +195,14 @@ const LEGADO_FIRST = 300;
 const INHERIT_SHARE = 2 / 3;
 /** Yearly chance a settlement of a knowing realm takes one of its known Ideas (seeds the fronts). */
 const SEED_CHANCE = 0.3;
+/**
+ * Perf (M5 Passada B): the year's step can run in slices, one per listed month start (e.g. [183, 213, 243]
+ * = months 6–8). Measured (A7F3, 300 y, bot): each slice pays the O(settlements) rebuild again, so 2–3
+ * slices raised faith+ideas p95 (1.47 → 2.1–2.2 ms) while one slice with the flat buckets stays at the
+ * M5 level; one slice for now, the machinery stays for bigger worlds.
+ */
+const YEAR_SLICE_DOYS: readonly number[] = [183];
+const YEAR_SLICES = YEAR_SLICE_DOYS.length;
 /** Idle banking cap, in months of points. */
 const BANK_MONTHS = 24;
 /** Perf (M5): AI realms research every RESEARCH_STRIDE months (with that many months of points). */
@@ -272,10 +280,24 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
   };
   const sortedPairs = (m: Map<number, number>): [number, number][] => [...m.entries()].sort((a, b) => a[0] - b[0]);
 
+  /** The whole year's step at once (api.step: tests, tools). */
   function yearly(day: number): void {
+    for (let k = 0; k < YEAR_SLICES; k++) yearSlice(day, k);
+  }
+
+  /**
+   * One slice of the year's step (Perf, M5 Passada B: the step is amortised over YEAR_SLICES months).
+   * Every slice rebuilds the live list from saved state (nothing carried between months, so a save
+   * between two slices resumes identically). Slice 0 moves the lean; slice k seeds and spreads from the
+   * settlements with id % YEAR_SLICES === k (own stream per slice) and commits its gains at once; the
+   * last slice applies the research bonus, the growth/loyalty effects and closes the year (lastYear).
+   */
+  function yearSlice(day: number, slice: number): void {
     const year = Math.floor(day / DAYS_PER_YEAR);
     if (year === s.lastYear) return;
-    s.lastYear = year;
+    const last = slice === YEAR_SLICES - 1;
+    if (last) s.lastYear = year;
+    const mine = (id: number) => id % YEAR_SLICES === slice;
 
     // ---- 1. live settlements (ascending id) ----
     const list: IdeaSettlement[] = [];
@@ -299,24 +321,26 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       stage[i] = st;
     }
 
-    // ---- 2. lean of each realm: Escolas vs Engenho held + its Lume stock ----
-    const esc = new Map<number, number>();
-    const eng = new Map<number, number>();
-    for (let i = 0; i < n; i++) {
-      const p = list[i].polity;
-      esc.set(p, (esc.get(p) ?? 0) + popcount(masks[i] & KIND_MASK.escola));
-      eng.set(p, (eng.get(p) ?? 0) + popcount(masks[i] & KIND_MASK.engenho));
+    // ---- 2. lean of each realm: Escolas vs Engenho held + its Lume stock (slice 0) ----
+    if (slice === 0) {
+      const esc = new Map<number, number>();
+      const eng = new Map<number, number>();
+      for (let i = 0; i < n; i++) {
+        const p = list[i].polity;
+        esc.set(p, (esc.get(p) ?? 0) + popcount(masks[i] & KIND_MASK.escola));
+        eng.set(p, (eng.get(p) ?? 0) + popcount(masks[i] & KIND_MASK.engenho));
+      }
+      const newLean = new Map<number, number>();
+      for (const p of [...stageCache.keys()].sort((a, b) => a - b)) {
+        const e1 = esc.get(p) ?? 0;
+        const e2 = eng.get(p) ?? 0;
+        const lumeStock = lumeCache.get(p) ?? 0;
+        const target = Math.max(-1, Math.min(1, (e1 - e2) / (e1 + e2 + 2) + (lumeStock > 20 ? 0.25 : -0.15)));
+        const prev = leanMap.get(p) ?? 0;
+        newLean.set(p, q3(prev + (target - prev) * 0.25));
+      }
+      leanMap = newLean;
     }
-    const newLean = new Map<number, number>();
-    for (const p of [...stageCache.keys()].sort((a, b) => a - b)) {
-      const e1 = esc.get(p) ?? 0;
-      const e2 = eng.get(p) ?? 0;
-      const lumeStock = lumeCache.get(p) ?? 0;
-      const target = Math.max(-1, Math.min(1, (e1 - e2) / (e1 + e2 + 2) + (lumeStock > 20 ? 0.25 : -0.15)));
-      const prev = leanMap.get(p) ?? 0;
-      newLean.set(p, q3(prev + (target - prev) * 0.25));
-    }
-    leanMap = newLean;
     const leanOf = (p: number) => leanMap.get(p) ?? 0;
     // Perf (M5): per-settlement lean / Lume flags (the diffusion reads them per contact).
     const leanArr = new Float64Array(n);
@@ -334,8 +358,9 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
 
     // ---- 3. M5: known (researched) Ideas take root in the realm's settlements (seed the fronts) ----
     {
-      const rng = createRng(mixSeed(deps.seed, "ideas", "seed", year));
+      const rng = createRng(mixSeed(deps.seed, "ideas", "seed", year, slice));
       for (let i = 0; i < n; i++) {
+        if (!mine(list[i].id)) continue;
         const k = adoptedMap.get(list[i].polity) ?? 0;
         let miss = k & ~masks[i];
         const u = rng.next();
@@ -358,17 +383,23 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     }
 
     // ---- 4. diffusion along contact ----
-    const buckets = new Map<number, number[]>();
-    const bucketOf = (lon: number, lat: number) => {
-      const bx = Math.min(BW - 1, Math.max(0, Math.floor((lon + 180) / BUCKET_DEG)));
-      const by = Math.min(BH - 1, Math.max(0, Math.floor((lat + 90) / BUCKET_DEG)));
-      return by * BW + bx;
-    };
+    // Perf (M5 Passada B): buckets as one flat index (counting sort: bStart[b]..bStart[b+1] in items,
+    // ascending settlement order inside a bucket), no Map of arrays per slice.
+    const NB = BW * BH;
+    const bOf = new Int32Array(n);
+    const bStart = new Int32Array(NB + 1);
     for (let i = 0; i < n; i++) {
-      const b = bucketOf(list[i].lon, list[i].lat);
-      let arr = buckets.get(b);
-      if (!arr) buckets.set(b, (arr = []));
-      arr.push(i);
+      const bx = Math.min(BW - 1, Math.max(0, Math.floor((list[i].lon + 180) / BUCKET_DEG)));
+      const by = Math.min(BH - 1, Math.max(0, Math.floor((list[i].lat + 90) / BUCKET_DEG)));
+      const b = by * BW + bx;
+      bOf[i] = b;
+      bStart[b + 1]++;
+    }
+    for (let b = 0; b < NB; b++) bStart[b + 1] += bStart[b];
+    const items = new Int32Array(n);
+    {
+      const fill = bStart.slice(0, NB);
+      for (let i = 0; i < n; i++) items[fill[bOf[i]]++] = i;
     }
     const adoptedPrev = adoptedMap;
     const reachOf = new Map<number, number>();
@@ -378,15 +409,17 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       return r;
     };
     const gain = new Int32Array(n);
-    const near9Cache = new Map<number, { lists: number[][]; total: number }>();
-    const rng = createRng(mixSeed(deps.seed, "ideas", "spread", year));
+    const near9Cache = new Map<number, { lists: number[]; total: number }>();
+    const rng = createRng(mixSeed(deps.seed, "ideas", "spread", year, slice));
     const cults = new Map<number, number>();
     for (let i = 0; i < n; i++) {
       const src = masks[i];
       const x = list[i];
+      const isMine = mine(x.id);
+      if (!last && (!src || !isMine)) continue;
       const cult = popcount(src & KIND_MASK.engenho) >= 2 && leanArr[i] < 0;
-      if (cult) cults.set(x.polity, (cults.get(x.polity) ?? 0) + 1);
-      if (!src) continue;
+      if (cult && last) cults.set(x.polity, (cults.get(x.polity) ?? 0) + 1);
+      if (!src || !isMine) continue;
       const r = reach(x.polity);
       const contacts = 2 + (r >= 0.2 ? 1 : 0);
       const maxKm = CONTACT_KM * (1 + r);
@@ -398,16 +431,17 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       const nkey = by * (BW + 2) + bx;
       let nb = near9Cache.get(nkey);
       if (!nb) {
-        const lists: number[][] = [];
+        const lists: number[] = [];
         let tot = 0;
         for (let dy = -1; dy <= 1; dy++) {
           const cy = by + dy;
           if (cy < 0 || cy >= BH) continue;
           for (let dx = -1; dx <= 1; dx++) {
-            const arr = buckets.get(cy * BW + ((((bx + dx) % BW) + BW) % BW));
-            if (arr) {
-              lists.push(arr);
-              tot += arr.length;
+            const b = cy * BW + ((((bx + dx) % BW) + BW) % BW);
+            const len = bStart[b + 1] - bStart[b];
+            if (len) {
+              lists.push(b);
+              tot += len;
             }
           }
         }
@@ -419,12 +453,14 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
         let pick = Math.floor(rng.next() * total9);
         const rollU = rng.next();
         let j = -1;
-        for (const arr of near9) {
-          if (pick < arr.length) {
-            j = arr[pick];
+        for (const b of near9) {
+          const b0 = bStart[b];
+          const len = bStart[b + 1] - b0;
+          if (pick < len) {
+            j = items[b0 + pick];
             break;
           }
-          pick -= arr.length;
+          pick -= len;
         }
         if (j < 0) continue;
         if (j === i) continue;
@@ -470,7 +506,19 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
         markFront(j, b);
       }
     }
-    cultCount = cults;
+    if (last) cultCount = cults;
+
+    // ---- 7a. commit this slice's masks and fronts ----
+    const m2 = new Map<number, number>();
+    for (let i = 0; i < n; i++) if (masks[i]) m2.set(list[i].id, masks[i]);
+    maskMap = m2;
+    const kept: number[] = [];
+    for (let i = 0; i < s.fronts.length; i += 4) if (year - s.fronts[i + 3] < FRONT_YEARS) kept.push(s.fronts[i], s.fronts[i + 1], s.fronts[i + 2], s.fronts[i + 3]);
+    for (const v of fresh) kept.push(v);
+    s.fronts = kept.length > MAX_FRONTS * 4 ? kept.slice(kept.length - MAX_FRONTS * 4) : kept;
+    // saved arrays (masks, lean, legado) are rebuilt lazily by sync() (checksum / save)
+    commitResearch();
+    if (!last) return;
 
     // ---- 5. M5: held-but-unknown Ideas give a research bonus (fronts arriving through neighbours) ----
     const count = new Map<number, number>();
@@ -521,15 +569,6 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       }
     }
 
-    // ---- 7. commit ----
-    const m2 = new Map<number, number>();
-    for (let i = 0; i < n; i++) if (masks[i]) m2.set(list[i].id, masks[i]);
-    maskMap = m2;
-    const kept: number[] = [];
-    for (let i = 0; i < s.fronts.length; i += 4) if (year - s.fronts[i + 3] < FRONT_YEARS) kept.push(s.fronts[i], s.fronts[i + 1], s.fronts[i + 2], s.fronts[i + 3]);
-    for (const v of fresh) kept.push(v);
-    s.fronts = kept.length > MAX_FRONTS * 4 ? kept.slice(kept.length - MAX_FRONTS * 4) : kept;
-    // saved arrays (masks, lean, legado) are rebuilt lazily by sync() (checksum / save)
     commitResearch();
   }
 
@@ -848,12 +887,12 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     };
   }
 
-  const IDEAS_MONTH_DOY = 183; // month slot 6
   const api: IdeasApi = {
     yearly: () => {},
     monthly: (day) => {
       researchMonthly(day);
-      if (day % DAYS_PER_YEAR === IDEAS_MONTH_DOY) yearly(day);
+      const k = YEAR_SLICE_DOYS.indexOf(day % DAYS_PER_YEAR);
+      if (k >= 0) yearSlice(day, k);
     },
     step: yearly,
     adopted: (p) => adoptedMap.get(p) ?? 0,
@@ -920,7 +959,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       return h;
     },
     codec: {
-      version: 2, // M5: research + spread
+      version: 2, // M5: research + spread (Passada B year slices: same state shape)
       save(w: StateWriter) {
         sync();
         writeJson(w, s);

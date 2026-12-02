@@ -78,5 +78,41 @@ Fonte do design: GDD §6c. Esta spec divide a Passada A entre **donos paralelos*
 - **Placas de cidade**: nome, bandeira, população; fundo vermelho (em guerra com o jogador), azul (aliado).
 - Nome do recurso ao passar o mouse num depósito.
 
+## Passada B (2026-12-02)
+
+### Marinha — núcleo (`navy-core`, dono de `src/game/sim/war/naval.ts` (novo), trechos navais de `war/engine.ts`, `war/units.ts`, `war/index.ts`)
+- Tipos `domain: "sea"`: `barcoRemo`, `barcaCarga`, `gale`, `galeGrande`, `nauVela` (custos em Riqueza, madeira, mão de obra; casco, combate, transporte em homens, estoque em unidades de bem, desgaste costa/alto mar). Construídos em cidade com porto (costeira, ou de rio com saída para o mar só o Barco a Remo); Galé, Galé Grande e Nau exigem **Estaleiro** (`econ.hasBuilding(settlement, "estaleiro")`).
+- Navios formam **frotas** (como hostes): mover pelo mar (rota de `navy-path`), juntar, separar, dissolver navio.
+- **Desgaste:** costa (≤ 80 km) lento, alto mar rápido (Nau menos). **Reparo do casco só no verde**, perto de cidade própria, aliada ou com `portShare`. **Vermelho afunda navios de vez.** Manutenção em madeira (e Riqueza) paga sempre pelo dono (`econ.chargeGoods(polity, goods)` + `bookExternal(polity, "manutencao", …)`), × orçamento naval.
+- **Embarcar/desembarcar:** hoste de terra a ≤ 30 km de uma frota própria na costa pode embarcar (ordem `embark {armyId, fleetId}`, resposta com quantos sobem e quantos ficam); colono e explorador embarcam; `disembark {fleetId, toLon, toLat}` na costa.
+- **Estoque da frota:** `fleetStock {fleetId, good, amount}` (carregar do celeiro da cidade do porto onde está atracada, ou descarregar). Hostes de terra a ≤ 40 km de uma frota própria/aliada se abastecem dela como de uma cidade (consomem o estoque). Snapshot `fleets[]` com navios, casco, desgaste, estoque, nível de suprimento (`supplyTier`).
+- Batalha naval simples (Lanchester com casco/combate) quando frotas inimigas se encontram; transporte afundado perde a carga.
+
+### Marinha — rotas e zona marítima (`navy-path`, dono de `src/game/sim/war/path.ts` e novo `war/seaPath.ts`)
+- Grade marítima: costa (≤ 80 km) × alto mar; rotas de frota por mar (A* com custo maior em alto mar), saídas de rio navegáveis para Barco a Remo.
+- **Zona marítima** de cada reino (mar a ≤ ~60 km da costa dele): navios não entram sem guerra, `openBorders`, aliança ou `portShare`; rota rejeitada com `closedSea`.
+- `isCoastalSite(lon, lat)` / `hasSeaAccess(settlement)` para o porto e para o ícone do colono.
+
+### Marinha — IA logística (`navy-ai`, dono de `src/game/sim/ai/*`)
+- A IA costeira constrói barcos/galés pelo orçamento naval, carrega estoque antes de expedições, embarca hostes para atacar além-mar e colonos para ilhas/costas, volta para reparar e reabastecer. Também usa `portShare`.
+
+### Economia naval (`econ-navy`, dono de `src/game/sim/economy/*`)
+- Construção **Estaleiro** (lote de Instituição em cidade costeira), API `hasBuilding`, cobrança de bens para manutenção naval e construção de navios, transferência celeiro ⇄ estoque da frota.
+
+### Desempenho e ritmo (`perf2`, dono de `src/game/sim/crown/*` (menos o necessário de `portShare` em `relations.ts`), `src/game/sim/ideas/*`)
+- Meta: total ≤ 0,42 ms/dia. Espalhar relações e ranking por reino ao longo dos meses, dividir as fases de `crown/realm.ts`, difusão anual das Ideias amortizada. Eventos de decisão do jogador mais espaçados (no máximo ~1 a cada 4–6 anos, nunca nos primeiros 5 anos). Efeito de `portShare` (reparo/abastecimento) via helper `canUsePort(a, b)`.
+
+### Criar civilização (`create-civ`, dono de `src/ui/TitleScreen.*`, `src/ui/hud/FollowOnboarding.*`, novo `src/ui/hud/create/*`, `crown/Ceremony.*`, e pequenos ganchos na sociedade/coroa)
+- Na tela inicial: **Criar civilização** — editor de bandeira (gerador da Passada A: divisões, cores, símbolos com busca, brasão, "sortear"), cor do reino, nome do reino, nome da Casa, nome da cultura/língua, lugar de início escolhido no mapa ou sorteado. Ordem/opção de início `customCiv` aplicada ao bando escolhido (determinística, salva no save).
+
+### Interface naval (`ui-navy`, dono de `src/ui/hud/shell/UnitPanel.*`, `src/ui/hud/economy/CityCard.*` e `Windows.*`, novo `src/ui/hud/navy/*`, `crown/ArmyBar.*`)
+- Construir navios na janela da cidade (exigências: porto, Estaleiro, Ideia); cartão da frota com navios, casco, desgaste e **estoque** (carregar/descarregar bens); botão **Embarcar** na hoste com "sobem X · ficam Y"; Desembarcar; frotas no painel de unidades e nos grupos; aviso de mar fechado.
+
+### Mapa naval (`render-navy`, dono de `src/game/render/armies/*`, `render/water/*` se preciso)
+- Miniaturas de navio bonitas sobre a água (remos/vela animados, esteira), bandeira, barra de desgaste, **ícone pequeno de suprimento** (vermelho crítico), rota marítima, cursor com aviso de "mar fechado".
+
+### Enciclopédia (`codex`, dono de `src/ui/hud/codex/*`)
+- Verbetes de cada navio, frota, Estaleiro, desgaste no mar, reparo, estoque da frota, embarque, zona marítima, portos compartilhados, criar civilização; passos novos no Tutorial.
+
 ## Integrador
 Depois dos donos: `npx tsc --noEmit`, `npx eslint src`, selftests da economia e das Ideias, `npm run sim -- --seed A7F3 --years 1000 --crown bot --verify` (+ `--save-at 3800 --resume`), correção do que quebrou, PENDENCIAS atualizado.

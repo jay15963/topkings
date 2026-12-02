@@ -49,7 +49,24 @@ export interface ArmyBadge {
   rel: "war" | "ally" | "own" | "";
 }
 
-export type OverlayItem = CityPlate | ArmyBadge;
+/** render-navy (M5 Passada B): a fleet's badge — flag, hull/attrition bar, a discreet supply (stock) icon. */
+export interface FleetBadge {
+  kind: "fleet";
+  key: string;
+  flag: FlagSpec | null;
+  tier: AttrTier;
+  /** 0..1 hull of the fleet (bar fill). */
+  fill: number;
+  /** Fleet stock level: "green" full, "yellow" low, "red" critical, "" no stock carried. */
+  supply: AttrTier | "";
+  /** Short supply hint ("Estoque: 120 de 400"). */
+  supplyText: string;
+  /** Number of ships (shown as a tiny count when > 1). */
+  ships: number;
+  rel: "war" | "ally" | "own" | "";
+}
+
+export type OverlayItem = CityPlate | ArmyBadge | FleetBadge;
 
 interface Slot {
   item: OverlayItem;
@@ -88,6 +105,10 @@ const CSS = `
 .tkmo-city.ally{background:linear-gradient(#4f7fc0,#2a4f86);color:#eef5ff;border-color:#142a4c}
 .tkmo-city.ally .cr{color:#ffe08a}
 .tkmo-city svg{flex:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+.tkmo-army,.tkmo-fleet{padding:2px 5px 2px 3px;border-radius:8px;border:1px solid transparent}
+.tkmo-army.r-own,.tkmo-fleet.r-own{background:linear-gradient(#4f9a5a,#2b6334);border-color:#173a1d;box-shadow:0 2px 4px rgba(20,12,4,.4),inset 0 0 0 1px rgba(242,207,115,.55)}
+.tkmo-army.r-ally,.tkmo-fleet.r-ally{background:linear-gradient(#4f7fc0,#2a4f86);border-color:#142a4c;box-shadow:0 2px 4px rgba(20,12,4,.4)}
+.tkmo-army.r-war,.tkmo-fleet.r-war{background:linear-gradient(#b8432f,#7c1f16);border-color:#3e0d08;animation:tkmo-war 2.4s ease-in-out infinite}
 .tkmo-army{display:flex;align-items:center;gap:3px}
 .tkmo-army svg{flex:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.45))}
 .tkmo-bar{position:relative;width:28px;height:6px;border-radius:3px;background:rgba(20,14,8,.72);box-shadow:0 0 0 1px rgba(255,240,210,.55),0 1px 2px rgba(0,0,0,.5);overflow:hidden}
@@ -116,6 +137,32 @@ const CSS = `
 .tkmo-tip{position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .15s ease;white-space:nowrap;transform:translate(-50%,-100%);
  background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:7px;padding:3px 9px;font-size:12.5px;font-weight:700;box-shadow:0 3px 10px rgba(0,0,0,.4)}
 .tkmo-tip small{display:block;font-weight:600;font-size:10.5px;opacity:.75}
+.tkmo-fleet{display:flex;align-items:center;gap:3px}
+.tkmo-fleet svg{flex:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.45))}
+.tkmo-fleet .n{font-size:10px;font-weight:800;color:#fff7e4;text-shadow:0 1px 2px rgba(0,0,0,.8),0 0 3px rgba(0,0,0,.6);font-variant-numeric:tabular-nums;margin-left:-1px}
+.tkmo-fleet .tkmo-bar{width:24px;height:5px}
+.tkmo-fleet .tkmo-bar::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 5px,rgba(20,14,8,.35) 5px 6px);z-index:1}
+.tkmo-sup{position:relative;pointer-events:auto;cursor:help;width:12px;height:12px;border-radius:3px;display:grid;place-items:center;box-shadow:0 0 0 1px rgba(30,20,10,.7),0 1px 2px rgba(0,0,0,.5)}
+.tkmo-sup svg{width:9px;height:9px;filter:none}
+.tkmo-sup.green{background:linear-gradient(#cfe9a8,#6f9a3a)}
+.tkmo-sup.yellow{background:linear-gradient(#ffe7a0,#c99420)}
+.tkmo-sup.red{background:linear-gradient(#ff8f74,#b4231a);animation:tkmo-throb 1.2s ease-in-out infinite}
+.tkmo-sup .tt{display:none;position:absolute;bottom:16px;left:50%;transform:translateX(-50%);background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:6px;
+ padding:3px 8px;font-size:11px;line-height:14px;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.4);font-weight:600}
+.tkmo-sup:hover{animation:none}.tkmo-sup:hover .tt{display:block}
+.tkmo-ftip{position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .16s ease;min-width:150px;max-width:260px;
+ background:linear-gradient(#f9efd8,#e6d2a6);color:#3a2612;border:1px solid #9a7a40;border-radius:8px;padding:5px 10px 6px;font-size:11.5px;line-height:15px;font-weight:600;
+ box-shadow:0 4px 14px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.6)}
+.tkmo-ftip b{display:block;font-size:13px;line-height:17px;font-weight:800;letter-spacing:.01em}
+.tkmo-ftip .r{display:flex;justify-content:space-between;gap:12px;opacity:.88}
+.tkmo-ftip .r i{font-style:normal;font-variant-numeric:tabular-nums;font-weight:700}
+.tkmo-ftip .red{color:#a3241a}.tkmo-ftip .yellow{color:#8a5f08}.tkmo-ftip .green{color:#2f6f25}
+.tkmo-note{position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .14s ease;display:flex;align-items:center;gap:6px;max-width:270px;line-height:14px;
+ background:linear-gradient(#b8432f,#7c1f16);color:#fff1e2;border:1px solid #3e0d08;border-radius:8px;padding:3px 9px 3px 5px;font-size:11.5px;font-weight:700;
+ box-shadow:0 3px 10px rgba(0,0,0,.45)}
+.tkmo-note.on{animation:tkmo-shake .38s ease both}
+.tkmo-note svg{width:16px;height:16px;flex:none}
+@keyframes tkmo-shake{0%{translate:0 0}25%{translate:-3px 0}50%{translate:3px 0}75%{translate:-2px 0}100%{translate:0 0}}
 `;
 
 /** sim/war/units.ts ATTRITION_TIER_TEXT. */
@@ -163,7 +210,7 @@ const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement
 
 const ArmyView = memo(function ArmyView({ it }: { it: ArmyBadge }): ReactElement {
   return (
-    <div className="tkmo-army tkmo-in">
+    <div className={`tkmo-army tkmo-in${it.rel ? ` r-${it.rel}` : ""}`}>
       {it.flag && <Flag spec={it.flag} size={14} />}
       <div className="tkmo-hint">
         <div className={`tkmo-bar ${it.tier}`}>
@@ -194,6 +241,36 @@ const ArmyView = memo(function ArmyView({ it }: { it: ArmyBadge }): ReactElement
   );
 });
 
+const SUP_PATH = "M4 3h8v2l1 1v7l-1 1H4l-1-1V6l1-1z M5 6.5h6v1H5z M5 9.5h6v1H5z";
+
+const FleetView = memo(function FleetView({ it }: { it: FleetBadge }): ReactElement {
+  return (
+    <div className={`tkmo-fleet tkmo-in${it.rel ? ` r-${it.rel}` : ""}`}>
+      {it.flag && <Flag spec={it.flag} size={14} />}
+      {it.ships > 1 && <span className="n">{it.ships}</span>}
+      <div className="tkmo-hint">
+        <div className={`tkmo-bar ${it.tier}`}>
+          <i style={{ width: `${Math.round(Math.max(0.08, Math.min(1, it.fill)) * 100)}%` }} />
+        </div>
+        <div className="tt">{FLEET_TIER_TEXT[it.tier]}</div>
+      </div>
+      {it.supply && (
+        <div className={`tkmo-sup ${it.supply}`}>
+          <Glyph d={SUP_PATH} fill={it.supply === "red" ? "#fff" : "#3a2612"} />
+          <div className="tt">{it.supplyText}</div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** Fleet attrition tiers (GDD §6c Marinha: hull repairs only in green, red sinks ships). */
+const FLEET_TIER_TEXT: Record<AttrTier, string> = {
+  green: "Em bom estado: o casco é reparado",
+  yellow: "Estável: o casco não é reparado",
+  red: "Desgaste: navios podem afundar",
+};
+
 function Items({ slots, reg }: { slots: Slot[]; reg: (key: string, el: HTMLElement | null) => void }): ReactElement {
   return (
     <>
@@ -209,7 +286,7 @@ const Holder = memo(
     const ref = useCallback((el: HTMLDivElement | null) => reg(k, el), [k, reg]);
     return (
       <div className="tkmo-it" ref={ref}>
-        <div className="tkmo-anc">{item.kind === "city" ? <CityView it={item} /> : <ArmyView it={item} />}</div>
+        <div className="tkmo-anc">{item.kind === "city" ? <CityView it={item} /> : item.kind === "fleet" ? <FleetView it={item} /> : <ArmyView it={item} />}</div>
       </div>
     );
   },
@@ -218,6 +295,7 @@ const Holder = memo(
 
 function sigOf(it: OverlayItem): string {
   if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}`;
+  if (it.kind === "fleet") return `f|${it.tier}|${Math.round(it.fill * 20)}|${it.supply}|${it.supplyText}|${it.ships}|${it.rel}|${flagSig(it.flag)}`;
   return `${it.tier}|${Math.round(it.fill * 20)}|${it.colony}|${it.rel}|${it.reasons.map((r) => r.icon + r.text).join(",")}|${flagSig(it.flag)}`;
 }
 
@@ -243,6 +321,11 @@ export class MapOverlay {
   private tipKey = "";
   private tipA = 0;
   private tipWant = 0;
+  private ftip: HTMLDivElement;
+  private ftipKey = "";
+  private ftipOn = false;
+  private note: HTMLDivElement;
+  private noteText = "";
   /** Pointer in canvas CSS px (NaN when outside), and a counter bumped on every move. */
   readonly mouse = { x: NaN, y: NaN, v: 0 };
   private onMove = (e: PointerEvent) => {
@@ -281,6 +364,12 @@ export class MapOverlay {
     this.tip = document.createElement("div");
     this.tip.className = "tkmo-tip";
     this.el.appendChild(this.tip);
+    this.ftip = document.createElement("div");
+    this.ftip.className = "tkmo-ftip";
+    this.el.appendChild(this.ftip);
+    this.note = document.createElement("div");
+    this.note.className = "tkmo-note";
+    this.el.appendChild(this.note);
     const host = document.createElement("div");
     this.el.appendChild(host);
     this.root = createRoot(host);
@@ -300,7 +389,13 @@ export class MapOverlay {
     s.top = `${c.offsetTop}px`;
     s.width = `${c.clientWidth}px`;
     s.height = `${c.clientHeight}px`;
+    this.w = c.clientWidth;
+    this.h = c.clientHeight;
   }
+
+  /** Canvas CSS size (cached on resize: no layout reads per frame). */
+  private w = 0;
+  private h = 0;
 
   resize(): void {
     this.place();
@@ -385,6 +480,68 @@ export class MapOverlay {
       this.tipA = this.tipWant;
       this.tip.style.opacity = String(this.tipWant);
     }
+  }
+
+  /**
+   * render-navy: the fleet hover card (title + label/value rows; a row value may carry a tier class).
+   * `key` "" hides it; content is rebuilt only when `key` changes (put the volatile numbers in the key).
+   */
+  setFleetTip(key: string, title: string, rows: readonly (readonly [string, string, string?])[], x: number, y: number): void {
+    const el = this.ftip;
+    if (key) {
+      if (key !== this.ftipKey) {
+        el.textContent = "";
+        const b = document.createElement("b");
+        b.textContent = title;
+        el.appendChild(b);
+        for (const [k, v, cls] of rows) {
+          const r = document.createElement("div");
+          r.className = "r";
+          const sk = document.createElement("span");
+          sk.textContent = k;
+          const sv = document.createElement("i");
+          sv.textContent = v;
+          if (cls) sv.className = cls;
+          r.append(sk, sv);
+          el.appendChild(r);
+        }
+      }
+      el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-100%)`;
+      if (!this.ftipOn) {
+        this.ftipOn = true;
+        el.style.opacity = "1";
+      }
+    } else if (this.ftipOn) {
+      this.ftipOn = false;
+      el.style.opacity = "0";
+    }
+    this.ftipKey = key;
+  }
+
+  /** render-navy: a red warning that follows the cursor ("Mar fechado…"); `text` "" hides it. */
+  setCursorNote(text: string, x: number, y: number): void {
+    const el = this.note;
+    if (text) {
+      if (text !== this.noteText) {
+        el.textContent = "";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        // a closed chain across waves
+        p.setAttribute("d", "M1 12c2-1.6 3-1.6 5 0s3 1.6 5 0 3-1.6 4-.8v1.6c-1-.8-2-.8-4 .8s-3 1.6-5 0-3-1.6-5 0z M3 3h10v2H3z M3 7h10v2H3z M3 3h2v6H3z M11 3h2v6h-2z");
+        p.setAttribute("fill", "#ffd2c4");
+        svg.appendChild(p);
+        el.append(svg, text);
+        el.classList.remove("on");
+        void el.offsetWidth; // restart the shake
+        el.classList.add("on");
+      }
+      const nx = this.w > 0 ? Math.min(x + 16, this.w - 280) : x + 16;
+      const ny = this.h > 0 ? Math.min(y + 14, this.h - 40) : y + 14;
+      el.style.transform = `translate3d(${nx.toFixed(1)}px,${ny.toFixed(1)}px,0)`;
+      el.style.opacity = "1";
+    } else if (this.noteText) el.style.opacity = "0";
+    this.noteText = text;
   }
 
   dispose(): void {

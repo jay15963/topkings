@@ -18,7 +18,7 @@
   z-index: 30;
   display: grid;
   place-items: center;
-  overflow: hidden;
+  overflow: clip;
   color: var(--parchment);
   -webkit-user-select: none;
   user-select: none;
@@ -584,5 +584,107 @@
   }
   .root:has(.continueSlot) .status {
     bottom: 21%;
+  }
+}
+
+/* ------------------------------------------------------------------ M5 Passada B: Criar civilização */
+
+.createSlot {
+  position: absolute;
+  left: calc(var(--safe-left, 0px) + 28px);
+  bottom: calc(var(--safe-bottom) + 40px);
+  z-index: 4;
+  opacity: 0;
+  transform: translateY(10px);
+  transition:
+    opacity 0.8s ease 0.4s,
+    transform 0.8s ease 0.4s;
+}
+
+.root[data-phase="ready"] .createSlot {
+  opacity: 1;
+  transform: none;
+}
+
+.root[data-phase="leaving"] .createSlot {
+  opacity: 0;
+  transform: translateY(10px) scale(0.96);
+  pointer-events: none;
+  transition-delay: 0s;
+}
+
+.createBtn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(246, 217, 138, 0.55);
+  background: linear-gradient(180deg, rgba(40, 26, 12, 0.82), rgba(20, 12, 5, 0.88));
+  color: #f6d98a;
+  text-align: left;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 8px 24px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 240, 200, 0.18);
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.createBtn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: #f6d98a;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 12px 30px rgba(0, 0, 0, 0.6),
+    0 0 24px rgba(246, 217, 138, 0.35);
+}
+
+.createBtn:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+
+.createBtn span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.createBtn strong {
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  color: #fbe9b8;
+}
+
+.createBtn small {
+  font-family: var(--font-text);
+  font-size: 12px;
+  font-style: italic;
+  color: #c8ad74;
+}
+
+.createCloth {
+  transform-origin: -7px -5.5px;
+  animation: cloth 2.6s ease-in-out infinite;
+}
+
+@keyframes cloth {
+  50% {
+    transform: skewY(-6deg) scaleX(0.92);
+  }
+}
+
+@media (max-height: 430px) {
+  .createSlot {
+    left: calc(var(--safe-left, 0px) + 10px);
+    bottom: calc(var(--safe-bottom) + 6px);
+  }
+  .createBtn small {
+    display: none;
   }
 }

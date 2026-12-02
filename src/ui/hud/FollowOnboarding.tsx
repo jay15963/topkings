@@ -9,13 +9,15 @@
  * acompanhar"): the pick is followed with `spectate: true` and no dynasty is founded.
  * `?follow=auto` (screenshots) picks at once.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { SimClient } from "@/game/sim/SimClient";
 import type { PolityId } from "@/game/sim/types";
 import { haptic, prefersReducedMotion } from "./hudStore";
 import { attachSimHud, useSimState } from "./simHud";
 import { attachCrown } from "./crown/crownStore";
+import { pendingCiv, takePendingCiv } from "./create/civStore";
+import Flag from "./flags/Flag";
 import styles from "./FollowOnboarding.module.css";
 
 export interface FollowOnboardingProps {
@@ -46,6 +48,10 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
   const [readyAt, setReadyAt] = useState(() => (sim.ready ? 1 : 0));
   // `?follow=auto` (screenshots, demos) never shows the charter: it would only flash and leave.
   const [auto] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("follow") === "auto");
+
+  /** M5 Passada B: the identity made in "Criar civilização" (null = the normal flow). */
+  const [custom] = useState(() => pendingCiv());
+  const realmName = custom?.civ.realmName || "seu povo";
 
   const followed = store.follow.polityId !== 0;
   const ready = readyAt > 0 || store.ready;
@@ -115,9 +121,21 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
       // Keep the chosen row on the charter while it rolls away (no re-render of its contents).
       // `spectate` (bus contract addition requested from the lead): follow without founding a dynasty.
       bus.emit("followBand", { polityId, spectate: watch } as { polityId: PolityId });
+      // M5 Passada B: the custom identity rides right behind foundDynasty (same day boundary, logged).
+      const pc = watch ? null : takePendingCiv();
+      if (pc) bus.emit("order", { order: { kind: "customCiv", polityId, civ: pc.civ } });
     },
     [bus, watch],
   );
+
+  // M5 Passada B: "Sortear" start place — the most fertile band, at once.
+  const autoCustom = useRef(false);
+  useEffect(() => {
+    if (!active || auto || autoCustom.current || custom?.place !== "random") return;
+    autoCustom.current = true;
+    const t = window.setTimeout(() => follow(0), 900);
+    return () => window.clearTimeout(t);
+  }, [active, auto, custom, follow]);
 
   const toggleWatch = useCallback(() => {
     bus.emit("sfx", { name: "rustle" });
@@ -177,19 +195,34 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
             <circle r={2.6} fill="#d4a94a" stroke="#4d360f" strokeWidth={0.6} />
           </svg>
         </span>
+        {custom && !watch && (
+          <span className={styles.customFlag} aria-hidden>
+            <Flag spec={custom.civ.flag ?? { division: "plain", tinctures: [1], charge: null, totemic: true }} size={40} animated />
+          </span>
+        )}
         <h2 className={styles.title} key={watch ? "w" : "p"}>
-          {watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"}
+          {watch ? "Escolha um bando para acompanhar" : custom ? (custom.place === "random" ? `Sorteando onde nasce ${realmName}…` : `Onde nasce ${realmName}?`) : "Escolha seu povo"}
         </h2>
         <p className={styles.hint}>
           {watch
             ? "Só assistir: toque num acampamento. O mar de nuvens se abre por onde a linhagem dele passar."
-            : "Toque num acampamento no mapa. Esse bando será a sua casa, de geração em geração."}
+            : custom
+              ? "Toque num acampamento no mapa. Esse bando recebe a bandeira, a cor e os nomes que você criou."
+              : "Toque num acampamento no mapa. Esse bando será a sua casa, de geração em geração."}
         </p>
 
         {pick ? (
           <div className={styles.confirm} key={pick.polityId}>
             <span className={styles.confirmText}>
-              {watch ? "Acompanhar" : "Governar"} <strong>{pick.name}</strong>?
+              {watch ? "Acompanhar" : "Governar"} <strong>{pick.name}</strong>
+              {custom && !watch ? (
+                <>
+                  {" "}
+                  como <strong>{realmName}</strong>?
+                </>
+              ) : (
+                "?"
+              )}
             </span>
             <button type="button" className={styles.primary} onClick={() => follow(pick.polityId)}>
               {watch ? "Acompanhar" : "Fundar a casa"}
@@ -229,6 +262,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
               </svg>
               Escolher por mim
             </button>
+            {!custom && (
             <button type="button" className={styles.secondary} onClick={toggleWatch} style={{ animationDelay: `${0.43 + candidates.length * 0.08}s` }}>
               <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
                 {watch ? (
@@ -242,6 +276,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
               </svg>
               {watch ? "Governar um povo" : "Só assistir"}
             </button>
+            )}
           </div>
         )}
       </div>

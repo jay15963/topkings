@@ -932,6 +932,9 @@ export interface SimSnapshot {
   unitBuilds?: import("./war/units").UnitBuildInfo[];
   /** M5 sim-units: the player's military units vs what its towns sustain (unit panel). */
   unitSupply?: { used: number; limit: number };
+  /** M5 Passada B navy-core: every fleet (war/naval.ts FleetInfo) and the player's queued ship builds. */
+  fleets?: import("./war/naval").FleetInfo[];
+  shipBuilds?: import("./war/naval").ShipBuildInfo[];
   /** Routes whose rev changed since the previous snapshot (all of them in the first snapshot). */
   armyRoutes?: ArmyRoute[];
   /** Active battles (and ones that ended since the previous snapshot, state "ended", once). */

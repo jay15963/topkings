@@ -58,6 +58,7 @@ import { createFogKnowledge, type FogKnowledge } from "./world/fog"; // M5 sim-e
 import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
 import { createWar, type WarLumeHooks } from "./war";
+import { installSeaRouter, navyPathHooks } from "./war/seaPath"; // M5 Passada B navy-path
 import { createCrown, type CrownImpl } from "./crown";
 import { createFaith, type FaithApi } from "./faith";
 import { createLume, isLumeOrder, type LumeApi, type LumeArmyView, type LumeEvent, type KnownIntent, type LumeRascunhoView } from "./lume";
@@ -276,6 +277,8 @@ export class Simulation {
       // M5 sim-diplo: borders (own / war / open borders / alliance) and allies.
       canEnter: (a: PolityId, b: PolityId) => crownRef?.canEnter(a, b) ?? true,
       isAlly: (a: PolityId, b: PolityId) => crownRef?.isAlly(a, b) ?? false,
+      // M5 Passada B (perf2): ports usable by a fleet (own, alliance, portShare).
+      canUsePort: (a: PolityId, b: PolityId) => crownRef?.canUsePort(a, b) ?? a === b,
       get playerPolity() {
         return crownRef?.playerPolity ?? 0;
       },
@@ -363,6 +366,85 @@ export class Simulation {
           return i?.unitUnlocked ? i.unitUnlocked(p, kind) : true;
         },
       });
+    }
+    {
+      // M5 Passada B navy-ai (src/game/sim/ai/navy.ts NavyPort): the economy side of the naval AI
+      // (Estaleiro, navy budget). Fleets / hasSeaAccess are probed on the war API itself. Lazy + optional.
+      const w = this.war as WarApi & { navyAi?: Record<string, unknown> };
+      w.navyAi = {
+        hasShipyard: (sid: number) => {
+          const e = this.economy as unknown as { hasBuilding?(id: number, key: string): boolean } | undefined;
+          return !!e?.hasBuilding?.(sid, "estaleiro");
+        },
+        navyBudget: (p: number) => {
+          const e = this.economy as unknown as { budgetLevel?(p: number, s: string): number } | undefined;
+          return e?.budgetLevel ? e.budgetLevel(p, "navy") : 0.6;
+        },
+      };
+    }
+    {
+      // M5 Passada B navy-core: war/naval.ts NavyHooks (ports / alliances from the crown, Estaleiro and
+      // goods from the economy when they expose them). Lazy + optional: owners may also call setNavyHooks.
+      const w = this.war as WarApi & { setNavyHooks?(h: Record<string, unknown>): void };
+      const crownAny = () => this.crown as unknown as { canUsePort?(a: number, b: number): boolean; isAlly?(a: number, b: number): boolean; portPartners?(a: number): readonly number[] };
+      type ChargeOpts = { settlementId?: number; buy?: "manutencao" | "ordem" | false };
+      const econAny = () =>
+        this.economy as unknown as {
+          hasBuilding?(sid: number, b: string): boolean;
+          chargeGoods?(p: number, goods: readonly { good: number; qty: number }[], opts?: ChargeOpts): number;
+          celeiroTake?(sid: number, good: number, amount: number): number;
+          celeiroPut?(sid: number, good: number, amount: number): number;
+        };
+      w.setNavyHooks?.({
+        canUsePort: (a: number, b: number) => {
+          const c = crownAny();
+          return typeof c.canUsePort === "function" ? c.canUsePort(a, b) : false;
+        },
+        isAlly: (a: number, b: number) => {
+          const c = crownAny();
+          return typeof c.isAlly === "function" ? c.isAlly(a, b) : false;
+        },
+        // Perf: the realms whose ports a fleet may use (the foreign-port scan only looks at their towns).
+        portPartners: (a: number) => {
+          const c = crownAny();
+          return typeof c.portPartners === "function" ? c.portPartners(a) : null;
+        },
+        hasBuilding: (sid: number, b: string) => {
+          const e = econAny();
+          return typeof e.hasBuilding === "function" ? e.hasBuilding(sid, b) : true;
+        },
+        // Integrator: the economy takes [{good, qty}] and returns the delivered share 0..1.
+        chargeGoods: (p: number, goods: Record<number, number>, opts?: ChargeOpts) => {
+          const e = econAny();
+          if (typeof e.chargeGoods !== "function") return true;
+          const list: { good: number; qty: number }[] = [];
+          for (const k of Object.keys(goods)) list.push({ good: Number(k), qty: goods[Number(k)] });
+          list.sort((a, b) => a.good - b.good);
+          return e.chargeGoods(p, list, opts) >= 0.999;
+        },
+        granaryTake: (sid: number, good: number, amount: number) => {
+          const e = econAny();
+          return typeof e.celeiroTake === "function" ? e.celeiroTake(sid, good, amount) : amount;
+        },
+        granaryGive: (sid: number, good: number, amount: number) => {
+          econAny().celeiroPut?.(sid, good, amount);
+        },
+      });
+    }
+    {
+      // M5 Passada B navy-path: sea grid + maritime zones precomputed at world load (war/seaPath.ts);
+      // zones follow field.owner; ships enter foreign waters at war, with open borders, alliance or
+      // portShare (crown canEnter / canUsePort). Installs seaPath / hasSeaAccess into the navy hooks.
+      const crownSea = () => this.crown as unknown as { canEnter?(a: number, b: number): boolean; canUsePort?(a: number, b: number): boolean };
+      const router = installSeaRouter(grid, {
+        owner: field.owner,
+        mayEnterSea: (a: number, b: number) => {
+          const c = crownSea();
+          return (typeof c.canEnter === "function" ? c.canEnter(a, b) : true) || (typeof c.canUsePort === "function" && c.canUsePort(a, b));
+        },
+      });
+      const w = this.war as WarApi & { setNavyHooks?(h: Record<string, unknown>): void };
+      w.setNavyHooks?.(navyPathHooks(router, (sid: number) => bridge?.settlement(sid)?.cell ?? -1));
     }
     if (opts.bot) this.crown.setBot(true);
     if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
@@ -991,6 +1073,13 @@ export class Simulation {
     return snap;
   }
 
+  /** M5 Passada B navy-core: every fleet + the player's ship builds. */
+  private navySnapshot(player: PolityId): { fleets?: import("./war/naval").FleetInfo[]; shipBuilds?: import("./war/naval").ShipBuildInfo[] } {
+    const w = this.war as WarApi & { fleetList?(): import("./war/naval").FleetInfo[]; shipBuilds?(p: number): import("./war/naval").ShipBuildInfo[] };
+    if (!w.fleetList) return {};
+    return { fleets: w.fleetList(), shipBuilds: player && w.shipBuilds ? w.shipBuilds(player) : undefined };
+  }
+
   /** M5 sim-units: build queues + supply (used / limit) of the player realm. */
   private unitsSnapshot(player: PolityId): { unitBuilds?: import("./war/units").UnitBuildInfo[]; unitSupply?: { used: number; limit: number } } {
     const w = this.war as WarApi & { unitBuilds?(p: number): import("./war/units").UnitBuildInfo[]; supplyOf?(p: number): { used: number; limit: number } };
@@ -1057,6 +1146,7 @@ export class Simulation {
       economy: this.economy.snapshot(player, this.day), // M4
       // M5 sim-units: the player's build queues (city window) and supply limit (unit panel).
       ...this.unitsSnapshot(player),
+      ...this.navySnapshot(player),
       // M3 sim-crown: AI letters to the player (marriage / federation) and a pretender's ultimatum.
       ...(player ? (crown.letters(this.day) ?? { proposals: [], civilWar: null }) : {}),
       // M5 sim-diplo: relations/treaties, ranking of powers, the pending decision event.

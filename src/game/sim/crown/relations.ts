@@ -4,8 +4,8 @@
  * - Relations −100..+100 per pair of realms (symmetric, sparse): a pair absent from the map sits on its
  *   baseline (interests: neighbour, rival, faith, culture, power, treaties, marriage, war). A stored pair
  *   drifts back toward the baseline every month and is dropped once it is there again.
- * - Treaties per pair (bitmask): mapShare, openBorders (mutual), alliance, portShare (type only; effect in
- *   Passada B). Trade treaties stay in the economy (economy/treaties.ts).
+ * - Treaties per pair (bitmask): mapShare, openBorders (mutual), alliance, portShare (fleets repair and
+ *   resupply in the other's ports: `canUsePort`, Passada B). Trade treaties stay in the economy (economy/treaties.ts).
  * - Reluctance: a realm signs when relation + interest ≥ the treaty's threshold.
  * - "Melhorar relações": one envoy per realm, +REL_ENVOY_MONTH a month for ENVOY_MONTHS.
  * - AI: a twelfth of the realms per month (id % 12) looks at its borders and proposes / breaks treaties or
@@ -46,6 +46,8 @@ export const REL_ENVOY_MONTH = 3;
 export const ENVOY_MONTHS = 24;
 /** Monthly drift of a stored relation back toward its baseline. */
 const DRIFT = 1;
+/** Perf (M5 Passada B): a third of the stored pairs drift each month (pairKey % 3), DRIFT × 3 at a time. */
+const DRIFT_SPLIT = 3;
 /** A realm keeps at most this many alliances (reluctance: a fourth is refused). */
 export const MAX_ALLIES = 3;
 /** Months a realm waits after any proposal to the same realm. */
@@ -100,6 +102,7 @@ export interface DiploSnapshot {
   allies: PolityId[];
 }
 
+const NO_PARTNERS: readonly PolityId[] = [];
 const clampRel = (v: number) => (v > REL_MAX ? REL_MAX : v < REL_MIN ? REL_MIN : v);
 
 export class Relations {
@@ -157,6 +160,39 @@ export class Relations {
   isAlly(a: PolityId, b: PolityId): boolean {
     return this.has(a, b, "alliance");
   }
+  /**
+   * M5 Passada B (navy): fleets of `a` may repair and resupply in `b`'s ports — own ports, an alliance or
+   * "Portos compartilhados" (portShare). Not open borders alone, not war.
+   */
+  canUsePort(a: PolityId, b: PolityId): boolean {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return (this.treatyMask(a, b) & (TREATY_BIT.alliance | TREATY_BIT.portShare)) !== 0;
+  }
+  /** Realms whose ports `p`'s fleets may use (alliance or portShare), ascending; rebuilt when treaties change. */
+  portPartners(p: PolityId): readonly PolityId[] {
+    if (this.partnersRev !== this.tRev) {
+      this.partners.clear();
+      const add = (a: number, b: number) => {
+        let l = this.partners.get(a);
+        if (!l) this.partners.set(a, (l = []));
+        l.push(b);
+      };
+      for (const [k, m] of this.treaties) {
+        if (!(m & (TREATY_BIT.alliance | TREATY_BIT.portShare))) continue;
+        const lo = Math.floor(k / 65536);
+        const hi = k % 65536;
+        add(lo, hi);
+        add(hi, lo);
+      }
+      for (const l of this.partners.values()) l.sort((x, y) => x - y);
+      this.partnersRev = this.tRev;
+    }
+    return this.partners.get(p) ?? NO_PARTNERS;
+  }
+  private partners = new Map<number, number[]>();
+  private partnersRev = -1;
+
   alliesOf(p: PolityId, out: PolityId[] = []): PolityId[] {
     out.length = 0;
     for (const [k, m] of this.treaties) {
@@ -328,9 +364,14 @@ export class Relations {
       if (keep.length !== this.envoys.length) this.rev++;
       this.envoys = keep;
     }
-    // Drift toward the baseline (sorted keys: same order after a resume).
+    // Drift toward the baseline (sorted keys: same order after a resume). Perf (Passada B): this month's
+    // third of the pairs only (pairKey % DRIFT_SPLIT), each moving DRIFT_SPLIT steps.
     if (this.rel.size) {
-      const keys = [...this.rel.keys()].sort((x, y) => x - y);
+      const phase = monthOf(day) % DRIFT_SPLIT;
+      const step = DRIFT * DRIFT_SPLIT;
+      const keys: number[] = [];
+      for (const k of this.rel.keys()) if (k % DRIFT_SPLIT === phase) keys.push(k);
+      keys.sort((x, y) => x - y);
       const envoyPairs = new Set(this.envoys.map((e) => pairKey(e.from, e.to)));
       for (const k of keys) {
         const a = Math.floor(k / 65536);
@@ -342,22 +383,22 @@ export class Relations {
         if (envoyPairs.has(k)) continue;
         const v = this.rel.get(k) ?? 0;
         const base = this.baseline(a, b, day);
-        if (Math.abs(v - base) <= DRIFT) this.rel.delete(k);
-        else this.rel.set(k, v + (base > v ? DRIFT : -DRIFT));
+        if (Math.abs(v - base) <= step) this.rel.delete(k);
+        else this.rel.set(k, v + (base > v ? step : -step));
       }
       this.rev++;
     }
     // Treaties with the dead go.
     if (this.treaties.size) {
-      for (const k of [...this.treaties.keys()].sort((x, y) => x - y)) {
-        const a = Math.floor(k / 65536);
-        const b = k % 65536;
-        if (!sh.isAlive(a) || !sh.isAlive(b)) {
+      // Perf (Passada B): collect first, no sort unless someone died (deleting is order-free).
+      let dead: number[] | null = null;
+      for (const k of this.treaties.keys()) if (!sh.isAlive(Math.floor(k / 65536)) || !sh.isAlive(k % 65536)) (dead ??= []).push(k);
+      if (dead)
+        for (const k of dead) {
           this.treaties.delete(k);
           this.rev++;
           this.tRev++;
         }
-      }
     }
     if (this.lastProposal.size > 4096) {
       for (const [k, d] of [...this.lastProposal]) if (day - d >= PROPOSAL_COOLDOWN_DAYS) this.lastProposal.delete(k);

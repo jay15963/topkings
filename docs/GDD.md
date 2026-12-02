@@ -259,7 +259,7 @@ Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios
 **Diplomacia**
 - **Relações** (−100 a +100) entre cada par de reinos: sobem com presentes, tratados, casamentos e "melhorar relações"; caem com guerras, fronteiras, recusas e rivalidade. A IA tem interesses e muda relações sozinha.
 - **Relutância** trava tratados: comércio, mapas, fronteiras abertas, portos compartilhados (B) e **aliança**.
-- **Aliança:** o aliado é chamado para guerras **defensivas e ofensivas** e precisa aceitar; recusar custa relação. Placas de cidade: verde nas próprias, azul nas aliadas, vermelho em guerra.
+- **Aliança:** o aliado é chamado para guerras **defensivas e ofensivas** e precisa aceitar; recusar custa relação. Placas de cidade e insígnias de exércitos e frotas: verde nas próprias, azul nas aliadas, vermelho em guerra.
 - **Cartão diplomático** ao clicar num reino: tratados, melhorar relações, aliança, declarar guerra, etc.
 
 **Ranking de potências (Victoria 3)**
@@ -280,6 +280,7 @@ Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios
 - **Criar civilização** no início (B): bandeira, cor, nome, cultura, lugar escolhido ou sorteado.
 
 **Marinha (Passada B)**
+- **Navios aprovados (2026-12-02):** Barco a Remo (Ideia Barco a Remo; cidade costeira ou de rio com saída para o mar; explora a costa, transporte baixo), Barca de Carga (Barco a Remo; porto; transporte e estoque altos), Galé (Galé; porto com Estaleiro; guerra costeira, transporte médio), Galé Grande (Galé + Ferro; porto com Estaleiro; guerra pesada, mais casco), Nau Mercante à Vela (Vela; porto com Estaleiro; transporte longo, desgasta menos no alto mar). Caravela e navios de alto mar: fora do escopo.
 - Cidade portuária constrói navios; alguns exigem **Estaleiro**; barcos pequenos em cidades de rio com saída para o mar. Manutenção em bens (madeira), não soldo, sempre paga pelo dono.
 - Desgaste lento na costa, rápido em alto mar. Reparo só com a barra verde, perto de cidade própria, aliada ou com **portos compartilhados**. No vermelho a frota perde navios de vez.
 - Capacidade de transporte soma na frota; **Embarcar** mostra quantos sobem e quantos ficam. Colonos e exploradores embarcam.

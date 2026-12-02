@@ -15,6 +15,8 @@ import { attachSimHud } from "../simHud";
 import { attachCrown, useCrownData, useCrownView } from "../crown/crownStore";
 import { Term, Tip } from "../codex/Tip";
 import styles from "./Shell.module.css";
+import { attachNavy, useNavy, type FleetView } from "../navy/navyView";
+import { ShipGlyph, SupplyIcon, fleetAttrText } from "../navy/NavyHud";
 
 const GROUPS_KEY = "topkings.unitGroups.v1";
 const FOLD_KEY = "topkings.unitPanelFolded";
@@ -113,8 +115,10 @@ const TIER_TEXT: Record<AttrTier, string> = {
 
 export default function UnitPanel({ bus }: { bus: Bus }) {
   const crown = useMemo(() => attachCrown(bus), [bus]);
+  const navy = useMemo(() => attachNavy(bus), [bus]);
   useCrownData(crown);
   useCrownView(crown);
+  useNavy(navy);
   const [groups, setGroups] = useState<Group[]>(() => loadGroups());
   const [folded, setFolded] = useState(() => {
     try {
@@ -146,16 +150,21 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
   const own = crown.own();
   if (!crown.player || attachSimHud(bus).onboarding) return null;
   const byId = new Map(own.map((a) => [a.id, a]));
+  // M5 Passada B: fleets share the panel and the groups; their group member ids are negative (−fleetId).
+  const fleets = navy.mine();
+  const fleetById = new Map(fleets.map((f) => [-f.id, f]));
+  const has = (m: number) => (m > 0 ? byId.has(m) : fleetById.has(m));
   const grouped = new Set<number>();
-  for (const g of groups) for (const m of g.members) if (byId.has(m)) grouped.add(m);
+  for (const g of groups) for (const m of g.members) if (has(m)) grouped.add(m);
   const loose = own.filter((a) => !grouped.has(a.id));
+  const looseFleets = fleets.filter((f) => !grouped.has(-f.id));
 
   const moveTo = (armyId: number, target: number | "new" | "loose") => {
     if (!armyId) return;
     bus.emit("sfx", { name: target === "loose" ? "rustle" : "seal" });
     haptic(10);
     update((prev) => {
-      let next = prev.map((g) => ({ ...g, members: g.members.filter((m) => m !== armyId && byId.has(m)) }));
+      let next = prev.map((g) => ({ ...g, members: g.members.filter((m) => m !== armyId && has(m)) }));
       if (target === "new") {
         const id = Math.max(0, ...prev.map((g) => g.id)) + 1;
         next = [...next, { id, name: `Grupo ${id}`, icon: ICONS[(id - 1) % ICONS.length], color: COLOURS[(id - 1) % COLOURS.length], members: [armyId] }];
@@ -182,6 +191,50 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
     },
   });
 
+  const fleetEntry = (f: FleetView, i: number) => {
+    const key = -f.id;
+    const hull = f.hull / Math.max(1, f.hullMax);
+    return (
+      <div
+        key={`f${f.id}`}
+        className={styles.unit}
+        data-sel={navy.selected === f.id || undefined}
+        data-drag={drag === key || undefined}
+        draggable
+        style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}
+        onDragStart={(e) => {
+          e.dataTransfer.setData("text/x-army", String(key));
+          e.dataTransfer.effectAllowed = "move";
+          setDrag(key);
+          bus.emit("sfx", { name: "armySelect" });
+        }}
+        onDragEnd={() => {
+          setDrag(0);
+          setOver(null);
+        }}
+        onClick={() => {
+          haptic(8);
+          if (crown.selected) crown.deselect();
+          navy.select(f.id);
+          bus.emit("flyTo", { lon: f.lon, lat: f.lat, widthKm: 1400 });
+        }}
+      >
+        <span className={styles.unitIcon}>
+          <ShipGlyph kind={f.ships[0]?.kind ?? ""} />
+        </span>
+        <span className={styles.unitName}>{f.name}</span>
+        <span className={styles.unitMen}>
+          <SupplyIcon tier={f.supplyTier} /> {f.ships.length} {f.ships.length === 1 ? "navio" : "navios"}
+        </span>
+        <Tip block className={styles.attrWrap} title={`Casco ${Math.round(hull * 100)}%`} text={fleetAttrText(f)}>
+          <span className={styles.attr} data-tier={f.attrition.tier} aria-label={`Casco ${Math.round(hull * 100)}%`}>
+            <span className={styles.attrFill} style={{ width: `${Math.max(0.06, Math.min(1, hull)) * 100}%` }} />
+          </span>
+        </Tip>
+      </div>
+    );
+  };
+
   const entry = (a: ArmyInfo, i: number) => {
     const at = attritionOf(a);
     const fill = a.menMax > 0 ? Math.max(0.06, Math.min(1, a.men / a.menMax)) : 1;
@@ -207,6 +260,7 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
         }}
         onClick={() => {
           haptic(8);
+          if (navy.selected) navy.select(0);
           crown.select(a.id);
           bus.emit("flyTo", { lon: a.lon, lat: a.lat, widthKm: 1400 });
         }}
@@ -239,6 +293,7 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
         </svg>
         <span>
           <Term id="painel-unidades">Unidades</Term> · {own.length}
+          {fleets.length > 0 && <> · <Term id="frota">{fleets.length} {fleets.length === 1 ? "frota" : "frotas"}</Term></>}
         </span>
         <button
           type="button"
@@ -255,7 +310,8 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
       <div className={styles.unitScroll}>
         {groups.map((g) => {
           const members = g.members.map((m) => byId.get(m)).filter((a): a is ArmyInfo => !!a);
-          if (!members.length) return null;
+          const gFleets = g.members.map((m) => fleetById.get(m)).filter((f): f is FleetView => !!f);
+          if (!members.length && !gFleets.length) return null;
           return (
             <section key={g.id} className={styles.group} style={{ ["--gc" as string]: g.color }} data-drop={over === g.id || undefined} {...dropProps(g.id)}>
               <div className={styles.groupHead}>
@@ -292,8 +348,13 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
                   title="Ir até o grupo"
                   onClick={() => {
                     const a = members[0];
-                    crown.select(a.id);
-                    bus.emit("flyTo", { lon: a.lon, lat: a.lat, widthKm: 1800 });
+                    if (a) {
+                      crown.select(a.id);
+                      bus.emit("flyTo", { lon: a.lon, lat: a.lat, widthKm: 1800 });
+                    } else if (gFleets[0]) {
+                      navy.select(gFleets[0].id);
+                      bus.emit("flyTo", { lon: gFleets[0].lon, lat: gFleets[0].lat, widthKm: 1800 });
+                    }
                   }}
                 >
                   ◎
@@ -318,14 +379,16 @@ export default function UnitPanel({ bus }: { bus: Bus }) {
                 </div>
               )}
               {members.map((a) => entry(a, n++))}
+              {gFleets.map((f) => fleetEntry(f, n++))}
             </section>
           );
         })}
         <div className={styles.loose} data-drop={over === "loose" || undefined} {...dropProps("loose")}>
           {loose.map((a) => entry(a, n++))}
-          {own.length === 0 && <div className={styles.unitsEmpty}>Nenhuma unidade. Construa unidades numa cidade.</div>}
+          {looseFleets.map((f) => fleetEntry(f, n++))}
+          {own.length === 0 && fleets.length === 0 && <div className={styles.unitsEmpty}>Nenhuma unidade. Construa unidades numa cidade.</div>}
         </div>
-        {own.length > 0 && (
+        {own.length + fleets.length > 0 && (
           <section className={styles.group} data-drop={over === "new" || undefined} {...dropProps("new")}>
             <div className={styles.unitsEmpty}>{drag ? "Solte aqui para criar um grupo" : "Arraste uma unidade para cá: novo grupo"}</div>
           </section>

@@ -641,3 +641,19 @@
     animation-duration: 0.01s;
   }
 }
+
+/* M5 Passada B: the house name the player made in "Criar civilização". */
+.sealMine {
+  font-family: var(--font-text);
+  font-size: 11.5px;
+  font-style: italic;
+  color: #8a6421;
+  animation: mineGlow 2.4s ease-in-out infinite;
+}
+
+@keyframes mineGlow {
+  50% {
+    color: #c28d2a;
+    text-shadow: 0 0 8px rgba(246, 217, 138, 0.9);
+  }
+}

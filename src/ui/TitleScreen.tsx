@@ -13,6 +13,8 @@ import { MOON_NAMES } from "@/game/time/calendar";
 import { createRng } from "@/game/core/names";
 import { NascenteGlyph } from "./hud/glyphs";
 import ContinueButton, { type ContinueSummary } from "./hud/crown/ContinueButton";
+import CreateCiv, { type CreateSfx } from "./hud/create/CreateCiv";
+import { setPendingCiv } from "./hud/create/civStore";
 import styles from "./TitleScreen.module.css";
 
 export interface TitleScreenProps {
@@ -25,6 +27,8 @@ export interface TitleScreenProps {
   /** M2a save/resume (docs/M2-SPEC.md §2.15): the autosave, offered as "Continuar" (null = none). */
   saved?: ContinueSummary | null;
   onContinue?: () => void;
+  /** M5 Passada B: UI sounds for the "Criar civilização" charter (GameRoot's AudioEngine). */
+  sfx?: (name: CreateSfx) => void;
 }
 
 const PHRASES = [
@@ -57,13 +61,18 @@ const RETE = (() => {
   });
 })();
 
-export default function TitleScreen({ progress, ready, leaving, onStart, saved, onContinue }: TitleScreenProps) {
+export default function TitleScreen({ progress, ready, leaving, onStart, saved, onContinue, sfx }: TitleScreenProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const dustRef = useRef<HTMLCanvasElement>(null);
   const dustApi = useRef<DustApi | null>(null);
   const startedRef = useRef(false);
   const [phrase, setPhrase] = useState(0);
+  /** M5 Passada B: the "Criar civilização" charter is open. */
+  const [creating, setCreating] = useState(false);
+
+  // A fresh title (first mount, or back from "Começar um mundo novo?") forgets an unused creation.
+  useEffect(() => setPendingCiv(null), []);
 
   // Loading phrases.
   useEffect(() => {
@@ -91,7 +100,7 @@ export default function TitleScreen({ progress, ready, leaving, onStart, saved, 
   // Keyboard start.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.key === "Enter" || e.key === " ") && ready && !startedRef.current) {
+      if ((e.key === "Enter" || e.key === " ") && ready && !startedRef.current && !creating) {
         e.preventDefault();
         startedRef.current = true;
         onStart();
@@ -99,7 +108,7 @@ export default function TitleScreen({ progress, ready, leaving, onStart, saved, 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [ready, onStart]);
+  }, [ready, onStart, creating]);
 
   const phase = leaving ? "leaving" : ready ? "ready" : "loading";
   const pct = Math.max(0, Math.min(1, progress));
@@ -110,7 +119,7 @@ export default function TitleScreen({ progress, ready, leaving, onStart, saved, 
       className={styles.root}
       data-phase={phase}
       onClick={() => {
-        if (!ready || startedRef.current) return;
+        if (!ready || startedRef.current || creating) return;
         startedRef.current = true;
         onStart();
       }}
@@ -243,6 +252,45 @@ export default function TitleScreen({ progress, ready, leaving, onStart, saved, 
             }}
           />
         </div>
+      )}
+
+      <div className={styles.createSlot}>
+        <button
+          type="button"
+          className={styles.createBtn}
+          disabled={!ready}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!ready || startedRef.current) return;
+            setCreating(true);
+          }}
+        >
+          <svg viewBox="-12 -14 24 28" width="22" height="26" aria-hidden>
+            <path d="M-8 -12 L-8 13" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" />
+            <path className={styles.createCloth} d="M-7 -11 L9 -11 L5.5 -5.5 L9 0 L-7 0 Z" fill="currentColor" opacity={0.9} />
+            <circle cx={-8} cy={-12.5} r={1.8} fill="currentColor" />
+          </svg>
+          <span>
+            <strong>Criar civilização</strong>
+            <small>bandeira, cores, nomes e lugar</small>
+          </span>
+        </button>
+      </div>
+
+      {creating && (
+        <CreateCiv
+          sfx={sfx}
+          onClose={() => {
+            setPendingCiv(null);
+            setCreating(false);
+          }}
+          onDone={() => {
+            setCreating(false);
+            if (startedRef.current) return;
+            startedRef.current = true;
+            onStart();
+          }}
+        />
       )}
 
       <canvas ref={dustRef} className={styles.dust} aria-hidden />

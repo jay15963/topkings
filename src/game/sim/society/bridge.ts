@@ -24,6 +24,11 @@ export interface WarBridge extends SocietyBridge {
   polityList(): readonly Readonly<Polity>[];
   /** Raw settlement record (read-only use; null if gone). */
   raw(id: SettlementId): Readonly<Settlement> | null;
+  /**
+   * A live polity's own settlement records, in settlementsOf order but unfiltered (skip `!alive`);
+   * no allocation (M5 B navy perf). Empty when the polity is gone.
+   */
+  settlementObjsOf(polity: PolityId): readonly Readonly<Settlement>[];
   /** Live polity population (urban + rural), 0 if gone. */
   polityPop(polity: PolityId): number;
   legitimacy(polity: PolityId): number;
@@ -45,11 +50,14 @@ export interface WarBridge extends SocietyBridge {
    * SocietyBridge so sim-crown's foundDynasty can call it.
    */
   promoteToTribe(polity: PolityId, day: number): boolean;
+  /** M5 Passada B (create-civ): apply "Criar civilização" names, hue and flag to the player's realm. */
+  applyCustomCiv(polity: PolityId, civ: Parameters<SocietyEngine["applyCustomCiv"]>[1]): boolean;
 }
 
 export function createSocietyBridge(e: SocietyEngine): WarBridge {
   const scratch = new Int32Array(1 << 15);
   const emptyIds: readonly SettlementId[] = [];
+  const noSetl: readonly Settlement[] = [];
   return {
     settlement(id: SettlementId): SettlementView | null {
       const s = e.liveSettlement(id);
@@ -91,6 +99,8 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
     foundSettlement: (polity, cell, pop, day) => e.foundSettlementAt(polity, cell, pop, day),
     setCampTarget: (id, lon, lat) => e.setCampTarget(id, lon, lat),
     setPlayerControlled: (polity, on) => e.setPlayerControlled(polity, on),
+    // M5 Passada B (create-civ): custom realm name / people / colour / flag at the ceremony.
+    applyCustomCiv: (polity: PolityId, civ: Parameters<SocietyEngine["applyCustomCiv"]>[1]) => e.applyCustomCiv(polity, civ),
     setWarsEnabled(on: boolean) {
       e.warsEnabled = on;
     },
@@ -103,6 +113,7 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
     forEachSettlement: (fn) => e.forEachSettlement(fn),
     polityList: () => e.alive,
     raw: (id) => e.liveSettlement(id),
+    settlementObjsOf: (polity) => e.livePolity(polity)?.settlements ?? noSetl,
     polityPop: (polity) => e.livePolity(polity)?.pop ?? 0,
     legitimacy: (polity) => e.legitimacyOf(polity),
     overextension: (polity) => e.overextOf(polity),

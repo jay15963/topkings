@@ -60,57 +60,112 @@ export interface RankInputs {
 
 const KEYS = Object.keys(RANK_WEIGHTS) as (keyof RankParts)[];
 
-export class Ranking {
-  entries: RankEntry[] = [];
-  private byId = new Map<number, RankEntry>();
-  day = -1;
+const NK = KEYS.length;
+const MIN_MAX: readonly number[] = KEYS.map((k) => (k === "living" ? 0.01 : 1));
+const W_K: readonly number[] = KEYS.map((k) => RANK_WEIGHTS[k]);
+const I_ARMY = KEYS.indexOf("army");
+const I_NAVY = KEYS.indexOf("navy");
+const I_IDEAS = KEYS.indexOf("ideas");
+const I_LIVING = KEYS.indexOf("living");
+const I_AREA = KEYS.indexOf("area");
+const I_POP = KEYS.indexOf("pop");
+const I_ECON = KEYS.indexOf("economy");
 
-  compute(list: readonly PolityInfo[], inp: RankInputs, day: number): void {
-    const rows: { p: PolityInfo; raw: RankParts }[] = [];
-    const max: RankParts = { army: 1, navy: 1, ideas: 1, living: 0.01, area: 1, pop: 1, economy: 1 };
+export class Ranking {
+  day = -1;
+  /**
+   * Perf (M5 Passada B): raw inputs per realm (NK numbers), refreshed for one slice of the realms per
+   * call (id % slices === slice; a realm new to the list is read at once). Scores live in flat arrays;
+   * the RankEntry objects are built only when the view asks (snapshot time, not the sim month). A pure
+   * view cache: never saved, never in the checksum, no sim decision reads the ranking.
+   */
+  private rawCache = new Map<number, Float64Array>();
+  private ids: number[] = [];
+  private parts = new Int32Array(0);
+  private scores = new Int32Array(0);
+  private order: number[] = [];
+  private built: { day: number; entries: RankEntry[]; byId: Map<number, RankEntry> } | null = null;
+
+  compute(list: readonly PolityInfo[], inp: RankInputs, day: number, slice = 0, slices = 1): void {
+    const ids: number[] = [];
+    const rows: Float64Array[] = [];
+    const max = MIN_MAX.slice();
+    const cache = this.rawCache;
     for (const p of list) {
       if (p.stage === "band") continue;
-      const raw: RankParts = {
-        army: Math.max(0, inp.army(p.id)),
-        navy: Math.max(0, inp.navy(p.id)),
-        ideas: Math.max(0, inp.ideas(p.id)),
-        living: Math.max(0, Math.min(1, inp.living(p))),
-        area: Math.max(0, p.area),
-        pop: Math.max(0, p.pop),
-        economy: Math.max(0, inp.economy(p)),
-      };
-      for (const k of KEYS) if (raw[k] > max[k]) max[k] = raw[k];
-      rows.push({ p, raw });
-    }
-    const out: RankEntry[] = [];
-    for (const { p, raw } of rows) {
-      const parts = {} as RankParts;
-      let s = 0;
-      for (const k of KEYS) {
-        // sqrt: a realm half as big as the largest still scores ~70% of the part (less winner-takes-all).
-        const v = Math.round(1000 * RANK_WEIGHTS[k] * Math.sqrt(raw[k] / max[k]));
-        parts[k] = v;
-        s += v;
+      let raw = cache.get(p.id);
+      if (!raw || slices <= 1 || p.id % slices === slice) {
+        if (!raw) cache.set(p.id, (raw = new Float64Array(NK)));
+        raw[I_ARMY] = Math.max(0, inp.army(p.id));
+        raw[I_NAVY] = Math.max(0, inp.navy(p.id));
+        raw[I_IDEAS] = Math.max(0, inp.ideas(p.id));
+        raw[I_LIVING] = Math.max(0, Math.min(1, inp.living(p)));
+        raw[I_ECON] = Math.max(0, inp.economy(p));
       }
-      out.push({ id: p.id, score: s, rank: 0, tier: "bronze", known: true, parts });
+      // area and pop live on the info object: always current.
+      raw[I_AREA] = Math.max(0, p.area);
+      raw[I_POP] = Math.max(0, p.pop);
+      for (let k = 0; k < NK; k++) if (raw[k] > max[k]) max[k] = raw[k];
+      ids.push(p.id);
+      rows.push(raw);
     }
-    out.sort((a, b) => b.score - a.score || a.id - b.id);
-    this.byId.clear();
-    for (let i = 0; i < out.length; i++) {
-      out[i].rank = i + 1;
-      out[i].tier = tierOf(i + 1);
-      this.byId.set(out[i].id, out[i]);
+    if (cache.size > ids.length) {
+      const seen = new Set(ids);
+      for (const id of [...cache.keys()]) if (!seen.has(id)) cache.delete(id);
     }
-    this.entries = out;
+    const n = ids.length;
+    const parts = new Int32Array(n * NK);
+    const scores = new Int32Array(n);
+    const inv = max.map((m) => 1 / m);
+    for (let i = 0; i < n; i++) {
+      const raw = rows[i];
+      let sc = 0;
+      for (let k = 0; k < NK; k++) {
+        // sqrt: a realm half as big as the largest still scores ~70% of the part (less winner-takes-all).
+        const v = Math.round(1000 * W_K[k] * Math.sqrt(raw[k] * inv[k]));
+        parts[i * NK + k] = v;
+        sc += v;
+      }
+      scores[i] = sc;
+    }
+    const order: number[] = new Array(n);
+    for (let i = 0; i < n; i++) order[i] = i;
+    order.sort((a, b) => scores[b] - scores[a] || ids[a] - ids[b]);
+    this.ids = ids;
+    this.parts = parts;
+    this.scores = scores;
+    this.order = order;
+    this.built = null;
     this.day = day;
   }
 
+  private build(): { entries: RankEntry[]; byId: Map<number, RankEntry> } {
+    if (this.built && this.built.day === this.day) return this.built;
+    const entries: RankEntry[] = [];
+    const byId = new Map<number, RankEntry>();
+    for (let r = 0; r < this.order.length; r++) {
+      const i = this.order[r];
+      const o = i * NK;
+      const parts = {} as RankParts;
+      for (let k = 0; k < NK; k++) parts[KEYS[k]] = this.parts[o + k];
+      const e: RankEntry = { id: this.ids[i], score: this.scores[i], rank: r + 1, tier: tierOf(r + 1), known: true, parts };
+      entries.push(e);
+      byId.set(e.id, e);
+    }
+    this.built = { day: this.day, entries, byId };
+    return this.built;
+  }
+
+  get entries(): RankEntry[] {
+    return this.build().entries;
+  }
+
   of(p: PolityId): RankEntry | null {
-    return this.byId.get(p) ?? null;
+    return this.build().byId.get(p) ?? null;
   }
 
   /** Snapshot list for the viewer: `known` from sim-explore (unknown realms keep score/rank, UI hides them). */
   view(viewer: PolityId, knows: (a: PolityId, b: PolityId) => boolean): RankEntry[] {
-    return this.entries.map((e) => ({ ...e, known: !viewer || e.id === viewer || knows(viewer, e.id) }));
+    return this.build().entries.map((e) => ({ ...e, known: !viewer || e.id === viewer || knows(viewer, e.id) }));
   }
 }

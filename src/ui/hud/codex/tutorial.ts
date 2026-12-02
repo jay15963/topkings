@@ -14,6 +14,14 @@ export interface TutorialStep {
 
 export const TUTORIAL: readonly TutorialStep[] = [
   {
+    id: "criar-civilizacao",
+    title: "Crie sua civilização",
+    lead: "Opcional: bandeira, cor, nomes e lugar de início.",
+    body:
+      "Na tela inicial, **Criar civilização** deixa o povo com a sua cara: monte a [[bandeiras|bandeira]] (ou clique em **sortear**), escolha a cor do reino, o nome do reino, da Casa e da cultura. Na aba **Reino**, escolha no mapa onde começar (ou deixe sortear) e clique em **Fundar**.\n\nPrefere ir direto? Comece um mundo novo: o jogo sorteia tudo e você pode renomear na cerimônia.",
+    entry: "criar-civilizacao",
+  },
+  {
     id: "nasce-um-povo",
     title: "Nasce um povo",
     lead: "Escolha o vale e una os clãs.",
@@ -82,15 +90,47 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Erga um exército",
     lead: "Unidades, suprimento e desgaste.",
     body:
-      "Construa [[lanceiros|Lanceiros]] e [[arqueiros|Arqueiros]] na janela da cidade. Unidades prontas formam um [[exercito|exército]], que aparece no [[painel-unidades|painel de unidades]] (canto superior direito).\n\nCada cidade sustenta poucas unidades: acima do [[suprimento|limite]] a barra fica vermelha. Espalhe os exércitos entre cidades e mantenha o setor **exército** do Orçamento verde.",
+      "Construa [[lanceiros|Lanceiros]] e [[arqueiros|Arqueiros]] na janela da cidade. Unidades prontas formam um [[exercito|exército]], que aparece no [[painel-unidades|painel de unidades]] (canto superior direito).\n\nCada cidade sustenta poucas unidades: acima do [[suprimento|limite]] a barra fica amarela, e muito acima, vermelha. Espalhe os exércitos entre cidades e mantenha o setor **exército** do Orçamento verde.",
     entry: "unidades",
+  },
+  {
+    id: "barco",
+    title: "Construa um barco",
+    lead: "Porto, Estaleiro e o primeiro navio.",
+    body:
+      "Pesquise **Barco a Remo** e abra a janela de uma cidade na costa (ou num rio que desce ao mar). Construa um [[barco-remo|Barco a Remo]]: ele explora a costa e já leva um explorador ou um colono.\n\nPara navios maiores construa um [[estaleiro|Estaleiro]] num lote e pesquise **Galé** e **Vela**. Lembre: a [[marinha]] se paga em madeira todo mês.",
+    entry: "marinha",
+  },
+  {
+    id: "carregar",
+    title: "Carregue a frota",
+    lead: "Estoque a bordo para abastecer do outro lado.",
+    body:
+      "Com a [[frota]] atracada na cidade, abra o cartão dela e **carregue** bens do celeiro: grão para comer, armas para lutar. [[barca-carga|Barcas de Carga]] e [[nau-vela|Naus]] levam mais.\n\nEsse [[estoque-frota|estoque]] abastece hostes a até ~40 km da frota. Fique de olho no ícone de suprimento sobre ela: vermelho é crítico.",
+    entry: "estoque-frota",
+  },
+  {
+    id: "embarcar",
+    title: "Embarque a hoste",
+    lead: "Sobem X · ficam Y.",
+    body:
+      "Marche a hoste até a costa, a até ~30 km da frota, e clique em **Embarcar**. O botão mostra quantos homens **sobem** e quantos **ficam**: só cabe o que a capacidade de transporte da frota aguenta.\n\nColonos e exploradores também embarcam. Veja [[embarcar|Embarcar e desembarcar]].",
+    entry: "embarcar",
+  },
+  {
+    id: "travessia",
+    title: "Atravesse o mar",
+    lead: "Costa é segura, alto mar desgasta.",
+    body:
+      "Selecione a frota e clique no destino: a rota mostra os trechos de costa e de alto mar. Em alto mar o [[desgaste-mar|desgaste]] é rápido, e no vermelho navios [[afundar|afundam]] com quem está a bordo. Prefira saltar de costa em costa.\n\nNão entre na [[zona-maritima|zona marítima]] de outro reino sem guerra, aliança ou [[portos-compartilhados|portos compartilhados]]. Chegando, clique em **Desembarcar** num ponto da costa. Para [[reparo|reparar o casco]], volte a um porto amigo com a barra verde.",
+    entry: "desgaste-mar",
   },
   {
     id: "vizinhos",
     title: "Faça amigos (e rivais)",
     lead: "Relações, tratados e alianças.",
     body:
-      "Clique num reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]]. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.",
+      "Clique num reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]]. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]]; quem navega quer [[portos-compartilhados|portos compartilhados]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.",
     entry: "diplomacia",
   },
   {

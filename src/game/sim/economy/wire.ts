@@ -5,7 +5,7 @@
  */
 import type { ChronicleEvent, Order, PolityId, SocietyBridge } from "../types";
 import type { WarBridge } from "../society/bridge";
-import { ECON_ORDER_KINDS, type BudgetSector, type EconEvent, type EconOrder, type EconSettlementView } from "./types";
+import { ECON_ORDER_KINDS, type BudgetSector, type GoodId, type NavalChargeOpts, type EconEvent, type EconOrder, type EconSettlementView } from "./types";
 import { GOOD_NAME, type EconomyDepsExt, type EconomyImpl } from "./index";
 import { ARMY_NEED } from "./index";
 import { createCoreParts } from "./construction";
@@ -199,6 +199,13 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
   // M5: the same object also carries the Orçamento por setor reads (budgetLevel / budgetTier / budgetWageMul)
   // for war/* (units' soldo × budgetWageMul, attrition colour = worst of supply and budgetTier). Built as a
   // variable so the war module's hook type can grow these fields at its own pace.
+  const navalHooks = {
+    hasBuilding: (id: number, key: string) => econ.hasBuilding(id, key),
+    chargeGoods: (p: number, goods: readonly { good: number; qty: number }[], opts?: NavalChargeOpts) => econ.chargeGoods(p, goods as readonly { good: GoodId; qty: number }[], opts),
+    celeiroStock: (id: number, good: number) => econ.celeiroStock(id, good as GoodId),
+    celeiroTake: (id: number, good: number, amount: number) => econ.celeiroTake(id, good as GoodId, amount),
+    celeiroPut: (id: number, good: number, amount: number) => econ.celeiroPut(id, good as GoodId, amount),
+  };
   const econHooks = {
     qualityMul: (p: number) => econ.armyQualityMul(p),
     onRecruit: (p: number, men: number) => econ.onRecruit(p, men),
@@ -206,6 +213,8 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     budgetLevel: (p: number, sector: BudgetSector) => econ.budgetLevel(p, sector),
     budgetTier: (p: number, sector: BudgetSector) => econ.budgetTier(p, sector),
     budgetWageMul: (p: number, sector: "army" | "navy" = "army") => econ.budgetWageMul(p, sector),
+    // M5 Passada B (econ-navy): shipyard check, goods charges and celeiro ⇄ fleet stock for war/naval.ts.
+    ...navalHooks,
   };
   if (engine) {
     engine.econHooks = econHooks;
@@ -215,6 +224,7 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
       ...(engine.unitHooks ?? {}),
       budgetTier: (p: number, sector: "army" | "navy") => econ.budgetTier(p, sector),
       book: (p: number, kind: "soldo" | "manutencao", amount: number) => econ.bookExternal(p, kind, amount),
+      ...navalHooks,
     };
   }
   installEconomyAi(econ, deps);

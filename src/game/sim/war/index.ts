@@ -11,9 +11,11 @@ import { POSTURES, zocKm, type Posture, type UnitKind, type WarApi, type WarCont
 import { wrapDLon } from "../society/dmath";
 import { WarEngine, type ArmyLite, type WarStats } from "./engine";
 import { DEFAULT_UNIT_HOOKS, type UnitBuildInfo, type UnitHooks, type UnitInfo } from "./units";
+import type { FleetInfo, NavyHooks, ShipBuildInfo, ShipKind } from "./naval";
 
 export type { WarStats, WarLumeHooks, ArmyLite } from "./engine";
 export * from "./units";
+export * from "./naval";
 
 /**
  * ArmyLite + the fields the crown/AI read every day (kind, quality, morale, flags, posture, ZOC,
@@ -59,6 +61,18 @@ export function createWar(ctx: WarContext): WarApi & {
   unitBuilds(polity: number): UnitBuildInfo[];
   /** M5: military units of a realm vs what its towns sustain. */
   supplyOf(polity: number): { used: number; limit: number };
+  /** M5 Passada B navy: install seaPath / hasBuilding / chargeGoods / granary / port hooks (merged). */
+  setNavyHooks(h: Partial<NavyHooks>): void;
+  /** Every fleet (snapshot). */
+  fleetList(): FleetInfo[];
+  /** Queued ship builds of a realm (city window). */
+  shipBuilds(polity: number): ShipBuildInfo[];
+  /** Why a ship cannot be built in a town (null = it can). */
+  canBuildShip(polity: number, settlementId: number, kind: ShipKind): string | null;
+  /** "sobem X · ficam Y" for the Embarcar button. */
+  embarkPreview(polity: number, armyId: number, fleetId: number): { board: number; stay: number } | null;
+  /** Naval strength (ranking / AI). */
+  navyStrength(polity: number): number;
 } {
   const e = new WarEngine(ctx);
   const aiRows: ArmyAi[] = [];
@@ -131,6 +145,14 @@ export function createWar(ctx: WarContext): WarApi & {
     unitList: (polity: number) => e.unitList(polity),
     unitBuilds: (polity: number) => e.unitBuilds(polity),
     supplyOf: (polity: number) => e.supplyOf(polity),
+    setNavyHooks: (h: Partial<NavyHooks>) => {
+      e.navy.hooks = { ...e.navy.hooks, ...h };
+    },
+    fleetList: () => e.fleetList(),
+    shipBuilds: (polity: number) => e.navy.shipBuilds(polity),
+    canBuildShip: (polity: number, sid: number, kind: ShipKind) => e.navy.canBuild(polity, sid, kind),
+    embarkPreview: (polity: number, armyId: number, fleetId: number) => e.navy.embarkPreview(polity, armyId, fleetId),
+    navyStrength: (polity: number) => e.navy.strength(polity),
     drainAlerts: () => e.drainAlerts(),
     checksum: (h) => e.checksum(h),
     codec: e.codec,

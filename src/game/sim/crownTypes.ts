@@ -551,6 +551,8 @@ export type Order =
   | { kind: "foundDynasty"; polityId: PolityId }
   /** Pick one of DynastyInfo.houseCandidates (ceremony "Nasce um povo"). */
   | { kind: "nameHouse"; polityId: PolityId; index: number }
+  /** M5 Passada B "Criar civilização": the player's custom identity, applied at the ceremony (polityId ignored: the dynasty's realm). */
+  | { kind: "customCiv"; polityId: PolityId; civ: CustomCivSpec }
   /** The realm split / fell: follow the heir into another polity of the lineage (GDD §5 "segue o herdeiro"). */
   | { kind: "followHeir"; polityId: PolityId; toPolityId: PolityId }
   // ---- band (GDD §2 layout "Mover|Acampar|OK" for the camp before there is an army) ----
@@ -670,7 +672,14 @@ export type OrderRejectReason =
   // ---- M5 sim-diplo ----
   | "refused"
   | "unknownRealm"
-  | "noAllies";
+  | "noAllies"
+  // ---- M5 Passada B navy-core ----
+  | "closedSea"
+  | "noPort"
+  | "noShipyard"
+  | "tooFar"
+  | "noCapacity"
+  | "notCoastal";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -704,6 +713,12 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   refused: "Eles recusaram a proposta.",
   unknownRealm: "Vocês ainda não conhecem esse reino.",
   noAllies: "Nenhum aliado pode ser chamado.",
+  closedSea: "Mar fechado: é preciso guerra, aliança, fronteiras abertas ou portos compartilhados.",
+  noPort: "Essa cidade não tem porto para esse navio.",
+  noShipyard: "Esse navio exige um Estaleiro na cidade.",
+  tooFar: "Longe demais: aproxime a hoste da frota (até 30 km).",
+  noCapacity: "Não há lugar a bordo.",
+  notCoastal: "É preciso estar na costa.",
 };
 
 export interface OrderResult {
@@ -819,6 +834,8 @@ export interface DiplomacyView {
   canEnter?(a: PolityId, b: PolityId): boolean;
   /** M5 sim-diplo: allied realms (supply, blue city plates). */
   isAlly?(a: PolityId, b: PolityId): boolean;
+  /** M5 Passada B (perf2): fleets of `a` may repair/resupply in `b`'s ports (own, alliance, portShare). Absent = own only. */
+  canUsePort?(a: PolityId, b: PolityId): boolean;
 }
 
 export interface WarContext {
@@ -999,4 +1016,18 @@ export interface SimCheckpoint {
   log: OrderRecord[];
   /** Wall-clock ms when written (UI "salvo há 2 min" only; never read by the sim). */
   savedAt: number;
+}
+
+/** M5 Passada B "Criar civilização" (create-civ): names, colour hue and flag chosen on the title screen. */
+export interface CustomCivSpec {
+  /** Realm root ("Valdora"): stage titles compose around it ("Reino de Valdora"). Empty = keep. */
+  realmName: string;
+  /** House name without "Casa " ("Ardena"). Empty = keep the candidates. */
+  houseName: string;
+  /** Ethnonym of the people/language ("Toruma" -> torumês, torumano, os toruma). Empty = keep. */
+  cultureName: string;
+  /** Realm colour hue in degrees (OKLCH), -1 = keep. */
+  hue: number;
+  /** Flag (validated by isFlagAcceptable), null = keep. */
+  flag: import("./types").FlagSpec | null;
 }

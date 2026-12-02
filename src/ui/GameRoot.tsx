@@ -846,6 +846,7 @@ export default function GameRoot() {
           onStart={onStartRequest}
           saved={continueSummary}
           onContinue={onContinue}
+          sfx={(n) => void audio.unlock().then(() => audio.play(n))}
         />
       )}
       {confirmNew && savedGame && phase === "title" && (

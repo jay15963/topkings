@@ -411,8 +411,13 @@ export class Realms {
       if (this.marriages.some((x) => !sh.isAlive(x.a) || !sh.isAlive(x.b))) this.marriages = this.marriages.filter((x) => sh.isAlive(x.a) && sh.isAlive(x.b));
       for (const f of this.feds) if (f.members.some((q) => !sh.isAlive(q))) f.members = f.members.filter((q) => sh.isAlive(q));
       if (this.feds.some((f) => f.members.length < 2 || !sh.isAlive(f.threat))) this.feds = this.feds.filter((f) => f.members.length >= 2 && sh.isAlive(f.threat));
-      // Personal unions (one a year at most).
+      return;
+    }
+    if (m === 6) {
+      // Personal unions (one a year at most). Perf (M5 Passada B): their own month, apart from the
+      // cleanup and the ranking; a realm at war is skipped before any polity lookup.
       for (const x of this.marriages.slice()) {
+        if (!sh.isAlive(x.a) || !sh.isAlive(x.b) || this.dip.warsOf(x.a) > 0 || this.dip.warsOf(x.b) > 0) continue;
         if (!sh.rngFor("union", x.a, x.b, day).chance(UNION_CHANCE)) continue;
         if (this.union(x, day, player)) {
           this.marriages.splice(this.marriages.indexOf(x), 1);

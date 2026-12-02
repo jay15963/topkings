@@ -986,6 +986,27 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     return byId;
   }
 
+  let relinkDue = false;
+  /**
+   * Re-resolve realm objects from the live list exactly as load() does (feira links, byId, memR).
+   * Without this a live run keeps dead realms in memR until the next rebuild while a resumed run
+   * drops them at load, so the two diverge (RESUME). Called after the yearly compaction and when a
+   * realm is (re)created.
+   */
+  function relink(realms: readonly NetRealm[]): void {
+    for (const x of realms) x.feira = 0;
+    byId.clear();
+    for (const x of realms) byId.set(x.id, x);
+    for (let f = 1; f <= count; f++)
+      for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+        const x = byId.get(mem[k]);
+        if (x) x.feira = f;
+      }
+    memR = new Array<NetRealm | undefined>(mem.length);
+    for (let k = 0; k < mem.length; k++) memR[k] = byId.get(mem[k]);
+    relinkDue = false;
+  }
+
   function rebuild(): void {
     const list: { r: NetRealm; lon: number; lat: number; sid: number }[] = [];
     for (const r of host.realms()) {
@@ -1053,11 +1074,17 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     const ra: number[] = [];
     const rb: number[] = [];
     const rk: number[] = [];
+    const near: { b: number; d: number }[] = [];
+    // |Δlat| × km/deg is a lower bound of kmBetween (dy alone): skips the (software-cos) distance of far pairs.
+    const latMax = NET_ROUTE_KM / 110.57 + 1e-6;
     for (let a = 1; a <= n; a++) {
-      const near: { b: number; d: number }[] = [];
+      near.length = 0;
+      const la = fLat[a];
       for (let b = 1; b <= n; b++) {
         if (b === a) continue;
-        const d = kmBetween(fLon[a], fLat[a], fLon[b], fLat[b]);
+        const dl = fLat[b] - la;
+        if (dl > latMax || dl < -latMax) continue;
+        const d = kmBetween(fLon[a], la, fLon[b], fLat[b]);
         if (d <= NET_ROUTE_KM) near.push({ b, d });
       }
       near.sort((x, y) => x.d - y.d || x.b - y.b);
@@ -1316,10 +1343,16 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     markDirty() {
       dirty = true;
     },
+    /** The realm list gained or lost entries: re-resolve member links before the next Feira month. */
+    realmsChanged() {
+      relinkDue = true;
+    },
     yearly() {
       dirty = true;
+      relink(host.realms());
     },
     daily(day: number) {
+      if (relinkDue) relink(host.realms());
       const slot = day % ECON_CYCLE_DAYS;
       if (dirty && slot === 0) rebuild();
       if (count === 0) return;
@@ -1453,17 +1486,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       stats.blocked = r.i32();
       stats.routes = nRoutes;
       // Realm → Feira links are derived from the member lists.
-      for (const x of realms) x.feira = 0;
-      byId.clear();
-      for (const x of realms) byId.set(x.id, x);
-      const rs = byId;
-      for (let f = 1; f <= count; f++)
-        for (let k = memStart[f]; k < memStart[f + 1]; k++) {
-          const x = rs.get(mem[k]);
-          if (x) x.feira = f;
-        }
-      memR = new Array<NetRealm | undefined>(mem.length);
-      for (let k = 0; k < mem.length; k++) memR[k] = rs.get(mem[k]);
+      relink(realms);
     },
     checksum(h: number): number {
       h = fnvWord(h, count);
