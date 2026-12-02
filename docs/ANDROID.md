@@ -36,7 +36,7 @@ O deploy do GitHub Pages (`deploy.yml`) não muda e continua independente.
 1. **JDK 21** (o Capacitor 9 / AGP 8.x não roda com Java 8). Defina `JAVA_HOME` para ele.
 2. **Android Studio** (ou só as command-line tools) com Android SDK Platform 35 e Build-Tools 35.
    Defina `ANDROID_HOME` (Windows: `%LOCALAPPDATA%\Android\Sdk`).
-3. Node 20+ (já usado pelo projeto).
+3. Node 24+ (já usado pelo projeto).
 
 ### Passos exatos
 
