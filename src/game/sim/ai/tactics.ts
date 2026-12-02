@@ -32,13 +32,13 @@ const DEFEND_DAYS = 20;
  * many days when its power is ≥ ATTACK_RATIO × the enemy's (was 15 d / 1.3×: hosts walked past each
  * other to besiege towns and the world saw ~5 battles per 1000 years).
  */
-const ATTACK_DAYS = 40;
-const ATTACK_RATIO = 0.75;
+const ATTACK_DAYS = 60;
+const ATTACK_RATIO = 0.6;
 /** Intercept an invader of own land at this share of its power (home ground, Defender bonus). */
 const INTERCEPT_RATIO = 0.6;
 /** Assault a siege when the walls are down or the garrison has fallen below this share (§6). */
 const ASSAULT_GARRISON = 0.3;
-const SIEGE_DAYS = 20;
+const SIEGE_DAYS = 40;
 /** Close enough to start a siege (km). */
 const AT_KM = 12;
 /** A host below this share of its raised strength, or this morale, regroups at home (no new battles). */

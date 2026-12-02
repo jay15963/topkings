@@ -226,6 +226,8 @@ async function run(o: RunOpts): Promise<RunResult> {
   let saveStepMax = 0;
   const saveStepList: number[] = [];
   const evCount: Partial<Record<ChronicleEventType, number>> = {};
+  const realmEvents: string[] = [];
+  let extinctLine = "";
   let heirKey = "";
   const heirOffers: string[] = [];
   const letters = new Set<number>();
@@ -245,7 +247,16 @@ async function run(o: RunOpts): Promise<RunResult> {
     const snap = sim.buildSnapshot(pool, { fog: true, labels: false });
     eventsSeen += snap.events.length;
     transfersSeen += snap.transfers.length;
-    for (const e of snap.events) evCount[e.type] = (evCount[e.type] ?? 0) + 1;
+    for (const e of snap.events) {
+      evCount[e.type] = (evCount[e.type] ?? 0) + 1;
+      // The dynasty's last years (why the realm fell): kept for the end-of-run line.
+      const dp = snap.dynasty?.polityId ?? 0;
+      if (dp && e.actors.includes(dp)) {
+        realmEvents.push(`${e.day}:${e.type}`);
+        if (realmEvents.length > 8) realmEvents.shift();
+      }
+      if (e.type === "lineageExtinct") extinctLine = `day ${e.day} (${fmt(e.day / 365, 0)} y) after ${realmEvents.join(" ")}`;
+    }
     for (const b of snap.battles ?? []) if (b.state === "ended") battleMen.push(b.attacker.menStart + b.defender.menStart);
     // Decisions shown to the player (scripted scenarios): "Seguir o herdeiro?", peace letters.
     const hc = snap.dynasty?.heirChoices ?? [];
@@ -344,6 +355,7 @@ async function run(o: RunOpts): Promise<RunResult> {
         `   wars: real ${cs.warsReal} (≥ ${lifeTarget(40)}) · abstract ${cs.warsAbstract} · declared ${ev("warDeclared")} · peaces ${JSON.stringify(cs.peaces)} (cede ≥ ${lifeTarget(10)}) · offers ${JSON.stringify(cs.offers ?? {})} · battles ${ev("battle")} (≥ ${lifeTarget(100)}; ${big} ≥ 20k men) · sieges fallen ${ev("siegeFell")} · colonies ${ev("colonyFounded")} · halts ${halts}`,
       );
       const intents = sim.crown.ai.intents();
+      if (extinctLine) console.log(`   lineage extinct: ${extinctLine}`);
       console.log(`   AI: ${intents.size} war intents now · orders logged ${sim.crown.orderLog().length}`);
     }
     if (dyn) {

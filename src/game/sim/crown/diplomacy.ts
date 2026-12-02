@@ -8,7 +8,6 @@
 import {
   AI_WAR_INTENT_MIN_DAYS,
   MAX_POLITY_ID,
-  WAR_LOD_DAYS,
   marchKmPerDay,
   type PeaceOffer,
   type PeaceTerms,
@@ -74,6 +73,19 @@ export const BALANCE_RAMP_DAYS = 60;
 // ---- peace thresholds (PROPOSED numbers on the §2.8 rule; tuned with the bot harness) ----
 /** No AI peace offer in the first days of a war. */
 export const OFFER_MIN_AGE_DAYS = 60;
+/**
+ * "Mais guerras, mais batalhas" (2026-12-01): peace only after real fighting or real exhaustion. Before
+ * the first battle of a war no AI side offers peace for PEACE_NO_BATTLE_DAYS, and after it not before
+ * PEACE_MIN_AGE_DAYS, unless a capital is occupied (field balance alone used to end wars at day 90
+ * before the hosts ever met).
+ */
+export const PEACE_MIN_AGE_DAYS = 365;
+export const PEACE_NO_BATTLE_DAYS = 2 * 365;
+/**
+ * War LOD reach for AI-vs-AI wars (crownTypes WAR_LOD_DAYS = 45): a wider ring of real wars around the
+ * player's realm so the map near the dynasty is alive with hosts, battles and sieges.
+ */
+export const REAL_LOD_DAYS = 75;
 /** After an offer (answered, refused or lapsed) the same side waits this long before the next. */
 export const OFFER_COOLDOWN_DAYS = 150;
 /** … and this long before another letter to the PLAYER (each letter is a fixed pause). */
@@ -234,7 +246,7 @@ export class Diplomacy {
   // ---- war LOD (§2.14) ----
 
   /**
-   * Real if the player's realm is a belligerent, or a belligerent's capital is within WAR_LOD_DAYS of
+   * Real if the player's realm is a belligerent, or a belligerent's capital is within REAL_LOD_DAYS of
    * march (great-circle km / marchKmPerDay) of any settlement of the player's realm. Sim state only.
    */
   lodMode(att: PolityId, def: PolityId, player: PolityId, day: number): WarMode {
@@ -242,7 +254,7 @@ export class Diplomacy {
     if (att === player || def === player) return "real";
     const b = this.sh.bridge;
     if (!b) return "abstract";
-    const reachKm = WAR_LOD_DAYS * marchKmPerDay(yearASOf(day));
+    const reachKm = REAL_LOD_DAYS * marchKmPerDay(yearASOf(day));
     const mine = b.settlementsOf(player);
     for (const p of [att, def]) {
       const cap = b.capitalOf(p);
@@ -458,7 +470,7 @@ export class Diplomacy {
     const wear = this.wear[me];
     if (o.terms === "white") {
       if (forMe <= -ASK_WHITE_SCORE) return true;
-      if (forMe < 0 && age >= 90) return true;
+      if (forMe < 0 && age >= PEACE_MIN_AGE_DAYS) return true;
       if (forMe < STALEMATE_SCORE && age >= STALEMATE_DAYS) return true;
       if (wear >= WEARY && forMe < DEMAND_CEDE_SCORE) return true;
       // Exhausted: even a winner takes a white peace unless it is close to dictating terms.
@@ -480,6 +492,7 @@ export class Diplomacy {
   aiProposal(w: WarRec, p: PolityId, day: number, canTake: (side: 0 | 1) => boolean, toPlayer = false): PeaceTerms | null {
     const age = day - w.startDay;
     if (age < OFFER_MIN_AGE_DAYS || day - this.lastOfferBy(w, p) < (toPlayer ? OFFER_PLAYER_COOLDOWN_DAYS : OFFER_COOLDOWN_DAYS)) return null;
+    if (age < (w.battles > 0 ? PEACE_MIN_AGE_DAYS : PEACE_NO_BATTLE_DAYS) && !this.anyCapitalOccupied(w)) return null;
     const mySide: 0 | 1 = w.attackers.includes(p) ? 0 : 1;
     const forMe = this.scoreFor(w, p);
     const wear = this.wear[p];
@@ -493,6 +506,11 @@ export class Diplomacy {
     if (wear >= EXHAUSTED_WEAR && forMe < DEMAND_CEDE_SCORE) return "white";
     if (age >= TIRED_DAYS && forMe < DEMAND_CEDE_SCORE) return "white";
     return null;
+  }
+
+  /** A lead belligerent's capital is occupied (peace may come early: the war is decided). */
+  private anyCapitalOccupied(w: WarRec): boolean {
+    return this.capitalOccupied(w.attackers[0], w) || this.capitalOccupied(w.defenders[0], w);
   }
 
   /** Every settlement of p is occupied by an enemy (real wars; M2a-2 occupation overlay). */

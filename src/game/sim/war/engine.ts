@@ -96,6 +96,7 @@ const MOUNTAIN_LOSS_PER_DAY = 0.004;
 type Result = { ok: boolean; reason?: OrderRejectReason; createdId?: number };
 
 const DAYS_PER_YEAR = 365;
+
 const MAX = MAX_UNITS_WORLD;
 /** Movement sub-step (km): a unit re-reads its cell's speed and transitions at least this often. */
 const SUB_KM = 12;
@@ -113,8 +114,8 @@ const REGROUP_SHORT_DAYS = 15;
  * (keyed by (attacking realm, defending host), so taking turns with several hosts, or spacing the
  * visits, never dodges it)…
  */
-const CLASH_CAP = 2;
-const CLASH_SEASON_DAYS = 180;
+const CLASH_CAP = 3;
+const CLASH_SEASON_DAYS = 120;
 /** …where "one site" = within this many km of an earlier battle of the pair. */
 const CLASH_SITE_KM = 120;
 /**
@@ -122,7 +123,7 @@ const CLASH_SITE_KM = 120;
  * clash cap), its realm leaves that site alone this long: no AI-started battle within WARD_KM of it and
  * no AI move order into it (no storming of towns before sieges, M2a-2).
  */
-const WARD_DAYS = 180;
+const WARD_DAYS = 60;
 const WARD_KM = 60;
 /** A host stands "at its own town" (shelter) within this many km of an own settlement, on own land. */
 const SHELTER_KM = 15;
@@ -166,6 +167,11 @@ const SIEGE_KM = 22;
 const WALL_HP = [0, 0, 20, 60, 120];
 const GARRISON_CAP = [100, 300, 1500, 5000, 15000];
 const SIEGE_FOOD = [15, 30, 60, 90, 120];
+/** An idle AI host on enemy land seeks enemy towns this many cells / km around it. */
+const SEEK_CELLS = 4;
+const SEEK_KM = 160;
+/** Hosts engage within this multiple of the wider ZOC (they meet and fight, they do not slide past). */
+const ENGAGE_MUL = 1.5;
 /** Widest ZOC (search radius for colonist capture). */
 const ZOC_REACH = 60;
 
@@ -1276,7 +1282,7 @@ export class WarEngine {
       this.near(S.lon[s], S.lat[s], 120, (o) => {
         if (o === s || S.kind[o] !== 0 || S.retreatUntil[o] > day || !this.hostile(pol, S.polity[o])) return false;
         const km = kmBetween(S.lon[s], S.lat[s], S.lon[o], S.lat[o]);
-        const reach = Math.max(zocKm(S.men[s]), zocKm(S.men[o]));
+        const reach = ENGAGE_MUL * Math.max(zocKm(S.men[s]), zocKm(S.men[o]));
         if (km > reach || !(this.aggressive(s, day) || this.aggressive(o, day))) return false;
         if (km < foeKm || (km === foeKm && S.id[o] < S.id[foe])) {
           foeKm = km;
@@ -1763,10 +1769,9 @@ export class WarEngine {
    */
   private spared(att: number, def: number, day: number): boolean {
     const S = this.S;
-    if (this.wardAt(S.polity[att], S.lon[def], S.lat[def], day) >= 0) return true;
-    // Before sieges (M2a-2) a host sheltered at its own town is out of reach of AI hosts: storming it
-    // would only grind it down battle after battle at its walls.
-    return this.atOwnTown(def);
+    // With sieges in (M2a-2) a host sheltered at its own town is no longer out of reach: the attacker
+    // gives battle at the walls (the clash cap and the siege decide what follows).
+    return this.wardAt(S.polity[att], S.lon[def], S.lat[def], day) >= 0;
   }
 
   /**
@@ -2069,16 +2074,23 @@ export class WarEngine {
       if (S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.retreatUntil[s] > day || S.regroupUntil[s] > day) continue;
       if (S.men[s] < MIN_ARMY_MEN || this.foe[S.polity[s]] !== 1 || S.posture[s] === POSTURE_CODE.defender) continue;
       if (this.siegeOfArmy(S.id[s]) || this.queued(s)) continue;
-      const st = this.enemyTownAt(s);
+      const st = this.enemyTownAt(s, 1, SIEGE_KM);
       if (st) this.joinSiege(s, st, day);
-      else S.targetSettlement[s] = 0;
+      else {
+        S.targetSettlement[s] = 0;
+        // An idle AI host marches on the nearest enemy town in reach (it invests it on arrival): a
+        // host in the field does not just stand there. Checked weekly (path requests cost).
+        if (this.isPlayerDriven(s) || (day + S.id[s]) % 7 !== 0) continue;
+        const far = this.enemyTownAt(s, SEEK_CELLS, SEEK_KM);
+        if (far) this.siegeOrder(S.polity[s], S.id[s], far.id, day);
+      }
     }
     for (const sg of S.sieges) if (!sg.ended) this.siegeDay(sg, day);
     if (S.sieges.length) S.sieges = S.sieges.filter((x) => !x.ended);
   }
 
   /** Nearest settlement of a realm slot s is at real war with, within SIEGE_KM, not already held. */
-  private enemyTownAt(s: number): TownView | null {
+  private enemyTownAt(s: number, rc: number, maxKm: number): TownView | null {
     const S = this.S;
     const b = this.bridge!;
     const pol = S.polity[s];
@@ -2086,11 +2098,11 @@ export class WarEngine {
     const cx = c0 % SIM_W;
     const cy = (c0 / SIM_W) | 0;
     let best: TownView | null = null;
-    let bestKm = SIEGE_KM;
-    for (let dy = -1; dy <= 1; dy++) {
+    let bestKm = maxKm;
+    for (let dy = -rc; dy <= rc; dy++) {
       const y = cy + dy;
       if (y < 0 || y >= SIM_H) continue;
-      for (let dx = -1; dx <= 1; dx++) {
+      for (let dx = -rc; dx <= rc; dx++) {
         const sid = b.settlementAt(y * SIM_W + ((cx + dx + SIM_W) % SIM_W));
         if (!sid) continue;
         const st = b.raw(sid);
@@ -2155,7 +2167,8 @@ export class WarEngine {
         }
       }
     }
-    sg.wallHp = Math.max(0, sg.wallHp - men / 5000);
+    // Siege engines and sappers: walls of a vila give way in weeks to a couple of months, a cidade's in a season.
+    sg.wallHp = Math.max(0, sg.wallHp - Math.max(0.2, men / 2500));
     if (sg.wallHp <= 0 && sg.state !== "breached") {
       sg.state = "breached";
       this.siegeAlert(sg, "besieged", day, `Brecha em ${sg.name}`, `As muralhas de ${sg.name} ruíram. A cidade está aberta ao assalto.`);
@@ -2168,7 +2181,7 @@ export class WarEngine {
     const lead = this.slot(sg.armies[0]);
     if (lead >= 0 && !this.isPlayerDriven(lead) && day - sg.lastAssault >= 7) {
       const ratio = this.siegePower(sg) / Math.max(1, sg.garrison * (1 + sg.wallHp / 40));
-      if (sg.wallHp <= 0 ? ratio >= 1.2 : ratio >= 3) this.assault(sg, day);
+      if (sg.wallHp <= 0 ? ratio >= 1.1 : ratio >= 2.5) this.assault(sg, day);
     }
   }
 
@@ -3054,7 +3067,7 @@ export class WarEngine {
     const stage = b.stageOf(polity);
     if (!stage) return { ok: false, reason: "invalid" };
     const limit = MAX_ARMIES_BY_STAGE[stage];
-    if (limit <= 0 || st.stage < 1 || st.mobile) return { ok: false, reason: "invalid" };
+    if (limit <= 0 || st.mobile) return { ok: false, reason: "invalid" };
     if (this.armiesOf(polity, 0) >= limit || this.S.order.length >= MAX) return { ok: false, reason: "limit" };
     const men = Math.floor(menReq);
     if (!(men >= MIN_ARMY_MEN)) return { ok: false, reason: "invalid" };

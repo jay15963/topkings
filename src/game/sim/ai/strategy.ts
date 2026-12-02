@@ -37,19 +37,19 @@ export interface WarIntent {
 type ConquestTargetFn = (attacker: PolityId, day: number) => { target: PolityId; chance: number } | null;
 
 /** Headless bot (player's realm): years of peace between its wars, yearly war roll, minimum pop ratio. */
-const BOT_WAR_COOLDOWN_YEARS = 12;
-const BOT_WAR_CHANCE = 0.4;
+const BOT_WAR_COOLDOWN_YEARS = 6;
+const BOT_WAR_CHANCE = 0.5;
 const BOT_POP_RATIO = 0.6;
 /** Yearly chance an AI march-neighbour of the player's realm picks it as its war target (PROPOSED). */
-const REACH_WAR_CHANCE = 0.1;
+const REACH_WAR_CHANCE = 0.15;
 /**
  * Neighbours of the player's realm (bordering or within march reach) are judged on gentler gates than
  * the M1 conquest roll so the first real war comes within ~100 years of the founding (§12): tribe+,
  * this cooldown after its last war, this age, and this share of the player's people (M1: 2.2×).
  */
-const REACH_COOLDOWN_YEARS = 20;
-const REACH_MIN_AGE_YEARS = 15;
-const REACH_POP_RATIO = 1.2;
+const REACH_COOLDOWN_YEARS = 10;
+const REACH_MIN_AGE_YEARS = 10;
+const REACH_POP_RATIO = 1.1;
 /**
  * AI colonists (M2a-2, §2.9): only realms in the player's neighbourhood (march-neighbours) and the
  * delegated/bot player realm send columns (elsewhere the M1 abstract colonization keeps the M1
@@ -58,6 +58,29 @@ const REACH_POP_RATIO = 1.2;
 const COLONY_CHANCE = 0.25;
 const COLONY_MIN_POP = 3000;
 const COLONY_RIQUEZA = 120;
+/**
+ * Crown-era AI war gates ("mais guerras, mais batalhas", 2026-12-01). While a dynasty rules the society's
+ * M1 conquest is off and every war is the crown's, so the M1 numbers (35-year cooldown, 2.2× people,
+ * ~1 % yearly) left the world nearly at peace (24 wars in 1000 years). Two rings:
+ * - NEAR (the realm's capital within the real-war LOD reach of the player's land: its wars are real,
+ *   fought with hosts on the map): tribe+, short cooldown, frequent roll, ~1.2× people;
+ * - FAR (abstract wars, resolved by the M1 roll): chiefdom+, a few times the M1 chance, 1.6× people,
+ *   so distant history moves without drowning the world in wars.
+ * A neighbour already at war (weakened) is a target at a lower ratio (opportunism).
+ */
+interface WarGates {
+  minStage: number;
+  cooldownYears: number;
+  minAgeYears: number;
+  legitimacy: number;
+  /** Yearly declaration roll by stage index (band, tribe, chiefdom, kingdom, empire). */
+  chance: readonly number[];
+  ratio: number;
+  opportunistRatio: number;
+  km: number;
+}
+const NEAR_GATES: WarGates = { minStage: 1, cooldownYears: 12, minAgeYears: 10, legitimacy: 25, chance: [0, 0.04, 0.08, 0.12, 0.12], ratio: 1.15, opportunistRatio: 0.8, km: 900 };
+const FAR_GATES: WarGates = { minStage: 2, cooldownYears: 20, minAgeYears: 15, legitimacy: 30, chance: [0, 0, 0.02, 0.04, 0.04], ratio: 1.4, opportunistRatio: 1.0, km: 800 };
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
 /**
@@ -384,29 +407,40 @@ export class Strategy {
       return this.validTarget(q, r.target, day) ? r.target : 0;
     }
     const si = POLITY_STAGE_INDEX[q.stage];
-    if (si < 2 || q.legitimacy < 38 || !q.capitalId) return 0;
+    if (si < 1 || !q.capitalId) return 0;
+    const near = !!h.playerPolity && dip.lodMode(q.id, q.id, h.playerPolity, day) === "real";
+    const g = near ? NEAR_GATES : FAR_GATES;
+    if (si < g.minStage || q.legitimacy < g.legitimacy) return 0;
     const last = dip.lastWarEnd.get(q.id) ?? -1e9;
-    if ((day - last) / 365 < T.CONQUEST_COOLDOWN_YEARS) return 0;
-    if ((day - q.bornDay) / 365 < T.MIN_POLITY_YEARS) return 0;
-    // M1: CONQUEST_CHANCE × (vigor − 1) × 4, vigor ≈ 1.25 for a crown that passes the gates.
-    if (!rng.chance(T.CONQUEST_CHANCE * (si >= 3 ? 1 : 0.6))) return 0;
+    if ((day - last) / 365 < g.cooldownYears) return 0;
+    if ((day - q.bornDay) / 365 < g.minAgeYears) return 0;
+    if (!rng.chance(g.chance[si] ?? 0)) return 0;
     const borders = h.borders(day);
     let best = 0;
     let bestScore = 0;
     for (const p of sh.polities(day, POLITY_LIST_MAX_AGE)) {
       if (p.id === q.id || !p.capitalId || p.stage === "band" || p.settlements > T.CONQUEST_MAX_SETTLEMENTS) continue;
-      if (POLITY_STAGE_INDEX[p.stage] > si || q.pop < p.pop * T.CONQUEST_RATIO) continue;
-      if ((day - p.bornDay) / 365 < T.MIN_POLITY_YEARS) continue;
+      // Opportunism: a neighbour already fighting someone else is fair game at a lower ratio.
+      const weakened = dip.warsOf(p.id) > 0;
+      if (POLITY_STAGE_INDEX[p.stage] > si + 1 || q.pop < p.pop * (weakened ? g.opportunistRatio : g.ratio)) continue;
+      if ((day - p.bornDay) / 365 < g.minAgeYears) continue;
       if (!borders.has(pairKey(q.id, p.id)) || dip.atWar(q.id, p.id) || dip.hasTruce(q.id, p.id, day)) continue;
+      // The player's realm faces one enemy at a time (no dog-pile: frequent wars, not a quick end).
+      if (p.id === h.playerPolity && (dip.warsOf(p.id) > 0 || this.anyIntentOn(p.id))) continue;
       const km = kmBetween(q.capitalLon, q.capitalLat, p.capitalLon, p.capitalLat);
-      if (km > T.CONQUEST_KM) continue;
-      const score = (q.pop / p.pop) * (1 - km / (T.CONQUEST_KM * 1.2));
+      if (km > g.km) continue;
+      const score = (q.pop / p.pop) * (weakened ? 1.5 : 1) * (1 - km / (g.km * 1.2));
       if (score > bestScore || (score === bestScore && p.id < best)) {
         bestScore = score;
         best = p.id;
       }
     }
     return best;
+  }
+
+  private anyIntentOn(target: PolityId): boolean {
+    for (const it of this.intents.values()) if (it.target === target) return true;
+    return false;
   }
 
   checksum(h: number): number {
