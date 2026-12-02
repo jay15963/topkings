@@ -13,7 +13,10 @@ import { BufferReader, BufferWriter } from "./codec";
 const MAGIC = 0x56534b54;
 export const CHECKPOINT_FORMAT = 1 as const;
 
-export const CHECKPOINT_MODULES = ["field", "society", "war", "crown"] as const;
+export const CHECKPOINT_MODULES = ["field", "society", "war", "crown", "lume"] as const;
+/** Modules appended after a checkpoint format shipped: an older checkpoint without them loads (fresh state). */
+const LATE_MODULES: readonly string[] = ["lume"];
+const absentIn = (cp: SimCheckpoint, i: number): boolean => i >= cp.versions.length && LATE_MODULES.includes(CHECKPOINT_MODULES[i]);
 export type CheckpointModule = (typeof CHECKPOINT_MODULES)[number];
 
 /** A checkpoint could not be written or read (version/seed mismatch, missing codec, truncated). */
@@ -126,6 +129,7 @@ export function checkCheckpoint(cp: SimCheckpoint, seed: string, protocol: numbe
   const miss = missingCodecs(codecs);
   if (miss.length) throw new CheckpointError("unsupported", `checkpoint: no codec for ${miss.join(", ")} yet`);
   CHECKPOINT_MODULES.forEach((m, i) => {
+    if (absentIn(cp, i)) return;
     const v = (codecs[m] as StateCodec).version;
     if (cp.versions[i] !== v) throw new CheckpointError("mismatch", `checkpoint: ${m} codec v${cp.versions[i]} ≠ v${v}`);
   });
@@ -139,7 +143,9 @@ export function readCheckpoint(cp: SimCheckpoint, codecs: CheckpointParts["codec
     r.str();
     const day = r.i32();
     const lastChecksum = r.f64();
-    for (const m of CHECKPOINT_MODULES) {
+    for (let i = 0; i < CHECKPOINT_MODULES.length; i++) {
+      const m = CHECKPOINT_MODULES[i];
+      if (absentIn(cp, i)) continue;
       const name = r.str();
       const v = r.i32();
       const c = codecs[m] as StateCodec;

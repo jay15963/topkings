@@ -36,6 +36,22 @@ import { Diplomacy, OFFER_FROM_PLAYER_ANSWER_DAYS, WEAR_LOSS, winnersOf, type Wa
 import { Dynasty } from "./dynasty";
 import { MarchReach } from "./reach";
 import { isDevScenarioOrder, runDevScenario, type DevScenarioOrder } from "./devScenario";
+import { Divine } from "./divine";
+import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
+import { deathHazard } from "./dynasty";
+import type { KnownIntent } from "../lume/types";
+
+/** The lume module as the crown sees it (attachLume; Simulation owns it). */
+export interface CrownLumeView {
+  snapshot(viewer: PolityId, day: number): { heroes: { id: number; polityId: PolityId; armyId: number; alive: boolean }[] };
+  applyOrder(order: Order & { kind: "assignHero" | "prophecy" }, day: number): { ok: boolean; reason?: OrderRejectReason; createdId?: number };
+  recordDeed?(armyId: number, polityId: PolityId, kind: "battle" | "siege" | "city" | "rascunho", day: number, lon: number, lat: number, place: string): unknown;
+  armyGone?(armyId: number, day: number, destroyed: boolean): void;
+}
+/** AI: chance per year that an eligible realm proclaims its ruler Rei-Nume; heroes are attached yearly. */
+const AI_DIVINE_CHANCE = 0.08;
+/** The oath may be sworn from the last year before the Silêncio on (Year 0 = START_YEAR_AS years in). */
+const SILENCE_OATH_DAY = (START_YEAR_AS - 1) * DAYS_PER_YEAR;
 
 type Res = Omit<OrderResult, "seq" | "beforeDay">;
 const rej = (reason: OrderRejectReason): Res => ({ ok: false, reason });
@@ -80,6 +96,12 @@ export interface CrownImpl extends CrownApi {
   stats(): CrownStats;
   /** March-neighbours of the player's realm (option (b); harness + snapshot). */
   readonly reach: MarchReach;
+  /** M2b: intents a Profecia of `polity` may see (lume deps.knownIntents). */
+  knownIntents(polity: PolityId, day: number): readonly KnownIntent[];
+  /** M2b: the lume module (Simulation calls it once after createLume): AI heroes + dev scenarios. */
+  attachLume(l: CrownLumeView): void;
+  /** M2b: Rei-Nume / Mandato / Juramento state. */
+  readonly divine: Divine;
 }
 
 export function createCrown(ctx: CrownContext): CrownImpl {
@@ -87,6 +109,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   const dip = new Diplomacy(sh);
   const dyn = new Dynasty(sh);
   const reach = new MarchReach(sh);
+  const div = new Divine(sh);
+  let lumeMod: CrownLumeView | null = null;
+  dyn.onCrowned = (p, day) => div.onSuccession(p, day, true);
   let log: OrderRecord[] = [];
   let bot = false;
   /** M2a-3 "Delegar o reino": the AI runs the player's realm through the unlogged AI path (forPlayer). */
@@ -282,6 +307,26 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       }
       case "declareWar":
         return declareWar(order.polityId, order.targetId, day, byPlayer, order);
+      case "proclaimDivine": {
+        const why = div.proclaim(order.polityId, day);
+        if (why) return rej(why);
+        sh.dirtyPolities();
+        return OK;
+      }
+      case "seekMandate":
+      case "renounceDivine": {
+        const why = div.answer(order.polityId, order.kind === "seekMandate" ? "seek" : "renounce", day);
+        if (why) return rej(why);
+        sh.dirtyPolities();
+        return OK;
+      }
+      case "swearOath": {
+        if (!byPlayer) return rej("notYours");
+        // The Year-0 sequence: the last year before the Silêncio (or opened by the dev scenario).
+        if (day >= SILENCE_OATH_DAY) div.oathOpen = true;
+        const why = div.swearOath(order.polityId, order.oath, day);
+        return why ? rej(why) : OK;
+      }
       case "offerPeace": {
         const w = dip.war(order.warId);
         if (!w) return rej("notAtWar");
@@ -324,7 +369,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   function devScenario(order: DevScenarioOrder, day: number): Res {
     const r = dyn.rec;
     if (!r || r.status === "extinct") return rej("noDynasty");
-    const res = runDevScenario(order, day, sh, dip, dyn, playerPolity());
+    const res = runDevScenario(order, day, sh, dip, dyn, playerPolity(), { div, lume: lumeMod, armies: (d) => host.armiesToday(d) });
     sh.dirtyPolities();
     return res.ok ? { ok: true, createdId: res.createdId } : rej(res.reason ?? "invalid");
   }
@@ -446,6 +491,83 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     }
   }
 
+  /**
+   * M2b AI (yearly, after the dynasty): (1) living heroes without a host ride with their realm's
+   * largest army (same assignHero order); (2) an eligible realm may proclaim its ruler Rei-Nume
+   * (seeded chance, same validator). Realms at war only scan heroes; at most 4 proclamations a year.
+   */
+  function aiLume(day: number): void {
+    const p0 = playerPolity();
+    const delegated = realmDelegated && !bot;
+    if (lumeMod) {
+      const heroes = lumeMod.snapshot(0, day).heroes;
+      if (heroes.length) {
+        const armies = host.armiesToday(day);
+        for (const h of heroes) {
+          if (!h.alive || h.armyId) continue;
+          if (h.polityId === p0 && !bot && !delegated) continue;
+          let best = 0;
+          let men = 0;
+          for (const a of armies)
+            if (a.kind === "army" && a.polityId === h.polityId && a.men > men && !heroes.some((x) => x.alive && x.armyId === a.id)) {
+              best = a.id;
+              men = a.men;
+            }
+          if (!best) continue;
+          const o: Order = { kind: "assignHero", polityId: h.polityId, heroId: h.id, armyId: best };
+          if (h.polityId === p0 && bot) botQueue.push(o);
+          else applyAi(o, day, h.polityId === p0);
+        }
+      }
+    }
+    let made = 0;
+    for (const info of sh.polities(day, 90)) {
+      if (made >= 4) break;
+      if (!info.numeId || info.legitimacy < 60 || info.lume < 50 || info.stage === "band") continue;
+      if (info.id === p0 && !bot && !delegated) continue;
+      if (div.of(info.id) || !sh.rngFor("aiDivine", info.id, day).chance(AI_DIVINE_CHANCE)) continue;
+      const o: Order = { kind: "proclaimDivine", polityId: info.id };
+      if (info.id === p0 && bot) {
+        botQueue.push(o);
+        made++;
+      } else if (applyAi(o, day, info.id === p0).ok) made++;
+    }
+    // The bot answers its own Mandato crisis (seek when it can afford it).
+    const m = div.mandato;
+    if (bot && m && m.state === "crisis") botQueue.push({ kind: (ctx.war.economy(m.polityId)?.lume ?? 0) >= 30 ? "seekMandate" : "renounceDivine", polityId: m.polityId });
+  }
+
+  /** Intents a Profecia of `polity` may see (§13.1): AI war intents on it, its ruler's death, ripe secessions. */
+  function knownIntents(polity: PolityId, day: number): KnownIntent[] {
+    const out: KnownIntent[] = [];
+    const tgt = sh.shortName(polity, day);
+    for (const [att, it] of ai.intents()) {
+      if (it.target !== polity || !sh.isAlive(att)) continue;
+      const pl = sh.placeOf(att, day);
+      out.push({ kind: "war", day: Math.max(day + 1, it.day + 365), lon: pl.lon, lat: pl.lat, actor: sh.shortName(att, day), target: tgt });
+    }
+    // The ruler's death: replay the dynasty's own yearly death rolls ahead (same seeded streams).
+    const r = dyn.rec;
+    if (r && r.polityId === polity && r.status === "ruling" && r.ruler) {
+      const y0 = Math.floor(day / DAYS_PER_YEAR) + 1;
+      for (let y = y0; y < y0 + 3; y++) {
+        const d = y * DAYS_PER_YEAR;
+        const age = Math.floor((d - r.ruler.bornDay) / DAYS_PER_YEAR);
+        if (sh.rngFor("ruler", r.lineageId, r.rulers, d).chance(deathHazard(age))) {
+          const pl = sh.placeOf(polity, day);
+          out.push({ kind: "rulerDeath", day: d, lon: pl.lon, lat: pl.lat, actor: tgt, target: r.ruler.given });
+          break;
+        }
+      }
+    }
+    const info = sh.polity(polity, day);
+    if (info && info.unrest >= 0.35) {
+      const pl = sh.placeOf(polity, day);
+      out.push({ kind: "secession", day: day + 365, lon: pl.lon, lat: pl.lat, actor: "uma província", target: tgt });
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------------------------------------
   // The API
   // ---------------------------------------------------------------------------------------------
@@ -503,6 +625,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           if (o.to === p && o.day < day) applyAi({ kind: "answerPeace", polityId: p, offerId: o.id, accept: dip.aiAccepts(o, day) }, day, true);
       }
       ai.daily(day);
+      if (div.mandato && (div.mandato.state === "crisis" || div.mandato.state === "seeking")) div.daily(day, host.armiesToday(day));
     },
 
     monthly(day) {
@@ -528,6 +651,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       const p = playerPolity();
       if (warsEnabled()) reach.refresh(p, day);
       if (dyn.rec.status === "extinct" && ctx.bridge) ctx.bridge.setWarsEnabled(false);
+      div.yearly(day);
+      if (warsEnabled()) aiLume(day);
     },
 
     wars: () => dip.info(),
@@ -539,6 +664,12 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       const info = dyn.info();
       const p = playerPolity();
       if (info && realmDelegated) info.realmDelegated = true;
+      if (info && p && !div.empty) {
+        const v = div.view(p);
+        info.divine = v.divine;
+        info.mandateCrisis = v.mandateCrisis;
+        info.oath = v.oath;
+      }
       if (!info || !p || reach.from !== p || !reach.days.size) return info;
       // Option (b) (§12): realms within WAR_REACH_DAYS of march, for the diplomacy list ("a N dias de
       // marcha"). Additive view field (not in DynastyInfo yet: the lead adds it to crownTypes).
@@ -555,6 +686,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       h = fnvWord(h, borderDay | 0);
       h = fnvWord(h, borderPart);
       if (realmDelegated) h = fnvWord(h, 0xde1e);
+      h = div.checksum(h);
       return ai.checksum(h);
     },
 
@@ -575,6 +707,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           lastMen: [...lastMen].sort((a, b) => a[0] - b[0]),
           reach: reach.save(),
           realmDelegated,
+          divine: div.empty ? undefined : { divine: div.divine, mandato: div.mandato, oath: div.oath, oathOpen: div.oathOpen, decisionPending: div.decisionPending },
         });
       },
       load(r) {
@@ -592,7 +725,13 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           lastMen?: [number, [number, number]][];
           reach?: { from: number; day: number; days: [number, number][] };
           realmDelegated?: boolean;
+          divine?: { divine: Divine["divine"]; mandato: Divine["mandato"]; oath: Divine["oath"]; oathOpen: boolean; decisionPending: boolean };
         }>(r);
+        div.divine = s.divine?.divine ?? [];
+        div.mandato = s.divine?.mandato ?? null;
+        div.oath = s.divine?.oath ?? null;
+        div.oathOpen = !!s.divine?.oathOpen;
+        div.decisionPending = !!s.divine?.decisionPending;
         realmDelegated = !!s.realmDelegated;
         borderDay = s.borderDay;
         borderPart = s.borderPart;
@@ -622,7 +761,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       for (const order of q) crown.submit({ seq: botSeq++, order }, beforeDay);
     },
     takeDecisionHalt() {
-      const any = dip.decisionPending || dyn.decisionPending;
+      const any = dip.decisionPending || dyn.decisionPending || div.decisionPending;
+      div.decisionPending = false;
       dip.decisionPending = false;
       dyn.decisionPending = false;
       return any;
@@ -638,6 +778,11 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     },
     stats: () => stats,
     reach,
+    divine: div,
+    knownIntents,
+    attachLume(l) {
+      lumeMod = l;
+    },
   };
   return crown;
 }

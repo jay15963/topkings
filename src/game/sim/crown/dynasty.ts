@@ -59,6 +59,8 @@ export class Dynasty {
   rec: DynastyRec | null = null;
   /** A decision for the player appeared (exact halt). */
   decisionPending = false;
+  /** M2b: an heir was just crowned (Mandato check, crown/divine.ts). */
+  onCrowned: ((polity: PolityId, day: number) => void) | null = null;
 
   constructor(sh: CrownShared) {
     this.sh = sh;
@@ -212,6 +214,7 @@ export class Dynasty {
       `${this.rulerTitle(next)} é coroado`,
       `${yearPhrase(day)}, ${this.rulerTitle(next)}, de ${heirAge} anos, herdou o trono da ${r.houseName}.`,
     );
+    if (this.onCrowned) this.onCrowned(p, day);
   }
 
   /** Daily (cheap): the realm died → follow the largest living polity of the lineage, or the end. */

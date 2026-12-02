@@ -34,7 +34,9 @@ import { buildDecalGrid, buildDome, buildQuad, buildUnitKit, buildUnitKitFar } f
 import { RouteCurve, type CurvePoint } from "./curve";
 import { LegSnapper } from "./legs";
 import { daysCodes, packCodes, PlateGlyphs, strengthCodes } from "./glyphs";
-import { FAKE_POLITIES, WarFake, warFakeMode } from "./fake";
+import { FAKE_POLITIES, WarFake, warFakeMode, type HeroTag } from "./fake";
+import { HeroPlates } from "./heroPlates";
+import type { RascunhoKind } from "../../core/names";
 import { BATTLE_CLEAR_FRAC, UNIT_CLEAR_FOOT, UnitClearing } from "./clearing";
 import {
   DECAL,
@@ -282,6 +284,20 @@ interface Feed {
   playerPolity: number;
   selectedArmy: number;
   preview: RoutePlan | null;
+  /** M2b: heroes riding with armies, and tamed Rascunho units (by army id). */
+  heroes: ReadonlyMap<number, HeroTag>;
+  tamed: ReadonlyMap<number, RascunhoKind>;
+}
+
+/** Prop drawn for a tamed Rascunho unit, by kind (Lobos-Tormenta, Colosso; any other kind coils as a serpent). */
+const TAMED_PROP: Record<RascunhoKind, number> = { lobos: PROP.wolves, colosso: PROP.colosso, serpe: PROP.serpe, vurme: PROP.serpe, ilhamar: PROP.serpe };
+/** Footprint multiplier of a tamed unit's toy (the Colosso stands a head above a host; same fixed km rule). */
+const TAMED_FOOT: Record<RascunhoKind, number> = { lobos: 1.0, colosso: 1.15, serpe: 1.0, vurme: 1.0, ilhamar: 1.0 };
+
+/** Structural read of the M2b lume snapshot (sim-lume adds `SimSnapshot.lume`; render must not need it). */
+interface LumeView {
+  heroes?: readonly { armyId: number; name: string; epithet: string; alive: boolean }[];
+  rascunhoFates?: readonly { kind: RascunhoKind; state: string; form: string | null; armyId: number }[];
 }
 
 class ArmiesLayer implements RenderLayer {
@@ -339,7 +355,10 @@ class ArmiesLayer implements RenderLayer {
   private codes: number[] = [];
   private fake: WarFake | null = null;
   /** Reused per-frame view of the real snapshot (no allocation per frame). */
-  private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], sieges: [], playerPolity: 0, selectedArmy: 0, preview: null };
+  private heroOf = new Map<number, HeroTag>();
+  private tamedOf = new Map<number, RascunhoKind>();
+  private heroPlates = new HeroPlates();
+  private feedOut: Feed = { version: 0, day: 0, clockDay: 0, armies: [], routes: undefined, battles: [], sieges: [], playerPolity: 0, selectedArmy: 0, preview: null, heroes: this.heroOf, tamed: this.tamedOf };
   private fakeVersionSeen = -1;
   private stats = { units: 0, near: 0, far: 0, pins: 0, routes: 0, battles: 0 };
 
@@ -402,6 +421,7 @@ class ArmiesLayer implements RenderLayer {
     this.routeMesh.name = "armies.routes";
     this.routeMesh.visible = false;
     for (const m of [this.decals.mesh, this.routeMesh, this.near.mesh, this.far.mesh, this.props.mesh, this.fx.mesh, this.domes.mesh, this.pins.mesh]) this.object.add(m);
+    this.object.add(this.heroPlates.object);
     if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
       (window as unknown as Record<string, unknown>).__topkingsArmies = {
         stats: () => ({
@@ -437,6 +457,14 @@ class ArmiesLayer implements RenderLayer {
     if (sim.version !== this.lastVersion) {
       this.polities.clear();
       for (const p of s.polities) this.polities.set(p.id, p);
+      // M2b: heroes and tamed units (absent until sim-lume publishes them)
+      this.heroOf.clear();
+      this.tamedOf.clear();
+      const lume = (s as unknown as { lume?: LumeView | null }).lume;
+      if (lume) {
+        for (const h of lume.heroes ?? []) if (h.alive && h.armyId) this.heroOf.set(h.armyId, { name: h.name, epithet: h.epithet });
+        for (const t of lume.rascunhoFates ?? []) if (t.state === "tamed" && t.form === "unit" && t.armyId) this.tamedOf.set(t.armyId, t.kind);
+      }
     }
     const fd = this.feedOut;
     fd.version = sim.version;
@@ -824,6 +852,7 @@ class ArmiesLayer implements RenderLayer {
     this.far.begin();
     this.decals.begin();
     this.props.begin();
+    this.heroPlates.begin();
     let nUnits = 0;
     for (const [id, r] of this.units) {
       const a = r.info;
@@ -923,7 +952,35 @@ class ArmiesLayer implements RenderLayer {
       const rise = easeOutBack(r.alpha) * miniFade;
       // embarked: the sim's flag, or a host crossing water (the toy rides a small sail boat)
       const boat = a.kind === "army" && ((a.flags & ARMY_FLAG.embarked) !== 0 || !this.ctx.assets.isLand(this.ll.lon, this.ll.lat));
-      if (rise > 0.002 && r.footPx > 0.8) {
+      const tamedKind = feed?.tamed.get(id);
+      const hero = feed?.heroes.get(id);
+      if (rise > 0.002 && r.footPx > 0.8 && tamedKind !== undefined && !boat) {
+        // a tamed Rascunho: its own animated toy instead of the figurines
+        const po = this.props.next();
+        set4(this.props.data.iA, po, r.x, r.z, r.heading, footKm * TAMED_FOOT[tamedKind]);
+        set4(this.props.data.iB, po, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, TAMED_PROP[tamedKind]);
+        set4(this.props.data.iC, po, r.seed, Math.max(0.003, rise), r.march, own ? 1 : 0);
+      }
+      if (rise > 0.002 && r.footPx > 0.8 && hero) {
+        // the hero's standard: a tall gold-trimmed banner beside the host (or the beast)
+        const fx = Math.sin(r.heading);
+        const fz = -Math.cos(r.heading);
+        const sx = r.x + -fz * footKm * 0.36 - fx * footKm * 0.22;
+        const sz = r.z + fx * footKm * 0.36 - fz * footKm * 0.22;
+        const po = this.props.next();
+        set4(this.props.data.iA, po, sx, sz, r.heading + Math.PI / 2, footKm);
+        set4(this.props.data.iB, po, r.col[0] / 255, r.col[1] / 255, r.col[2] / 255, PROP.standard);
+        set4(this.props.data.iC, po, r.seed, Math.max(0.003, rise), r.march, own ? 1 : 0);
+        // the name plate floats over the finial (screen px), once the toy is big enough to read
+        const want = r.visible ? smooth(10, 18, r.footPx) * miniFade : 0;
+        if (want > 0.01) {
+          const vm = footKm * Math.min(1.3, Math.max(0.82, exag / 9)) * rise;
+          const sxn = sx + W * Math.round((view.centerX - sx) / W);
+          const kpp = kmPerPixelAt(f, sxn, r.y + vm * 1.4, sz);
+          this.heroPlates.place(id, hero.name, hero.epithet, r.col, sxn, r.y + vm * 1.4 + kpp * 4, sz, kpp, want, f.dt);
+        }
+      }
+      if (rise > 0.002 && r.footPx > 0.8 && (tamedKind === undefined || boat)) {
         const b = r.footPx < LOD_FAR_PX ? this.far : this.near;
         const o = b.next();
         const d = b.data;
@@ -1094,6 +1151,7 @@ class ArmiesLayer implements RenderLayer {
     this.near.commit();
     this.far.commit();
     this.props.commit();
+    this.heroPlates.end(f.dt);
     this.decals.commit();
     this.commitFx();
 
@@ -1503,6 +1561,7 @@ class ArmiesLayer implements RenderLayer {
     this.routeMesh.geometry.dispose();
     for (const m of this.mats) m.dispose();
     this.glyphs.dispose();
+    this.heroPlates.dispose();
     if (typeof window !== "undefined") delete (window as unknown as Record<string, unknown>).__topkingsArmies;
   }
 }

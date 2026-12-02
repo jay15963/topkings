@@ -7,6 +7,7 @@
  * every whole day, so the layer's clamped extrapolation and eased corrections run exactly as with the
  * worker. Never read in production. Render-side only.
  */
+import type { RascunhoKind } from "../../core/names";
 import type { ArmyInfo, ArmyRoute, BattleInfo, FlagSpec, RGB, RoutePlan, RouteSegment, RouteSegmentKind, SiegeInfo } from "../../sim/types";
 
 let cached: number | null | undefined;
@@ -28,6 +29,22 @@ export interface FakePolity {
   style: number;
 }
 
+/** A hero riding with an army (name plate over the hero standard). */
+export interface HeroTag {
+  name: string;
+  epithet: string;
+}
+
+/** M2b fake: the player's first host carries a hero; a tamed wolf pack and a tamed Colosso walk the plateau. */
+const FAKE_HEROES = new Map<number, HeroTag>([
+  [1, { name: "Ithra Venn", epithet: "a Lança do Vau" }],
+  [12, { name: "Corun Taal", epithet: "o Domador" }],
+]);
+const FAKE_TAMED = new Map<number, RascunhoKind>([
+  [12, "lobos"],
+  [13, "colosso"],
+]);
+
 export interface FakeFrame {
   version: number;
   day: number;
@@ -40,6 +57,8 @@ export interface FakeFrame {
   playerPolity: number;
   selectedArmy: number;
   preview: RoutePlan | null;
+  heroes: ReadonlyMap<number, HeroTag>;
+  tamed: ReadonlyMap<number, RascunhoKind>;
 }
 
 const PLAYER = 9001;
@@ -287,6 +306,18 @@ export class WarFake {
       d0,
       ["march", "attrition", "attrition", "march", "ford", "march", "embark", "sea", "sea", "enemyZoc"],
     );
+    // M2b: a tamed Lobos-Tormenta pack (with its tamer) loping west, and a tamed Colosso standing guard
+    const r12 = plan(
+      [
+        [33.9, 39.6],
+        [33.5, 39.45],
+        [33.1, 39.35],
+      ],
+      22,
+      d0,
+    );
+    this.movers.push({ info: army(12, PLAYER, "Lobos-Tormenta de Toruma", 600, 33.9, 39.6), route: r12, startDay: d0, rev: 1 });
+    this.movers.push({ info: army(13, PLAYER, "Colosso de Toruma", 400, 33.6, 39.95, { posture: "defender", headingDeg: 200 }), route: null, startDay: d0, rev: 0 });
     // the crowd
     let id = 100;
     for (let i = 0; i < crowd; i++) {
@@ -416,6 +447,8 @@ export class WarFake {
       playerPolity: PLAYER,
       selectedArmy: selected || 2,
       preview: preview ?? ((selected || 2) === 2 ? this.preview : null),
+      heroes: FAKE_HEROES,
+      tamed: FAKE_TAMED,
     };
   }
 }

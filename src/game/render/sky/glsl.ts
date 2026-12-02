@@ -33,7 +33,13 @@ vec3 year0Post(vec3 c, vec2 uv) {
   drained = mix(drained, paper, smoothstep(0.45, 1.0, l));
   float grain = y0Hash(floor(gl_FragCoord.xy * 0.5)) - 0.5;
   drained *= 1.0 + grain * 0.05;
-  vec3 outC = mix(c, drained, uSepia * behind);
+  // M2b "o ouro que resta": the Relicários' saturated painted gold (render/lume/crownMarks.ts) keeps its
+  // colour through the drain — a narrow key (bright red, blue < 30 % of red) that sand, wheat and
+  // ochre (blue ≈ 40 % of red) never reach.
+  float keep = smoothstep(0.78, 0.9, c.r) * (1.0 - smoothstep(0.2, 0.3, c.b / max(c.r, 1e-3)))
+             * smoothstep(0.38, 0.5, c.g / max(c.r, 1e-3));
+  vec3 outC = mix(c, drained, uSepia * behind * (1.0 - keep));
+  outC += vec3(0.08, 0.05, 0.0) * keep * uSepia * behind;
   // the line of light (only while it is crossing)
   float crossing = step(0.001, uSilence) * (1.0 - smoothstep(0.96, 1.0, uSilence));
   float dd = s - front;

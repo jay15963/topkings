@@ -254,15 +254,21 @@ export function WarsPanel({ bus, store }: Props) {
                 </dd>
               </div>
               <div>
-                <dt>Ocupado</dt>
+                <dt>Ocupação</dt>
                 <dd>
-                  {heldByUs > 0 ? fmtK(heldByUs) : "—"}
-                  <small> · perdemos {heldByThem > 0 ? fmtK(heldByThem) : "—"}</small>
+                  {heldByUs <= 0 && heldByThem <= 0 ? (
+                    <small>nenhuma terra tomada</small>
+                  ) : (
+                    <>
+                      {heldByUs > 0 ? `tomamos ${fmtK(heldByUs)}` : "nada tomado"}
+                      <small> · {heldByThem > 0 ? `perdemos ${fmtK(heldByThem)}` : "nada perdido"}</small>
+                    </>
+                  )}
                 </dd>
               </div>
               <div>
                 <dt>Batalhas</dt>
-                <dd>{w.battles}</dd>
+                <dd>{store.battlesIn(w.id, w.battles)}</dd>
               </div>
             </dl>
             {pending ? (

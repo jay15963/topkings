@@ -32,7 +32,10 @@ import {
   type SimSnapshot,
   type WarAlert,
   type WarInfo,
+  type RascunhoInfo,
 } from "@/game/sim/types";
+import type { LumeSnapshot } from "@/game/sim/lume/types";
+import type { LumeEvent } from "@/game/sim/lume";
 
 /** What the crown HUD reads. Arrays are never mutated in place (new references on change). */
 export interface CrownData {
@@ -156,6 +159,9 @@ export class CrownStore {
     bus.on("chronicleEvent", (e) => this.onEvent(e));
     bus.on("warAlert", (a) => this.onAlert(a));
     bus.on("battleOpen", ({ battleId }) => this.openBattle(battleId));
+    bus.on("simReady", (st) => {
+      this.rascunhos = st.rascunhos ?? [];
+    });
     bus.on("civSelect", ({ polityId }) => {
       if (polityId === this.civOpen) return;
       this.civOpen = polityId;
@@ -174,8 +180,55 @@ export class CrownStore {
 
   // ------------------------------------------------------------------ data in
 
+  // ------------------------------------------------------------------ M2b "o Lume"
+
+  /** The lume module's view of the player's realm (null before a dynasty / not wired yet). */
+  lume: LumeSnapshot | null = null;
+  /** Rascunhos of the world (static, from simReady). */
+  rascunhos: RascunhoInfo[] = [];
+  /** Lume moments of the player waiting for their illuminated card (oldest first). */
+  readonly lumeCards: LumeEvent[] = [];
+  /** The Lume sheet (Profecia, Rei-Nume, Heróis, Relicários) is open. */
+  lumeOpen = false;
+  setLumeOpen(on: boolean): void {
+    if (this.lumeOpen === on) return;
+    this.lumeOpen = on;
+    this.bumpView();
+  }
+  /** Queue a Lume card (real events from snapshots, or dev/fake ones). */
+  pushLumeCard(e: LumeEvent): void {
+    this.lumeCards.push(e);
+    this.bumpView();
+  }
+  popLumeCard(): void {
+    if (!this.lumeCards.length) return;
+    this.lumeCards.shift();
+    this.bumpView();
+  }
+  private ingestLume(s: SimSnapshot): void {
+    if (s.lume !== undefined && s.lume !== this.lume) {
+      this.lume = s.lume;
+      this.scheduleData();
+    }
+    const p = this.player;
+    if (!p || !s.lumeEvents?.length) return;
+    for (const e of s.lumeEvents) {
+      const mine =
+        e.type === "vision"
+          ? e.vision.polityId === p
+          : e.type === "hunt"
+            ? e.result.polityId === p
+            : e.type === "reliquaryBuilt"
+              ? e.reliquary.polityId === p
+              : e.hero.polityId === p;
+      if (mine) this.lumeCards.push(e);
+    }
+    this.bumpView();
+  }
+
   /** From a real snapshot (hot path: references only). */
   ingestSnapshot(s: SimSnapshot): void {
+    this.ingestLume(s);
     const d = this.data;
     const armies = s.armies ?? d.armies;
     if (s.armies) this.fillNames(s.armies);
@@ -300,10 +353,33 @@ export class CrownStore {
 
   /** Active battles + the ones that just ended (sent once): keep ended ones a while for the card. */
   private mergeBattles(list: BattleInfo[], day: number): BattleInfo[] {
-    for (const b of list) this.battleCache.set(b.id, b);
+    for (const b of list) {
+      this.battleCache.set(b.id, b);
+      if (b.warId) {
+        let seen = this.warBattles.get(b.warId);
+        if (!seen) this.warBattles.set(b.warId, (seen = new Set()));
+        seen.add(b.id);
+      }
+    }
     for (const [id, b] of this.battleCache)
       if (b.state === "ended" && day - (b.startDay + b.days) > ENDED_BATTLE_KEEP_DAYS && id !== this.battleOpen) this.battleCache.delete(id);
     return [...this.battleCache.values()].sort((a, b) => a.id - b.id);
+  }
+
+  /** War id → battle ids seen in snapshots (the wars sheet counter when WarInfo.battles lags). */
+  private readonly warBattles = new Map<number, Set<BattleId>>();
+  /** Battles fought in a war: the sim's counter or, if larger, the ones this HUD saw. */
+  battlesIn(warId: number, simCount: number): number {
+    return Math.max(simCount | 0, this.warBattles.get(warId)?.size ?? 0);
+  }
+
+  /** The player's live siege (ours or against us) that was not dismissed, else undefined. */
+  liveSiege(): SiegeInfo | undefined {
+    const p = this.player;
+    if (!p) return undefined;
+    return this.data.sieges.find(
+      (s) => (s.state === "investing" || s.state === "starving" || s.state === "breached") && (s.besiegerPolity === p || s.defenderPolity === p) && !this.siegeDismissed.has(s.id),
+    );
   }
 
   private onEvent(e: ChronicleEvent): void {
@@ -331,6 +407,11 @@ export class CrownStore {
     };
     const name = sfx[a.kind];
     if (name) this.bus.emit("sfx", { name });
+    // A siege that begins opens its card (after the battle card, if one is open: see closeBattle).
+    if ((a.kind === "siegeStarted" || a.kind === "besieged") && !this.battleOpen && !this.siegeOpen) {
+      const s = this.liveSiege();
+      if (s) this.setSiegeOpen(s.id);
+    }
     // Starvation is voiced by its notice card (and the strip reads "Sem comida"): no second ink note.
   }
 
@@ -549,6 +630,11 @@ export class CrownStore {
   closeBattle(): void {
     if (!this.battleOpen) return;
     this.battleOpen = 0;
+    // The battle card hands over to the siege that followed (or was waiting) — §9.7.
+    if (!this.siegeOpen) {
+      const s = this.liveSiege();
+      if (s) this.siegeOpen = s.id;
+    }
     this.bumpView();
   }
 

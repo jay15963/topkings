@@ -28,8 +28,37 @@ import { kmBetween } from "../society/dmath";
 import type { CrownShared } from "./shared";
 import type { Diplomacy } from "./diplomacy";
 import type { Dynasty } from "./dynasty";
+import type { Divine } from "./divine";
+import type { CrownLumeView } from "./index";
 
-export type DevScenarioKind = "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace" | "siege" | "occupation" | "battle" | "colonists";
+export type DevScenarioKind =
+  | "rulerDeath"
+  | "realmSplit"
+  | "realmFall"
+  | "aiPeace"
+  | "siege"
+  | "occupation"
+  | "battle"
+  | "colonists"
+  // ---- M2b (sim-crown): each one sets the realm up so the feature can be used/shown right away ----
+  | "lume"
+  | "prophecy"
+  | "divine"
+  | "mandato"
+  | "hero"
+  | "semideus"
+  | "hunt"
+  | "tame"
+  | "reliquary"
+  | "oath";
+
+/** M2b hooks the crown passes to the dev scenarios (Rei-Nume/Mandato/oath + the lume module). */
+export interface DevM2b {
+  div: Divine;
+  lume: CrownLumeView | null;
+  /** Today's armies through the crown's cached list (keeps the snapshot's one-shot names intact). */
+  armies(day: number): readonly { id: number; kind: string; polityId: number; men: number; lon: number; lat: number }[];
+}
 
 /** The logged record's order (not in the public Order union: dev only, replayed by the crown). */
 export interface DevScenarioOrder {
@@ -56,7 +85,7 @@ export interface DevResult {
   createdId?: number;
 }
 
-export function runDevScenario(o: DevScenarioOrder, day: number, sh: CrownShared, dip: Diplomacy, dyn: Dynasty, player: PolityId): DevResult {
+export function runDevScenario(o: DevScenarioOrder, day: number, sh: CrownShared, dip: Diplomacy, dyn: Dynasty, player: PolityId, m2b?: DevM2b): DevResult {
   const r = dyn.rec;
   if (!r || r.status === "extinct" || !player) return { ok: false, reason: "noDynasty" };
   const b = sh.bridge;
@@ -79,6 +108,17 @@ export function runDevScenario(o: DevScenarioOrder, day: number, sh: CrownShared
       return hostsMarch(o, day, sh, dip, player);
     case "colonists":
       return colonists(day, sh, player);
+    case "lume":
+    case "prophecy":
+    case "divine":
+    case "mandato":
+    case "hero":
+    case "semideus":
+    case "hunt":
+    case "tame":
+    case "reliquary":
+    case "oath":
+      return m2b ? lumeScenario(o.scenario, day, sh, dyn, player, m2b) : { ok: false, reason: "notImplemented" };
   }
   return { ok: false, reason: "invalid" };
 }
@@ -333,4 +373,108 @@ for (let k = 0; k < 16; k++) {
   ][k];
   const n = Math.sqrt(base[0] * base[0] + base[1] * base[1]);
   DIRS.push([base[0] / n, base[1] / n]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// M2b scenarios
+// ---------------------------------------------------------------------------------------------
+
+/** Engine internals for the Lume grant (dev only). */
+interface EngineLume {
+  livePolity(id: number): { lume: number; legitimacy: number } | null;
+}
+
+/** +`lume` Lume and legitimacy ≥ 75 (dev grant: the Prodígios, Profecia, Rei-Nume become affordable). */
+function grantLume(sh: CrownShared, p: PolityId, lume: number): boolean {
+  const eng = (sh.ctx.society as unknown as { engine?: EngineLume }).engine;
+  const m = eng && typeof eng.livePolity === "function" ? eng.livePolity(p) : null;
+  if (!m) return false;
+  m.lume += lume;
+  if (m.legitimacy < 75) sh.bridge?.addLegitimacy(p, 75 - m.legitimacy);
+  sh.dirtyPolities();
+  return true;
+}
+
+/** The player's largest army, or a fresh one raised at the capital (0 = none possible). */
+function playerArmy(sh: CrownShared, p: PolityId, day: number, m: DevM2b): number {
+  let best = 0;
+  let men = 0;
+  for (const a of m.armies(day)) if (a.kind === "army" && a.polityId === p && a.men > men) {
+      best = a.id;
+      men = a.men;
+    }
+  if (best) return best;
+  const b = sh.bridge!;
+  const cap = b.capitalOf(p);
+  if (!cap) return 0;
+  const eco = sh.ctx.war.economy(p);
+  const want = Math.max(MIN_ARMY_MEN, Math.floor((eco?.maoDeObra ?? 0) * 0.5));
+  const r = sh.ctx.war.applyOrder({ kind: "raiseArmy", polityId: p, settlementId: cap, men: want }, day, "ai");
+  return r.ok ? (r.createdId ?? 0) : 0;
+}
+
+function lumeScenario(kind: DevScenarioKind, day: number, sh: CrownShared, dyn: Dynasty, p: PolityId, m: DevM2b): DevResult {
+  const b = sh.bridge!;
+  if (!grantLume(sh, p, kind === "lume" ? 300 : 150)) return { ok: false, reason: "notImplemented" };
+  const place = sh.placeOf(p, day);
+  switch (kind) {
+    case "lume":
+    case "prophecy":
+    case "reliquary":
+      // Profecia/Relicário are sim-lume orders: the grant makes them affordable (a held Nascente and,
+      // for the Relicário, Riqueza 200 + a cidade are still the realm's own).
+      return { ok: true };
+    case "divine":
+      if (!m.div.of(p)) m.div.proclaim(p, day, true);
+      return { ok: true };
+    case "mandato": {
+      if (!m.div.of(p)) m.div.proclaim(p, day, true);
+      // Force the crisis: the heir is crowned while the realm's legitimacy is too low for the Mandato.
+      const info = sh.polity(p, day);
+      if (info) b.addLegitimacy(p, -Math.max(0, info.legitimacy - 40));
+      sh.dirtyPolities();
+      dyn.rulerDies(day);
+      return { ok: true };
+    }
+    case "oath":
+      m.div.oathOpen = true;
+      m.div.decisionPending = true;
+      return { ok: true };
+    case "hero":
+    case "semideus":
+    case "hunt":
+    case "tame": {
+      const lume = m.lume;
+      if (!lume || !lume.recordDeed) return { ok: false, reason: "notImplemented" };
+      const army = playerArmy(sh, p, day, m);
+      if (!army) return { ok: false, reason: "invalid" };
+      const a = m.armies(day).find((x) => x.id === army);
+      const lon = a ? a.lon : place.lon;
+      const lat = a ? a.lat : place.lat;
+      // A hero is born from a heroic deed of the host (a siege-sized deed: HERO_BIRTH_SCORE).
+      const hasHero = lume.snapshot(p, day).heroes.some((h) => h.alive && h.armyId === army);
+      if (!hasHero) lume.recordDeed(army, p, "siege", day, lon, lat, place.name);
+      if (kind === "semideus") {
+        // Great deeds (score ≥ SEMIDEUS_SCORE), then the hero falls with the host: a Semideus, a tomb.
+        for (let i = 0; i < 4; i++) lume.recordDeed(army, p, "battle", day, lon, lat, place.name);
+        lume.armyGone?.(army, day, true);
+        return { ok: true, createdId: army };
+      }
+      if (kind === "hunt" || kind === "tame") {
+        // March the host to the nearest Rascunho (the player then gives Caçar/Domar on arrival).
+        let best: { lon: number; lat: number } | null = null;
+        let bd = Infinity;
+        for (const r of sh.ctx.society.staticInfo().rascunhos) {
+          const d = kmBetween(lon, lat, r.lon, r.lat);
+          if (d < bd) {
+            bd = d;
+            best = r;
+          }
+        }
+        if (best) sh.ctx.war.applyOrder({ kind: "move", polityId: p, armyId: army, toLon: best.lon, toLat: best.lat }, day, "player");
+      }
+      return { ok: true, createdId: army };
+    }
+  }
+  return { ok: false, reason: "invalid" };
 }

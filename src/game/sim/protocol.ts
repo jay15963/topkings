@@ -143,7 +143,9 @@ export interface CheckpointRequestMsg {
 export interface DevScenarioMsg {
   type: "devScenario";
   /** M2a-2/3 (sim-crown): "siege" | "occupation" | "battle" | "colonists" (crown/devScenario.ts). */
-  scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace" | "siege" | "occupation" | "battle" | "colonists";
+  scenario: "rulerDeath" | "realmSplit" | "realmFall" | "aiPeace" | "siege" | "occupation" | "battle" | "colonists"
+    // M2b (sim-crown)
+    | "lume" | "prophecy" | "divine" | "mandato" | "hero" | "semideus" | "hunt" | "tame" | "reliquary" | "oath";
   targetId?: number;
   terms?: "white" | "cede";
 }

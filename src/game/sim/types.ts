@@ -595,7 +595,25 @@ export type ChronicleEventType =
   /** Colonists founded an aldeia for their realm. */
   | "colonyFounded"
   /** A Prodígio was worked (Tormenta, Tremor). */
-  | "prodigy";
+  | "prodigy"
+  // ---- M2b "o Lume" (sim-lume) ----
+  /** A Profecia was spoken (the vision's own category: war / omen / succession…). */
+  | "prophecy"
+  /** A hero rose from an army's deeds. */
+  | "heroBorn"
+  /** A hero died (a Semideus leaves a tomb). */
+  | "heroDied"
+  /** A Rascunho was hunted or tamed (or the attempt failed). */
+  | "rascunhoHunt"
+  /** A Relicário was raised in a cidade. */
+  | "reliquaryBuilt"
+  // ---- M2b crown (sim-crown) ----
+  /** A ruler proclaimed himself Rei-Nume. */
+  | "reiNume"
+  /** The Mandato at a succession: granted, sought at the Nascente, renounced or lost. */
+  | "mandato"
+  /** The Juramento do Silêncio (Year 0). */
+  | "oath";
 
 export type CauseKind =
   | "overpopulation"
@@ -838,6 +856,10 @@ export interface SimSnapshot {
   realm?: RealmEconomy | null;
   /** The player's dynasty (null = M1 spectator mode / not chosen). */
   dynasty?: DynastyInfo | null;
+  /** M2b "o Lume" (sim-lume): heroes, tombs, Relicários, Rascunho fates, the player's visions. Null before a dynasty. */
+  lume?: import("./lume/types").LumeSnapshot | null;
+  /** M2b: Lume events since the previous snapshot (vision / hunt / heroBorn / heroDied / reliquaryBuilt). */
+  lumeEvents?: import("./lume").LumeEvent[];
 }
 
 /** Static world info sent once with "ready". */

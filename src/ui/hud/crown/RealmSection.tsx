@@ -36,6 +36,7 @@ import { attachCrown, useCrownData, useCrownView } from "./crownStore";
 import { ageYears, fmtDelta, fmtK, rulerTitle } from "./format";
 import { Envoy } from "./PeaceAnswer";
 import { MAX_LISTED, marchNeighbours, marchText, reachDays } from "./marchNeighbours";
+import { ReliquaryChip } from "./LumeSheets";
 import styles from "./RealmSection.module.css";
 
 export interface RealmSectionProps {
@@ -202,6 +203,7 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
                         {FOCUS_LABEL[k]}
                       </button>
                     ))}
+                    <ReliquaryChip bus={bus} store={store} settlementId={c.id} stage={c.stage} className={styles.chip} />
                     {(c.stage >= 1 || store.fake) && (
                       <button
                         type="button"

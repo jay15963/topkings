@@ -3,12 +3,14 @@
  *  - Veios: slim flowing gold threads (fixed km width) draped on the terrain with travelling motes (veios.ts)
  *  - Nascentes: six procedural monument types at FIXED world size, particles, Atlas medallions (monuments.ts, fx.ts)
  *  - Véu aurora: open crossing curtains of additive sky light over each Véu (aurora.ts)
+ *  - M2b crown marks: prophecy brush, Semideus tombs, Relicários, Rascunho hunt fx (crownMarks.ts)
  *  - lumeFootprints(): CPU list of monument footprints for other layers to keep clear (footprints.ts)
  * All motion runs on uAnimTime (freezes on pause, slows under reduced motion); emissive values exceed 1 for bloom.
  */
 import * as THREE from "three";
 import type { FrameInfo, LayerContext, LayerFactory, RenderLayer } from "../core/contract";
 import { VeuAurora } from "./aurora";
+import { LumeCrownMarks } from "./crownMarks";
 import { LumeFx } from "./fx";
 import { Monuments } from "./monuments";
 import { VeiosMesh } from "./veios";
@@ -26,7 +28,12 @@ class LumeLayer implements RenderLayer {
     this.add(new Monuments(ctx.assets, uniforms));
     this.add(new VeuAurora(ctx.assets.nascentes, uniforms));
     this.add(new LumeFx(ctx.assets.nascentes, uniforms));
+    // M2b: prophecy brush, Semideus tombs, Relicários, Rascunho hunt fx
+    this.crown = new LumeCrownMarks(ctx);
+    this.add(this.crown);
   }
+
+  private crown: LumeCrownMarks;
 
   private add(p: { mesh: THREE.Object3D; dispose(): void }): void {
     this.parts.push(p);
@@ -34,7 +41,7 @@ class LumeLayer implements RenderLayer {
   }
 
   update(f: FrameInfo): void {
-    void f;
+    this.crown.update(f);
   }
 
   dispose(): void {

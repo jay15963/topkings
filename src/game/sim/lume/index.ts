@@ -188,6 +188,17 @@ export function createLume(deps: LumeDeps): LumeApi {
 
   const rngFor = (label: string, a: number, b: number, c = 0): Rng => createRng(mixSeed(deps.seed, "lume", label, a, b, c));
 
+  const isEmpty = (): boolean =>
+    s.nextHeroId === 1 &&
+    s.nextVisionId === 1 &&
+    s.nextReliquaryId === 1 &&
+    !s.armyDeeds.length &&
+    !s.prophecyReady.length &&
+    !s.exposedUntil.length &&
+    !s.fates.length &&
+    !s.legado.length &&
+    !s.tombs.length;
+
   const heroOfArmy = (armyId: ArmyId): HeroInfo | null => {
     if (armyId === 0) return null;
     for (const h of s.heroes) if (h.alive && h.armyId === armyId) return h;
@@ -565,6 +576,9 @@ export function createLume(deps: LumeDeps): LumeApi {
       };
     },
     checksum(h) {
+      // Untouched module (spectator, or no Lume act yet): fold nothing, so M1/M2a-1 checksums and
+      // older checkpoints stay bit-identical.
+      if (isEmpty()) return h;
       h = fnvWord(h, s.nextHeroId);
       h = fnvWord(h, s.nextVisionId);
       h = fnvWord(h, s.nextReliquaryId);

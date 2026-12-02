@@ -9,9 +9,14 @@ import * as THREE from "three";
 import { LUME_GLSL, LUME_TAIL } from "../lume/glsl";
 import { ARMY_GLSL } from "./shaders";
 
-export const PROP = { tent: 0, cart: 1, boat: 2 } as const;
+export const PROP = { tent: 0, cart: 1, boat: 2, wolves: 3, colosso: 4, serpe: 5, standard: 6 } as const;
 /** Part codes inside the kit (fragment colouring). */
-const P = { canvas: 0, roof: 1, wood: 2, pennant: 3, hull: 4, deck: 5, sail: 6, wheel: 7, ox: 8, horn: 9, cover: 10 } as const;
+const P = {
+  canvas: 0, roof: 1, wood: 2, pennant: 3, hull: 4, deck: 5, sail: 6, wheel: 7, ox: 8, horn: 9, cover: 10,
+  // M2b: tamed Rascunhos (hide/stone, swinging limbs with aUv = (phase, hip y), glowing eyes, Lume seams,
+  // the realm's harness) and the hero standard (gold-trimmed banner, gold finial)
+  beast: 11, limb: 12, eye: 13, gold: 14, banner: 15, seam: 16, harness: 17,
+} as const;
 
 class KitBuilder {
   pos: number[] = [];
@@ -43,7 +48,17 @@ class KitBuilder {
     this.tri(a, c, d, prop, part, u[0], u[2], u[3]);
   }
 
-  box(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, prop: number, part: number): void {
+  box(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, prop: number, part: number, uv?: number[]): void {
+    if (uv) {
+      const u = [uv, uv, uv, uv];
+      const x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2;
+      this.quad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], prop, part, u);
+      this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], prop, part, u);
+      this.quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], prop, part, u);
+      this.quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], prop, part, u);
+      this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], prop, part, u);
+      return;
+    }
     const x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2;
     this.quad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], prop, part); // top
     this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], prop, part); // +z
@@ -159,6 +174,86 @@ export function buildPropKit(): THREE.BufferGeometry {
     k.quad([-sx, 0.86, -0.06], [sx, 0.86, -0.06], [sx, 0.34, -0.06], [-sx, 0.34, -0.06], PROP.boat, P.sail, [[0, 1], [1, 1], [1, 0], [0, 0]]);
     k.quad([sx, 0.86, -0.06], [-sx, 0.86, -0.06], [-sx, 0.34, -0.06], [sx, 0.34, -0.06], PROP.boat, P.sail, [[1, 1], [0, 1], [0, 0], [1, 0]]);
   }
+  // ---- tamed Lobos-Tormenta: a pack of three storm wolves (forward = −z)
+  {
+    const wolf = (ox: number, oz: number, s: number, ph: number) => {
+      const W = PROP.wolves;
+      const b = (x: number, y: number, z: number, sx: number, sy: number, sz: number, part: number, uv: number[] = [ph, 0]) =>
+        k.box(ox + x * s, y * s, oz + z * s, sx * s, sy * s, sz * s, W, part, uv);
+      b(0, 0.24, 0.02, 0.13, 0.12, 0.34, P.beast); // body
+      b(0, 0.27, -0.12, 0.16, 0.15, 0.14, P.beast); // ruff
+      b(0, 0.25, -0.13, 0.165, 0.035, 0.1, P.harness); // the realm's collar
+      b(0, 0.31, -0.24, 0.1, 0.1, 0.11, P.beast); // head
+      b(0, 0.28, -0.32, 0.055, 0.05, 0.09, P.beast); // snout
+      b(-0.03, 0.385, -0.22, 0.03, 0.06, 0.025, P.beast); // ears
+      b(0.03, 0.385, -0.22, 0.03, 0.06, 0.025, P.beast);
+      b(-0.028, 0.325, -0.296, 0.022, 0.018, 0.012, P.eye);
+      b(0.028, 0.325, -0.296, 0.022, 0.018, 0.012, P.eye);
+      b(0, 0.27, 0.24, 0.035, 0.035, 0.16, P.limb, [ph + 0.5, -1]); // tail (wags)
+      for (const [lx, lz, lp] of [[-0.045, -0.1, 0], [0.045, -0.1, 0.5], [-0.045, 0.13, 0.5], [0.045, 0.13, 0]]) {
+        b(lx, 0.1, lz, 0.035, 0.19, 0.04, P.limb, [ph + lp, 0.19 * s]);
+      }
+    };
+    wolf(0, -0.2, 1.05, 0);
+    wolf(-0.24, 0.16, 0.9, 0.31);
+    wolf(0.24, 0.12, 0.92, 0.67);
+  }
+  // ---- tamed Colosso de Basalto: a stone giant striding on the base
+  {
+    const C = PROP.colosso;
+    const b = (x: number, y: number, z: number, sx: number, sy: number, sz: number, part: number, uv: number[] = [0, 0]) => k.box(x, y, z, sx, sy, sz, C, part, uv);
+    b(-0.1, 0.17, 0, 0.13, 0.34, 0.15, P.limb, [0, 0.34]); // legs (hip at 0.34)
+    b(0.1, 0.17, 0, 0.13, 0.34, 0.15, P.limb, [0.5, 0.34]);
+    b(0, 0.38, 0, 0.32, 0.1, 0.2, P.beast); // hips
+    b(0, 0.56, 0, 0.3, 0.26, 0.2, P.beast); // torso
+    b(0, 0.46, -0.105, 0.28, 0.035, 0.01, P.harness); // the realm's girdle
+    b(0, 0.6, -0.102, 0.025, 0.2, 0.01, P.seam); // Lume seams through the chest
+    b(-0.06, 0.56, -0.102, 0.1, 0.02, 0.01, P.seam);
+    b(0.05, 0.64, -0.102, 0.08, 0.02, 0.01, P.seam);
+    b(-0.25, 0.66, 0, 0.16, 0.14, 0.18, P.beast); // shoulder boulders
+    b(0.25, 0.66, 0, 0.16, 0.14, 0.18, P.beast);
+    b(-0.27, 0.45, 0, 0.11, 0.36, 0.12, P.limb, [0.5, 0.64]); // arms (shoulder at 0.64)
+    b(0.27, 0.45, 0, 0.11, 0.36, 0.12, P.limb, [0, 0.64]);
+    b(-0.27, 0.25, -0.01, 0.15, 0.1, 0.15, P.limb, [0.5, 0.64]); // fists
+    b(0.27, 0.25, -0.01, 0.15, 0.1, 0.15, P.limb, [0, 0.64]);
+    b(0, 0.77, -0.02, 0.14, 0.13, 0.13, P.beast); // head
+    b(-0.035, 0.785, -0.087, 0.035, 0.02, 0.01, P.eye);
+    b(0.035, 0.785, -0.087, 0.035, 0.02, 0.01, P.eye);
+  }
+  // ---- any other tamed Rascunho: a serpent arching through the base (aUv.x = 0 head .. 1 tail)
+  {
+    const S = PROP.serpe;
+    const n = 9;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1);
+      const r = 0.11 * (1 - t * 0.65);
+      k.box(0, 0.12 + r * 0.5, -0.36 + t * 0.78, r * 1.3, r * 1.2, 0.1, S, i === 2 ? P.harness : P.beast, [t, 0]);
+    }
+    k.box(0, 0.2, -0.45, 0.13, 0.1, 0.13, S, P.beast, [0, 0]);
+    k.box(-0.04, 0.23, -0.5, 0.025, 0.02, 0.02, S, P.eye, [0, 0]);
+    k.box(0.04, 0.23, -0.5, 0.025, 0.02, 0.02, S, P.eye, [0, 0]);
+  }
+  // ---- hero standard: a tall pole, a crossbar, a swallow-tailed banner trimmed in gold, a gold finial
+  {
+    const H = PROP.standard;
+    k.box(0, 0.62, 0, 0.026, 1.24, 0.026, H, P.wood);
+    k.box(0, 1.15, 0, 0.36, 0.022, 0.022, H, P.gold);
+    k.box(-0.18, 1.15, 0, 0.035, 0.035, 0.035, H, P.gold);
+    k.box(0.18, 1.15, 0, 0.035, 0.035, 0.035, H, P.gold);
+    k.box(0, 1.27, 0, 0.05, 0.05, 0.05, H, P.gold);
+    k.tri([-0.035, 1.27, 0], [0.035, 1.27, 0], [0, 1.36, 0], H, P.gold);
+    k.tri([0, 1.27, -0.035], [0, 1.27, 0.035], [0, 1.36, 0], H, P.gold);
+    // the banner, subdivided so it can ripple
+    const nx = 4, ny = 6, x0 = -0.17, x1 = 0.17, yt = 1.135, yb = 0.6;
+    for (let i = 0; i < nx; i++) {
+      for (let j = 0; j < ny; j++) {
+        const u0 = i / nx, u1 = (i + 1) / nx, v0 = 1 - j / ny, v1 = 1 - (j + 1) / ny;
+        const X = (u: number) => x0 + (x1 - x0) * u;
+        const Y = (v: number) => yb + (yt - yb) * v;
+        k.quad([X(u0), Y(v0), 0.016], [X(u1), Y(v0), 0.016], [X(u1), Y(v1), 0.016], [X(u0), Y(v1), 0.016], H, P.banner, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+      }
+    }
+  }
   return k.build();
 }
 
@@ -183,11 +278,12 @@ void main() {
   float t = uAnimTime + iC.x * 23.0;
   float march = iC.z;
   float prop = iB.w;
-  if (aPart == ${P.pennant}.0 || (prop > 1.5 && aPart == ${P.sail}.0)) {
+  bool isBoat = prop > 1.5 && prop < 2.5;
+  if (aPart == ${P.pennant}.0 || (isBoat && aPart == ${P.sail}.0)) {
     // cloth in the wind
     float u = aUv.x;
     float w = sin(t * 5.0 - u * 6.0) * 0.6 + sin(t * 3.1 - u * 3.0 + aUv.y * 2.0) * 0.4;
-    if (prop > 1.5) p.z -= (0.06 + 0.04 * uWind.z) * sin(aUv.x * 3.14159) * sin(aUv.y * 3.14159) * (1.0 + 0.15 * w);
+    if (isBoat) p.z -= (0.06 + 0.04 * uWind.z) * sin(aUv.x * 3.14159) * sin(aUv.y * 3.14159) * (1.0 + 0.15 * w);
     else p.z += w * u * 0.04;
   }
   if (prop > 0.5 && prop < 1.5) {
@@ -195,7 +291,33 @@ void main() {
     p.y += abs(sin(t * 6.0)) * 0.012 * march;
     if (aPart == ${P.ox}.0 && p.z < -0.58) p.y += sin(t * 6.0) * 0.012 * march;
   }
-  if (prop > 1.5) {
+  if (prop > 2.5 && prop < 5.5) {
+    // tamed Rascunhos: limbs swing about their hip (aUv.y), bodies bob, idle breathing
+    float fast = prop < 3.5 ? 9.0 : (prop < 4.5 ? 2.6 : 3.2);
+    float m = max(march, 0.12);
+    float ph = t * fast + aUv.x * 6.2832;
+    if (prop < 4.5) {
+      if (aPart == ${P.limb}.0) {
+        if (aUv.y < 0.0) p.x += sin(t * 7.0 + aUv.x * 6.2832) * 0.05 * (p.z - 0.18); // tail wag
+        else p.z += sin(ph) * (aUv.y - p.y) * (prop < 3.5 ? 0.9 : 0.55) * m;
+      }
+      p.y += abs(sin(ph)) * (prop < 3.5 ? 0.02 : 0.012) * march;
+      p.y *= 1.0 + sin(t * 1.6 + aUv.x * 4.0) * 0.012;
+      if (prop > 3.5) p.x += sin(t * fast) * 0.03 * p.y * m; // the giant's lumbering sway
+    } else {
+      // the serpent undulates and rears its head
+      p.x += sin(t * 3.2 - aUv.x * 7.0) * 0.07 * (0.4 + aUv.x);
+      p.y += max(0.0, sin(t * 2.0 - aUv.x * 5.0)) * 0.06 * (1.0 - aUv.x) + (1.0 - aUv.x) * 0.06;
+    }
+  }
+  if (prop > 5.5 && aPart == ${P.banner}.0) {
+    // the hero's banner ripples from the crossbar down
+    float d = 1.0 - aUv.y;
+    float w = sin(t * 4.2 - aUv.y * 5.0 + aUv.x * 2.0) * 0.6 + sin(t * 2.7 - aUv.x * 4.0) * 0.4;
+    p.z += w * d * (0.05 + 0.03 * uWind.z);
+    p.x += sin(t * 1.3) * d * 0.02;
+  }
+  if (isBoat) {
     // the boat rides the swell: pitch and roll
     float pitch = sin(t * 1.3) * 0.05 + sin(t * 2.1) * 0.02;
     float roll = sin(t * 1.7 + 1.0) * 0.06;
@@ -249,7 +371,49 @@ void main() {
   vec3 gold = armyC(236., 186., 84.);
   vec3 col;
   float glow = 0.0;
-  if (part < 0.5) {
+  vec3 emit = vec3(0.0);
+  if (part > 10.5) {
+    vec3 lume = armyC(150., 226., 255.);
+    if (vInfo.y > 5.5) {
+      // hero standard: realm-coloured banner, gold trim, a gold crown, swallowtail
+      vec2 q = vUv;
+      float cut = 0.24 * (1.0 - 2.0 * abs(q.x - 0.5));
+      if (part > 14.5 && q.y < cut) discard;
+      if (part < 14.5) {
+        col = gold;
+        emit = gold * (0.25 + 0.2 * sin(uAnimTime * 2.0 + seed * 9.0));
+      } else {
+        col = vCiv * (0.85 + 0.15 * q.y);
+        float trim = step(min(min(q.x, 1.0 - q.x), 1.0 - q.y), 0.09) + step(q.y - cut, 0.06);
+        // the crown: a band and three points, centred
+        vec2 c = q - vec2(0.5, 0.56);
+        float band = step(abs(c.x), 0.2) * step(abs(c.y + 0.06), 0.04);
+        float pts = step(abs(c.x), 0.2) * step(-0.02, c.y) * step(c.y, 0.14 - abs(fract((c.x + 0.2) * 2.5) - 0.5) * 0.36);
+        float crown = max(band, pts);
+        col = mix(col, gold, clamp(max(trim, crown), 0.0, 1.0));
+        float sweep = smoothstep(0.08, 0.0, abs(fract(uAnimTime * 0.25 + seed) * 1.6 - 0.3 - q.x - q.y * 0.4));
+        emit = gold * (max(trim, crown) * 0.18 + sweep * 0.35 * max(trim, crown));
+      }
+    } else {
+      // a tamed Rascunho: half-painted (gesso below, colour above), Lume in the eyes and seams
+      float isStone = step(3.5, vInfo.y) * step(vInfo.y, 4.5);
+      vec3 hide = mix(armyC(96., 104., 120.), armyC(170., 178., 190.), smoothstep(0.15, 0.4, vLocal.y));
+      if (vInfo.y > 4.5) hide = mix(armyC(46., 92., 96.), armyC(120., 170., 150.), fract(vLocal.z * 12.0) * 0.5 + 0.25);
+      vec3 stone = mix(armyC(96., 100., 116.), armyC(132., 134., 146.), 0.5 + 0.5 * sin(vLocal.x * 23.0 + vLocal.y * 17.0 + vLocal.z * 11.0));
+      vec3 body = mix(hide, stone, isStone);
+      float paint = smoothstep(0.02, 0.2, vLocal.y + 0.06 * sin(vLocal.x * 40.0 + vLocal.z * 30.0));
+      col = mix(armyC(232., 222., 200.), body, paint);
+      if (part > 16.5) col = mix(vCiv, gold, step(0.8, fract(vLocal.x * 14.0)) * 0.6);
+      float pulse = 0.75 + 0.25 * sin(uAnimTime * 3.0 + seed * 11.0);
+      if (part > 12.5 && part < 13.5) { col = lume; emit = lume * 1.6 * pulse; }
+      if (part > 15.5 && part < 16.5) { col = lume; emit = lume * 1.1 * pulse; }
+      // storm streaks crackling along the wolves' flanks
+      if (vInfo.y < 3.5 && part < 12.5) {
+        float st = step(0.93, fract(vLocal.z * 8.0 + vLocal.y * 5.0 - uAnimTime * 1.7 + seed * 3.0));
+        emit += lume * st * 0.5 * paint;
+      }
+    }
+  } else if (part < 0.5) {
     // tent wall: canvas with a dark door flap and a hem
     col = canvas * mix(0.82, 1.0, vUv.y);
     float door = step(abs(fract(vUv.x * 8.0 + seed * 3.0) - 0.5), 0.12) * step(vUv.y, 0.8) * step(0.5, fract(seed * 7.7 + floor(vUv.x * 8.0) * 0.37));
@@ -299,6 +463,7 @@ void main() {
   float night = 1.0 - day;
   // tents glow from the lanterns inside at night (bloom picks it up)
   if (part < 0.5) c += armyC(255., 170., 90.) * glow * night * 1.6;
+  c += emit * (0.6 + 0.6 * night);
   c *= mix(vec3(1.0), ARMY_FOG_SHADE, gessoAt(vLL));
   gl_FragColor = vec4(c, 1.0);
   ${LUME_TAIL}

@@ -16,6 +16,7 @@ import { EventGlyph } from "./eventGlyphs";
 import { prefersReducedMotion } from "./hudStore";
 import { attachSimHud, fmtInt, fmtYear, useSimState } from "./simHud";
 import { attachCrown, useCrownData } from "./crown/crownStore";
+import { OathScreen } from "./crown/LumeSheets";
 import styles from "./Year0Screen.module.css";
 
 export interface Year0ScreenProps {
@@ -130,6 +131,8 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
   useCrownData(crown);
   const dynastyExtinct = crown.data.dynasty?.status === "extinct";
   const extinctRef = useRef(false);
+  /** M2b Juramento do Silêncio: a ruling dynasty swears before the Legado unrolls. */
+  const [oath, setOath] = useState(false);
 
   const loadLegacy = (lineageId: number, polityId: number) => {
     if (lineageId) {
@@ -184,9 +187,11 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
             if (r.kind === "polity" && r.detail?.nume) setNume(r.detail.nume.fullName);
           });
         setOpen(true);
-        bus.emit("sfx", { name: "open" });
+        const dy = crown.data.dynasty;
+        if (dy && dy.status === "ruling" && !dy.oath) setOath(true);
+        else bus.emit("sfx", { name: "open" });
       }),
-    [bus, sim, store],
+    [bus, sim, store, crown],
   );
 
   const lineage = store.follow.lineageId;
@@ -223,6 +228,18 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
   }, [nume, lineage, store.events]);
 
   if (!open) return null;
+
+  if (oath)
+    return (
+      <OathScreen
+        bus={bus}
+        store={crown}
+        onDone={() => {
+          setOath(false);
+          bus.emit("sfx", { name: "open" });
+        }}
+      />
+    );
 
   if (hidden) {
     return (

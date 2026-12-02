@@ -34,6 +34,7 @@ import CrownMoments from "./CrownMoments";
 import PeaceAnswer from "./PeaceAnswer";
 import AudioReadout, { audioReadoutRequested } from "./AudioReadout";
 import { ColonistBar, SiegeCard, WarsButton, WarsPanel } from "./WarSheets";
+import { DivineCeremony, HuntBar, LumeButton, LumeCards, LumePanel, MandateCard, useLumeDemo } from "./LumeSheets";
 
 export interface CrownHudProps {
   bus: Bus;
@@ -88,6 +89,7 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
   // Client-only component (the game loads with ssr: false): the URL is readable at first render.
   const [audioDebug] = useState(audioReadoutRequested);
   useCrownView(store);
+  useLumeDemo(bus, store);
 
   // Dev handle: window.__topkings.crown (stripped in production).
   useEffect(() => exposeDebugHandle({ crown: store }), [store]);
@@ -284,6 +286,7 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
         else if (store.followPick) store.setFollowPick(false);
         else if (store.prodigyAim) store.setProdigyAim(null);
         else if (store.siegeOpen) store.setSiegeOpen(0);
+        else if (store.lumeCards.length) store.popLumeCard();
         else if (store.battleOpen) store.closeBattle();
         else if (store.preview) store.clearPreview();
         else if (store.selected || store.camp) store.deselect();
@@ -391,6 +394,12 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <WarsPanel bus={bus} store={store} />
       <SiegeCard bus={bus} store={store} />
       <ColonistBar bus={bus} store={store} />
+      <LumeButton bus={bus} store={store} />
+      <LumePanel bus={bus} store={store} />
+      <HuntBar bus={bus} store={store} />
+      <MandateCard bus={bus} store={store} />
+      <LumeCards bus={bus} store={store} />
+      <DivineCeremony bus={bus} store={store} />
       {audioDebug && <AudioReadout />}
     </>
   );

@@ -38,6 +38,7 @@ import {
   type SimStatic,
   type SimWorldApi,
   type SocietyApi,
+  type SocietyBridge,
   type TerrainClass,
   type TransferFx,
   type WarAlert,
@@ -57,6 +58,7 @@ import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
 import { createWar } from "./war";
 import { createCrown, type CrownImpl } from "./crown";
+import { createLume, isLumeOrder, type LumeApi, type LumeArmyView, type LumeEvent, type KnownIntent, type LumeRascunhoView } from "./lume";
 import { WAR_REACH_DAYS } from "./crown/reach";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
 import { CheckpointError, checkCheckpoint, checkpointSteps, readCheckpoint, writeCheckpoint, type CheckpointParts } from "./save/checkpoint";
@@ -154,6 +156,10 @@ export class Simulation {
   /** M2a: the military + economy machine (sim-war) and the will (sim-crown). */
   readonly war: WarApi;
   readonly crown: CrownImpl;
+  /** M2b "o Lume" (sim-lume): Profecia, heroes, Rascunho hunt/tame, Relicários. */
+  readonly lume: LumeApi;
+  /** Lume events since the last snapshot (view state). */
+  private pendingLume: LumeEvent[] = [];
 
   /** Events / transfers drained from the society since the last snapshot. */
   private pendingEvents: ChronicleEvent[] = [];
@@ -234,6 +240,8 @@ export class Simulation {
     this.war = createWar({ world, field, society: this.society, bridge, diplomacy });
     this.crown = createCrown({ world, field, society: this.society, bridge, war: this.war });
     crownRef = this.crown;
+    this.lume = this.createLumeModule(bridge);
+    this.crown.attachLume(this.lume); // M2b: AI heroes + dev scenarios (sim-crown)
     if (opts.bot) this.crown.setBot(true);
     if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
     this.fog = createFogTracker(grid);
@@ -318,6 +326,7 @@ export class Simulation {
     while (this.replayAt < this.replay.length && this.replay[this.replayAt].beforeDay <= d) {
       const r = this.replay[this.replayAt++];
       this.crown.submit({ seq: r.seq, order: r.order }, r.beforeDay);
+      this.drainLume(r.beforeDay);
     }
     s.daily(d);
     if (prof) {
@@ -370,8 +379,11 @@ export class Simulation {
       s.yearly(d);
       this.war.yearly(d);
       this.crown.yearly(d);
+      this.lume.yearly(d);
+      this.drainLume(d);
       // M2a modules fold after the society (the no-op stubs return h unchanged: M1 checksums hold).
-      const h = this.crown.checksum(this.war.checksum(s.checksum(this.field.checksum(FNV_OFFSET)))) >>> 0;
+      // M2b: the lume module folds nothing while it is untouched (spectator stays bit-identical).
+      const h = this.lume.checksum(this.crown.checksum(this.war.checksum(s.checksum(this.field.checksum(FNV_OFFSET))))) >>> 0;
       this.lastChecksum = h;
       if (prof) prof.yearly.push(this.now() - t0);
       this.yearsSinceSnapshot++;
@@ -385,6 +397,8 @@ export class Simulation {
     if (this.crown.takeDecisionHalt() && this.crown.playerPolity) this.halt(d, 0);
     // M2a: the headless bot's orders of today are applied (logged) before tomorrow, like a replay.
     if (this.crown.bot) this.crown.flushBot(d + 1);
+    // M2b: deeds recorded by the war module during the day (and the bot's orders) reach the Chronicle today.
+    this.drainLume(d);
     if (this.crown.playerPolity) this.daysSinceSnapshot++;
     this.day = d;
   }
@@ -432,8 +446,10 @@ export class Simulation {
    * sim sits on a whole day): it takes effect before day `day + 1` and is recorded for replays.
    */
   submitOrder(env: OrderEnvelope): OrderResult {
-    if (this.ended) return { seq: env.seq, ok: false, reason: "ended", beforeDay: this.day + 1 };
+    // M2b: the Juramento do Silêncio is sworn during the Year-0 sequence, after the last day.
+    if (this.ended && env.order.kind !== "swearOath") return { seq: env.seq, ok: false, reason: "ended", beforeDay: this.day + 1 };
     const r = this.crown.submit(env, this.day + 1);
+    this.drainLume(this.day + 1);
     if (r.ok) this.urgent = true; // show the effect right away (even while paused)
     return r;
   }
@@ -462,18 +478,19 @@ export class Simulation {
       society: (this.society as { codec?: StateCodec }).codec,
       war: this.war.codec,
       crown: this.crown.codec,
+      lume: this.lume.codec,
     };
   }
 
   /** The sim checksum right now (the yearly fold, at any day boundary): checkpoint validation. */
   stateChecksum(): number {
-    return this.crown.checksum(this.war.checksum(this.society.checksum(this.field.checksum(FNV_OFFSET)))) >>> 0;
+    return this.lume.checksum(this.crown.checksum(this.war.checksum(this.society.checksum(this.field.checksum(FNV_OFFSET))))) >>> 0;
   }
 
   /** True when every stateful module can be saved (else checkpoint() throws "unsupported"). */
   get canCheckpoint(): boolean {
     const c = this.codecs();
-    return !!(c.field && c.society && c.war && c.crown);
+    return !!(c.field && c.society && c.war && c.crown && c.lume);
   }
 
   /**
@@ -506,6 +523,7 @@ export class Simulation {
     const society = this.society;
     const war = this.war;
     const crown = this.crown;
+    const lume = this.lume;
     const parts = (checksum: number): CheckpointParts => ({
       seed: this.seedText,
       protocol: SIM_PROTOCOL_VERSION,
@@ -527,7 +545,7 @@ export class Simulation {
       yield;
       h = war.checksum(h);
       yield;
-      const checksum = crown.checksum(h) >>> 0;
+      const checksum = lume.checksum(crown.checksum(h)) >>> 0;
       yield true;
       return yield* checkpointSteps(parts(checksum), log);
     }
@@ -836,7 +854,146 @@ export class Simulation {
       occupation,
       realm: player ? this.realmView(player) : null,
       dynasty: crown.dynasty(),
+      ...this.lumeSnapshot(player),
     };
+  }
+
+  // ---- M2b "o Lume" (sim-lume) ----
+
+  /** Lume view for the player's realm (null in spectator mode) + the events since the last snapshot. */
+  private lumeSnapshot(player: PolityId): Partial<SimSnapshot> {
+    const ev = this.pendingLume;
+    this.pendingLume = [];
+    return { lume: player ? this.lume.snapshot(player, this.day) : null, lumeEvents: ev };
+  }
+
+  /**
+   * Lume events → Chronicle (bridge.emitEvent) + the snapshot queue. Called right after every order
+   * (live, replayed, bot), after lume.yearly and at the end of each day, so a checkpoint never holds
+   * undrained events (the codec does not save them) and replays emit at the same points.
+   */
+  private drainLume(day: number): void {
+    const ev = this.lume.drainEvents();
+    if (!ev.length) return;
+    const bridge = this.society.bridge ?? null;
+    const yearAS = START_YEAR_AS - day / DAYS_PER_YEAR;
+    for (const e of ev) {
+      this.pendingLume.push(e);
+      this.urgent = true;
+      if (!bridge) continue;
+      let polity = 0;
+      let lon = 0;
+      let lat = 0;
+      let title = "";
+      let text = "";
+      let type: ChronicleEvent["type"] = "prophecy";
+      let category: ChronicleEvent["category"] = "omen";
+      let importance: ChronicleEvent["importance"] = 2;
+      if (e.type === "vision") {
+        ({ polityId: polity, lon, lat, title, text, category } = e.vision);
+      } else if (e.type === "hunt") {
+        ({ polityId: polity, lon, lat, title, text } = e.result);
+        type = "rascunhoHunt";
+        importance = e.result.success ? 3 : 2;
+      } else if (e.type === "heroBorn") {
+        const h = e.hero;
+        polity = h.polityId;
+        const d = h.deeds[h.deeds.length - 1];
+        lon = d ? d.lon : 0;
+        lat = d ? d.lat : 0;
+        type = "heroBorn";
+        category = "battle";
+        title = `Nasce um herói: ${h.name}, ${h.epithet}`;
+        text = d ? `${d.text}. Seu nome agora corre de boca em boca.` : `${h.name} ergue-se entre os seus.`;
+      } else if (e.type === "heroDied") {
+        const h = e.hero;
+        polity = h.polityId;
+        const d = h.deeds[h.deeds.length - 1];
+        lon = e.tomb ? e.tomb.lon : d ? d.lon : 0;
+        lat = e.tomb ? e.tomb.lat : d ? d.lat : 0;
+        type = "heroDied";
+        category = "succession";
+        importance = h.semideus ? 3 : 2;
+        title = h.semideus ? `${h.name} torna-se Semideus` : `Morre ${h.name}, ${h.epithet}`;
+        text = h.semideus
+          ? `${h.name}, ${h.epithet}, morreu e foi erguido(a) entre os Semideuses. Seu túmulo dourado guarda a memória do reino.`
+          : `${h.name}, ${h.epithet}, morreu. Os feitos ficam na Crônica.`;
+      } else {
+        const r = e.reliquary;
+        polity = r.polityId;
+        lon = r.lon;
+        lat = r.lat;
+        type = "reliquaryBuilt";
+        title = `Ergue-se o ${r.name}`;
+        text = `Um Relicário foi erguido. O Lume guardado ali atravessará o Silêncio.`;
+      }
+      const lineage = polity ? this.society.lineageOf(polity) : 0;
+      bridge.emitEvent({
+        day,
+        yearAS,
+        type,
+        actors: polity ? [polity] : [],
+        actorNames: [],
+        lineages: lineage ? [lineage] : [],
+        place: { lon, lat, name: "" },
+        causes: [],
+        title,
+        text,
+        importance,
+        category,
+      });
+    }
+  }
+
+  /** Wire the lume module to the bridge / war / crown / world through its narrow deps (lume/types.ts LumeDeps). */
+  private createLumeModule(bridge: SocietyBridge | null): LumeApi {
+    // Hooks sim-war / sim-crown / sim-society add for the Lume (optional until they land: the order
+    // that needs a missing one is rejected, never forked).
+    const war = this.war as WarApi & {
+      spendRiqueza?(p: PolityId, amount: number): boolean;
+      armyView?(id: number): LumeArmyView | null;
+      damageArmy?(id: number, lossFrac: number, morale: number, day: number): void;
+      spawnTamedUnit?(p: PolityId, kind: LumeRascunhoView["kind"], lon: number, lat: number, day: number): number;
+    };
+    const crown = this.crown as CrownImpl & { knownIntents?(p: PolityId, day: number): readonly KnownIntent[] };
+    const society = this.society as SocietyApi & { dimNascente?(id: number, delta: number, day: number): void };
+    const grid = this.grid;
+    let rascunhos: Map<number, LumeRascunhoView> | null = null;
+    const lume = createLume({
+      seed: this.seed,
+      lume: (p) => war.economy(p)?.lume ?? 0,
+      spendLume: (p, a) => bridge?.spendLume(p, a) ?? false,
+      riqueza: (p) => war.economy(p)?.riqueza ?? 0,
+      spendRiqueza: (p, a) => (war.spendRiqueza ? war.spendRiqueza(p, a) : false),
+      army: (id) => (war.armyView ? war.armyView(id) : null),
+      damageArmy: (id, loss, morale, day) => war.damageArmy?.(id, loss, morale, day),
+      settlement: (id) => {
+        const v = bridge?.settlement(id);
+        return v ? { id, polityId: v.polityId, stage: v.stage, lon: v.lon, lat: v.lat, name: v.name } : null;
+      },
+      rascunho: (id) => {
+        if (!rascunhos) {
+          rascunhos = new Map();
+          for (const r of this.society.staticInfo().rascunhos)
+            rascunhos.set(r.id, { id: r.id, kind: r.kind, name: r.name, lon: r.lon, lat: r.lat, ermoId: r.ermoId });
+        }
+        return rascunhos.get(id) ?? null;
+      },
+      nascentes: () =>
+        this.society.nascentes().map((n) => {
+          const g = grid.nascentes[n.id];
+          return { id: n.id, lon: g ? g.lon : 0, lat: g ? g.lat : 0, holder: n.holder, live: n.live };
+        }),
+      dimNascente: (id, delta, day) => society.dimNascente?.(id, delta, day),
+      knownIntents: (p, day) => (crown.knownIntents ? crown.knownIntents(p, day) : []),
+      word: bridge ? (p, seed) => bridge.word(p, seed) : undefined,
+      spawnTamedUnit: war.spawnTamedUnit ? (p, kind, lon, lat, day) => war.spawnTamedUnit?.(p, kind, lon, lat, day) ?? 0 : undefined,
+    });
+    // Lume orders ride the crown's single validator (dynasty / notYours / alive) and its replay log:
+    // the crown hands every non-diplomacy order to war.applyOrder, so the Lume ones are routed here.
+    const warApply = war.applyOrder;
+    war.applyOrder = (order, day, source) => (isLumeOrder(order) ? lume.applyOrder(order, day) : warApply(order, day, source));
+    return lume;
   }
 
   /**

@@ -498,7 +498,19 @@ export interface DynastyInfo {
   heirUntil?: number;
   /** M2a-3 "Delegar o reino": the AI runs the realm (toggle via the `delegateRealm` order). */
   realmDelegated?: boolean;
+  /** M2b Rei-Nume (GDD §8): the realm's rulers are proclaimed divine (`proclaimDivine`). Additive (ui-audio). */
+  divine?: boolean;
+  /**
+   * M2b Mandato crisis (M2-SPEC §13.2): the new heir lacks the Mandato. Open until `until` (game day);
+   * `seeking` once "Buscar o Mandato" was chosen (the ruler's army must reach the Nascente). Additive (ui-audio).
+   */
+  mandateCrisis?: { until: number; seeking: boolean; numeName: string; nascenteLon: number; nascenteLat: number } | null;
+  /** M2b Juramento do Silêncio (Year-0 sequence), once sworn. Additive (ui-audio). */
+  oath?: OathChoice | null;
 }
+
+/** M2b Juramento do Silêncio (M2-SPEC §13.6): Lembrar / Aceitar / Amaldiçoar. */
+export type OathChoice = "lembrar" | "aceitar" | "amaldicoar";
 
 // ---------------------------------------------------------------------------------------------
 // Orders (main → worker AND war AI): ONE vocabulary (GDD §0 "IA de guerra com as mesmas ordens")
@@ -542,7 +554,29 @@ export type Order =
   // ---- economy ----
   | { kind: "setFocus"; polityId: PolityId; settlementId: SettlementId; focus: SettlementFocus }
   // ---- M2a-3 "Delegar o reino": the war AI runs the whole realm (strategy, hosts, letters) while the player watches ----
-  | { kind: "delegateRealm"; polityId: PolityId; delegated: boolean };
+  | { kind: "delegateRealm"; polityId: PolityId; delegated: boolean }
+  // ---- M2b "o Lume" (sim-lume, src/game/sim/lume; same shapes as lume/types.ts LumeOrder) ----
+  /** Profecia: 40 Lume, once per 5 years; result arrives as a "vision" (snapshot.lume.visions + notice). */
+  | { kind: "prophecy"; polityId: PolityId }
+  /** Caçar a Rascunho: the army must be idle within 80 km of it. Instant roll; losses on the army. */
+  | { kind: "hunt"; polityId: PolityId; armyId: ArmyId; rascunhoId: number }
+  /** Domar a Rascunho: 40 Lume, same reach; Lobos/Colosso become a unique unit, others the Ermo's guardian. */
+  | { kind: "tame"; polityId: PolityId; armyId: ArmyId; rascunhoId: number }
+  /** Relicário in a cidade (stage ≥ 3): 200 Riqueza + 30 Lume. */
+  | { kind: "buildReliquary"; polityId: PolityId; settlementId: SettlementId }
+  /** Move Lume from the realm's stock into a Relicário (cap 100). */
+  | { kind: "storeLume"; polityId: PolityId; settlementId: SettlementId; amount: number }
+  /** Attach a living hero of the realm to one of its armies. */
+  | { kind: "assignHero"; polityId: PolityId; heroId: number; armyId: ArmyId }
+  // ---- M2b crown (sim-crown; additive, ui-audio): Rei-Nume, Mandato crisis, Juramento do Silêncio ----
+  /** Rei-Nume: needs a Nume, legitimacy ≥ 60, Lume 50 + Autoridade 40. */
+  | { kind: "proclaimDivine"; polityId: PolityId }
+  /** Mandato crisis "Buscar o Mandato": Lume 30; the ruler's army must reach the Nume's Nascente within 1 year. */
+  | { kind: "seekMandate"; polityId: PolityId }
+  /** Mandato crisis "Renunciar à divindade". */
+  | { kind: "renounceDivine"; polityId: PolityId }
+  /** Juramento do Silêncio (Year-0 sequence, before the Legado). */
+  | { kind: "swearOath"; polityId: PolityId; oath: OathChoice };
 
 export type OrderKind = Order["kind"];
 
