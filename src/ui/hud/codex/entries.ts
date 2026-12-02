@@ -907,7 +907,7 @@ const HAND: CodexEntry[] = [
     category: "marinha",
     summary: "Uma hoste a até ~30 km de uma frota sua na costa sobe a bordo; o botão mostra quantos sobem e quantos ficam.",
     body:
-      "Leve a hoste até a costa, a até **~30 km** de uma [[frota]] sua, e use **Embarcar**: o botão mostra \"sobem X · ficam Y\", porque só sobe quem cabe na capacidade de transporte. [[colono|Colonos]] e [[explorador|Exploradores]] também embarcam.\n\nPara **Desembarcar**, aponte um ponto em terra perto da costa: a frota navega até lá e a tropa desce. Quem está a bordo come do [[estoque-frota|estoque]] e afunda junto se o navio [[afundar|afundar]].",
+      "Tropas a pé **não entram no mar sozinhas**: uma rota de terra nunca passa pela água, e um destino do outro lado do mar é recusado. Para atravessar, leve a hoste até a costa, a até **~30 km** de uma [[frota]] sua, e use **Embarcar**: o botão mostra \"sobem X · ficam Y\", porque só sobe quem cabe na capacidade de transporte. [[colono|Colonos]] e [[explorador|Exploradores]] também embarcam.\n\nPara **Desembarcar**, aponte um ponto em terra perto da costa: a frota navega até lá e a tropa desce. Quem está a bordo come do [[estoque-frota|estoque]] e afunda junto se o navio [[afundar|afundar]].",
     aliases: ["embarque", "desembarcar", "desembarque", "transporte", "travessia"],
   },
   {

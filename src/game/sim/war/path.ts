@@ -43,6 +43,11 @@ export const CK_LAKE = 4;
 const PEN_KM_DAY = 20;
 const EMBARK_PEN = EMBARK_DAYS * PEN_KM_DAY;
 const RIVER_PEN_HALF = (RIVER_CROSS_DAYS * PEN_KM_DAY) / 2;
+/**
+ * M2 let land hosts wade into coastal sea on their own ("embark"). Since M5 Passada B the sea is
+ * crossed only aboard a transport fleet (GDD §6c), so coastal sea is closed to the land planner.
+ */
+const LAND_SEA_CROSSING = false;
 /** Cost of coastal sea after embarking. */
 export const SEA_COST = 8;
 export const GLACIER_COST = 90;
@@ -224,7 +229,7 @@ export class PathPlanner {
               kind |= CK_LAKE;
             }
             if (g.river[c] >= BIG_RIVER_RANK) kind |= CK_BIG_RIVER;
-          } else if (g.terrain[c] === TERRAIN.sea && g.coastKm[c] >= -COASTAL_SEA_MAX_KM) {
+          } else if (LAND_SEA_CROSSING && g.terrain[c] === TERRAIN.sea && g.coastKm[c] >= -COASTAL_SEA_MAX_KM) {
             k = SEA_COST;
             kind |= CK_SEA;
           }

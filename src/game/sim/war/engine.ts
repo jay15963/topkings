@@ -3628,7 +3628,7 @@ export class WarEngine {
     if (!this.mayEnter(this.S.polity[s], q.toLon, q.toLat)) return fail("Fronteira fechada: é preciso guerra, aliança ou fronteiras abertas.");
     const r = this.planFor(s, q.toLon, q.toLat, day, false);
     if (typeof r === "string")
-      return fail(r === "openSea" ? "Mar aberto exige navegação" : r === "closedBorder" ? "Fronteira fechada no caminho e sem volta por fora: guerra, aliança ou fronteiras abertas" : "Sem caminho por terra");
+      return fail(r === "openSea" ? "Mar aberto exige navegação" : r === "closedBorder" ? "Fronteira fechada no caminho e sem volta por fora: guerra, aliança ou fronteiras abertas" : "Sem caminho por terra: para atravessar o mar, embarque numa frota");
     return r.plan;
   }
 

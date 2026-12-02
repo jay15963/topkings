@@ -281,7 +281,7 @@ function navyUi(): NavyUi | null {
   return (window as unknown as { __topkingsNavy?: NavyUi }).__topkingsNavy ?? null;
 }
 
-const CLOSED_SEA_RE = /mar fechado|zona mar[ií]tima|closedSea|fronteira fechada|mar aberto/i;
+const CLOSED_SEA_RE = /mar fechado|zona mar[ií]tima|closedSea|fronteira fechada|mar aberto|sem caminho por terra/i;
 const OPEN_SEA_NOTE = "Só pela costa: o Barco a Remo não entra em mar aberto";
 const CLOSED_SEA_NOTE = "Mar fechado: é preciso guerra, aliança, fronteiras abertas ou portos compartilhados";
 
