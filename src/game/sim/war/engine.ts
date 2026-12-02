@@ -135,6 +135,18 @@ const DRAW_RETREAT_MORALE = 0.05;
 const DECIDE_MORALE_GAP = 0.12;
 /** Units below this many men are destroyed. */
 const DEAD_MEN = 100;
+/** Riqueza floor (bankruptcy): monthly upkeep cannot push a realm's treasury below this. */
+const RIQUEZA_FLOOR = -50;
+/** A tamed Rascunho fights as a small, terrible host (quality ×4 of a levy). */
+const TAMED_MEN = 400;
+const TAMED_QUALITY = 4;
+const TAMED_LABEL: Record<string, string> = {
+  serpe: "A Serpe-Abissal domada",
+  colosso: "O Colosso de Basalto domado",
+  vurme: "O Vurme Ígneo domado",
+  lobos: "Os Lobos-Tormenta domados",
+  ilhamar: "A Ilhamar domada",
+};
 const SEEN_KM = 300;
 /** The monthly books are closed over this many days (the shortest month has 30). */
 const ECON_DAYS = 28;
@@ -332,6 +344,8 @@ interface WarState {
   ravaged: Map<number, number>;
   /** Prodígio cooldown per polity: day it is ready again. */
   prodReady: Map<number, number>;
+  /** Last sim day seen by daily() (M2b; absent in older saves). */
+  lastDay?: number;
 }
 
 interface SiegeRec {
@@ -466,6 +480,14 @@ interface MoveScratch {
   arrived: boolean;
 }
 
+/** The narrow slice of the Lume module (src/game/sim/lume) the war calls into. */
+export interface WarLumeHooks {
+  recordBattleWon(armyId: number, polityId: number, ownMen: number, enemyMen: number, day: number, lon: number, lat: number, place: string): unknown;
+  recordDeed(armyId: number, polityId: number, kind: "battle" | "siege" | "city" | "rascunho", day: number, lon: number, lat: number, place: string): unknown;
+  armyGone(armyId: number, day: number, destroyed: boolean): void;
+  heroBonus(armyId: number): { quality: number; morale: number; zocKm: number } | null;
+}
+
 export class WarEngine {
   readonly ctx: WarContext;
   readonly bridge: WarBridge | null;
@@ -489,6 +511,11 @@ export class WarEngine {
   private hUsed = new Int32Array(MAX);
   private hUsedN = 0;
   private mv: MoveScratch = { seg: 0, segKm: 0, routeKm: 0, cell: 0, wait: 0, emb: false, lon: 0, lat: 0, food: 0, days: 0, stoppedByZoc: false, arrived: false };
+  /**
+   * Lume hooks (M2b, wired by Simulation after createLume). Deterministic: every call happens at a
+   * fixed point of the day loop. Null in tests / before wiring (the war plays the same without heroes).
+   */
+  lumeHooks: WarLumeHooks | null = null;
   /** Profile (harness; view only). */
   readonly prof = { playerPlanMs: [] as number[], planWork: 0 };
   now: () => number = () => 0;
@@ -593,6 +620,7 @@ export class WarEngine {
 
   private kill(s: number): void {
     const S = this.S;
+    if (this.lumeHooks && S.kind[s] === 0) this.lumeHooks.armyGone(S.id[s], this.lastDay, S.men[s] < DEAD_MEN);
     S.used[s] = 0;
     this.slotOf.delete(S.id[s]);
     const i = S.order.indexOf(s);
@@ -1330,7 +1358,11 @@ export class WarEngine {
       S.battleSites.set(place, nth);
       name = battleName(place, nth);
     }
-    const mk = (s: number): SideRec => ({ polities: [S.polity[s]], armies: [S.id[s]], menStart: S.men[s], reserves: 0.2 * S.men[s], morale: S.morale[s], losses: 0, committed: false, retreating: false });
+    const heroMorale = (s: number): number => {
+      const hb = this.lumeHooks ? this.lumeHooks.heroBonus(S.id[s]) : null;
+      return hb ? Math.min(1, S.morale[s] + hb.morale) : S.morale[s];
+    };
+    const mk = (s: number): SideRec => ({ polities: [S.polity[s]], armies: [S.id[s]], menStart: S.men[s], reserves: 0.2 * S.men[s], morale: heroMorale(s), losses: 0, committed: false, retreating: false });
     const b: BattleRec = {
       id: S.nextBattleId++,
       warId: this.ctx.diplomacy.warBetween(S.polity[att], S.polity[def]),
@@ -1375,7 +1407,8 @@ export class WarEngine {
     for (const id of sd.armies) {
       const s = this.slot(id);
       if (s < 0) continue;
-      q += S.quality[s] * S.men[s];
+      const hb = this.lumeHooks ? this.lumeHooks.heroBonus(id) : null;
+      q += S.quality[s] * (hb ? 1 + hb.quality : 1) * S.men[s];
       n += S.men[s];
     }
     return n > 0 ? q / n : 1;
@@ -1509,6 +1542,13 @@ export class WarEngine {
         }
       }
       this.tallyBattle(b, w, l);
+      if (this.lumeHooks) {
+        const lMen = l.menStart;
+        for (const id of w.armies) {
+          const s = this.slot(id);
+          if (s >= 0) this.lumeHooks.recordBattleWon(id, S.polity[s], S.men[s], lMen, day, b.lon, b.lat, b.name);
+        }
+      }
     } else {
       // A draw: the side with clearly lower morale steps back home; the other (or both, when even)
       // holds the field in Defender. Neither re-engages on its own: a new contact needs a new order
@@ -2196,6 +2236,12 @@ export class WarEngine {
         }
         this.occupyCell(sg.cell, sg.att);
         b.addLoyalty(sg.sid, -20);
+        if (this.lumeHooks) {
+          for (const id of sg.armies) {
+            const s = this.slot(id);
+            if (s >= 0 && S.polity[s] === sg.att) this.lumeHooks.recordDeed(id, sg.att, "siege", day, sg.lon, sg.lat, sg.name);
+          }
+        }
         b.pushTransfer({ kind: "stamp", day, polityId: sg.att, fromIds: [sg.def], lon: sg.lon, lat: sg.lat, radiusKm: 60, eventId: 0 });
       }
       if (!quiet) {
@@ -2496,24 +2542,16 @@ export class WarEngine {
     const b = this.bridge!;
     const pol = S.polity[s];
     const c = S.cell[s];
-    const owner = this.ctx.field.owner[c];
-    let ok = owner === 0 || owner === pol;
-    if (ok) {
-      const cx = c % SIM_W;
-      const cy = (c / SIM_W) | 0;
-      for (let dy = -2; dy <= 2 && ok; dy++) {
-        const y = cy + dy;
-        if (y < 0 || y >= SIM_H) continue;
-        for (let dx = -2; dx <= 2; dx++) if (b.settlementAt(y * SIM_W + ((cx + dx + SIM_W) % SIM_W))) ok = false;
-      }
-    }
-    const sid = ok ? b.foundSettlement(pol, c, Math.round(S.men[s]), day) : 0;
+    // One rule (society.canFoundAt): the column settles on its cell or the nearest valid cell
+    // within 2; "não podem assentar" only when no cell around can hold a town.
+    const sid = b.foundSettlement(pol, c, Math.round(S.men[s]), day);
     if (!sid) {
       this.alertFor(s, "colonistsArrived", "armyArrived", day, `${S.names[s]} não podem assentar aqui`, "A terra está tomada, perto demais de outra cidade, ou guardada por um Rascunho. Mova os colonos para terra livre.");
       return;
     }
     const st = b.raw(sid);
     const name = st ? st.name : "uma aldeia";
+    if (this.lumeHooks) this.lumeHooks.recordDeed(S.id[s], pol, "city", day, S.lon[s], S.lat[s], name);
     const ev = {
       day,
       yearAS: yearASOf(day),
@@ -2729,7 +2767,24 @@ export class WarEngine {
       this.closeBooks(p, r, cycle, up[p.id]);
     }
     for (const s of S.order) up[S.polity[s]] = 0;
+    // Bankrupt AI realms disband their largest idle host (after the scratch is clean: kill edits S.order).
+    if (this.bankrupt.length) {
+      const list = this.bankrupt;
+      this.bankrupt = [];
+      for (const pol of list) {
+        let best = -1;
+        for (const s of S.order) {
+          if (S.polity[s] !== pol || S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.targetSettlement[s]) continue;
+          if (this.ctx.field.owner[S.cell[s]] !== pol) continue;
+          if (best < 0 || S.men[s] > S.men[best]) best = s;
+        }
+        if (best >= 0) this.disband(pol, S.id[best], this.lastDay);
+      }
+    }
   }
+
+  /** AI realms that hit the Riqueza floor this cycle (disband queue; drained in econStep, never saved across days). */
+  private bankrupt: number[] = [];
 
   /**
    * One realm's month (GDD §6): income over its own settlements (direct fields), Grão, Recrutar
@@ -2778,6 +2833,20 @@ export class WarEngine {
       // "Sem pagamento": the hosts lose heart, the towns grumble.
       if (upkeep > 0) for (const s of S.order) if (S.polity[s] === id) S.morale[s] = Math.max(0, S.morale[s] - 0.05);
       for (let i = 0; i < sl.length; i++) if (sl[i].alive) b.addLoyalty(sl[i].id, -2);
+    }
+    if (r.riqueza < RIQUEZA_FLOOR) {
+      // Bankruptcy: upkeep never digs below the floor. The unpaid hosts lose more heart; an AI realm
+      // sends its largest idle host home, the player is told (and chooses which host to disband).
+      r.riqueza = RIQUEZA_FLOOR;
+      let big = -1;
+      for (const s of S.order) {
+        if (S.polity[s] !== id || S.kind[s] !== 0) continue;
+        S.morale[s] = Math.max(0, S.morale[s] - 0.05);
+        if (big < 0 || S.men[s] > S.men[big]) big = s;
+      }
+      if (id === this.ctx.diplomacy.playerPolity) {
+        if (big >= 0) this.alertFor(big, "starving", "armyArrived", this.lastDay, "O tesouro está vazio", "A Riqueza chegou ao fundo: as hostes servem sem pagamento e perdem o ânimo a cada mês. Dissolva uma hoste ou firme a paz.");
+      } else if (big >= 0) this.bankrupt.push(id);
     }
     r.autoridadeNet = 0.6 + (0.8 * p.legitimacy) / 100 - 0.4 * this.ctx.diplomacy.warsOf(id) - 2 * p.overext;
     r.autoridade = clamp(r.autoridade + r.autoridadeNet, 0, 100);
@@ -3349,7 +3418,13 @@ export class WarEngine {
 
   private heldSeen = new Set<number>();
   /** Last simulated day seen by daily() (warScore is called from crown.monthly, after war.daily). */
-  private lastDay = 0;
+  /** Last sim day the war saw (saved in the state: Lume views / hooks read it identically after a resume). */
+  private get lastDay(): number {
+    return this.S.lastDay ?? 0;
+  }
+  private set lastDay(d: number) {
+    this.S.lastDay = d;
+  }
 
   /**
    * −100..100, attackers positive (docs/M2-SPEC.md §2.8, sim-war tuning for M2a-1):
@@ -3492,6 +3567,67 @@ export class WarEngine {
     for (const b of S.battles) if (!b.ended) out.push(this.battleInfo(b));
     for (const e of S.ended) out.push(e.info);
     return out;
+  }
+
+  // ---- Lume hooks (M2b, sim-lume deps; deterministic, called from orders / the day loop) ----
+
+  /** Spend Riqueza (false and nothing spent when the realm has less). */
+  spendRiqueza(polity: PolityId, amount: number): boolean {
+    if (!(amount >= 0)) return false;
+    const r = this.econOf(polity);
+    if (r.riqueza < amount) return false;
+    r.riqueza -= amount;
+    return true;
+  }
+
+  addRiqueza(polity: PolityId, amount: number): void {
+    if (!Number.isFinite(amount)) return;
+    const r = this.econOf(polity);
+    r.riqueza = Math.max(RIQUEZA_FLOOR, r.riqueza + amount);
+  }
+
+  spendAutoridade(polity: PolityId, amount: number): boolean {
+    if (!(amount >= 0)) return false;
+    const r = this.econOf(polity);
+    if (r.autoridade < amount) return false;
+    r.autoridade -= amount;
+    return true;
+  }
+
+  /** Army view for the Lume (busy = in battle, besieging, retreating or embarked). Hosts only. */
+  armyView(id: number): { id: number; polityId: number; men: number; quality: number; morale: number; lon: number; lat: number; busy: boolean } | null {
+    const s = this.slot(id);
+    if (s < 0) return null;
+    const S = this.S;
+    if (S.kind[s] !== 0) return null;
+    const embarked = this.ctx.world.grid.land[S.cell[s]] < 128;
+    const busy = !!S.battle[s] || !!S.targetSettlement[s] || S.retreatUntil[s] > this.lastDay || embarked;
+    return { id, polityId: S.polity[s], men: S.men[s], quality: S.quality[s], morale: S.morale[s], lon: S.lon[s], lat: S.lat[s], busy };
+  }
+
+  /** Hunt losses / failed taming: men × (1 − lossFrac), morale capped at `morale`. A host left below DEAD_MEN is gone. */
+  damageArmy(id: number, lossFrac: number, morale: number, day: number): void {
+    const s = this.slot(id);
+    if (s < 0) return;
+    const S = this.S;
+    S.men[s] = Math.max(0, S.men[s] * (1 - clamp(lossFrac, 0, 1)));
+    S.morale[s] = Math.min(S.morale[s], clamp(morale, 0, 1));
+    this.lastDay = Math.max(this.lastDay, day);
+    if (S.kind[s] === 0 && S.men[s] < DEAD_MEN && !S.battle[s]) this.kill(s);
+  }
+
+  /** A tamed Rascunho joins the realm as a unique host: few "men", very high quality. Returns its id (0 = no slot). */
+  spawnTamedUnit(polity: PolityId, kind: string, lon: number, lat: number, day: number): number {
+    const b = this.bridge;
+    if (!b || this.S.order.length >= MAX) return 0;
+    if (!this.checkActive()) return 0;
+    const c = simCellOf(wrapLon(lon), lat);
+    const home = b.capitalOf(polity);
+    const label = TAMED_LABEL[kind] ?? "a Fera";
+    const s = this.spawn(0, polity, TAMED_MEN, c, wrapLon(lon), lat, day, home, TAMED_QUALITY, label, 0);
+    if (s < 0) return 0;
+    this.S.drawn[s] = 0;
+    return this.S.id[s];
   }
 
   economy(polity: PolityId): RealmEconomy | null {

@@ -56,7 +56,7 @@ import {
 } from "./world";
 import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
-import { createWar } from "./war";
+import { createWar, type WarLumeHooks } from "./war";
 import { createCrown, type CrownImpl } from "./crown";
 import { createLume, isLumeOrder, type LumeApi, type LumeArmyView, type LumeEvent, type KnownIntent, type LumeRascunhoView } from "./lume";
 import { WAR_REACH_DAYS } from "./crown/reach";
@@ -991,6 +991,9 @@ export class Simulation {
     });
     // Lume orders ride the crown's single validator (dynasty / notYours / alive) and its replay log:
     // the crown hands every non-diplomacy order to war.applyOrder, so the Lume ones are routed here.
+    // sim-war calls back into the Lume (battles won, sieges, colonies, hosts gone, hero bonus).
+    const warEngine = (this.war as WarApi & { engine?: { lumeHooks: WarLumeHooks | null } }).engine;
+    if (warEngine) warEngine.lumeHooks = lume;
     const warApply = war.applyOrder;
     war.applyOrder = (order, day, source) => (isLumeOrder(order) ? lume.applyOrder(order, day) : warApply(order, day, source));
     return lume;

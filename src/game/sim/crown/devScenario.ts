@@ -446,8 +446,17 @@ function lumeScenario(kind: DevScenarioKind, day: number, sh: CrownShared, dyn: 
     case "tame": {
       const lume = m.lume;
       if (!lume || !lume.recordDeed) return { ok: false, reason: "notImplemented" };
-      const army = playerArmy(sh, p, day, m);
+      // Semideus: the realm's EXISTING living hero (lowest id) is the one who rises; it rides its own host
+      // (or, unattached, the realm's largest one). Only with no living hero is one born first.
+      const living = lume.snapshot(p, day).heroes.filter((h) => h.alive && h.polityId === p).sort((x, y) => x.id - y.id);
+      const existing = kind === "semideus" ? (living[0] ?? null) : null;
+      const live = m.armies(day);
+      const army = existing && existing.armyId && live.some((x) => x.id === existing.armyId) ? existing.armyId : playerArmy(sh, p, day, m);
       if (!army) return { ok: false, reason: "invalid" };
+      if (existing && existing.armyId !== army) {
+        const r = lume.applyOrder({ kind: "assignHero", polityId: p, heroId: existing.id, armyId: army }, day);
+        if (!r.ok) return { ok: false, reason: "invalid" };
+      }
       const a = m.armies(day).find((x) => x.id === army);
       const lon = a ? a.lon : place.lon;
       const lat = a ? a.lat : place.lat;

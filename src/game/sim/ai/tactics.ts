@@ -26,14 +26,14 @@ import { readJson, writeJson } from "../save/codec";
 import { yearASOf } from "../crown/shared";
 import type { AiHost } from "./host";
 
-const DEFEND_DAYS = 10;
+const DEFEND_DAYS = 20;
 /**
  * Seek battle (M2a-1 leftover "battles too rare"): a host marches on an enemy field host within this
  * many days when its power is ≥ ATTACK_RATIO × the enemy's (was 15 d / 1.3×: hosts walked past each
  * other to besiege towns and the world saw ~5 battles per 1000 years).
  */
-const ATTACK_DAYS = 25;
-const ATTACK_RATIO = 0.9;
+const ATTACK_DAYS = 40;
+const ATTACK_RATIO = 0.75;
 /** Intercept an invader of own land at this share of its power (home ground, Defender bonus). */
 const INTERCEPT_RATIO = 0.6;
 /** Assault a siege when the walls are down or the garrison has fallen below this share (§6). */

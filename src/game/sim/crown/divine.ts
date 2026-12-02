@@ -21,6 +21,7 @@ export type { OathChoice };
 import { readJson, writeJson } from "../save/codec";
 import { fnvWord } from "../world/math";
 import { kmBetween } from "../society/dmath";
+import { mixSeed, nascenteName } from "../../core/names";
 import type { CrownShared } from "./shared";
 import { yearPhrase } from "./shared";
 
@@ -46,6 +47,8 @@ export interface MandatoRec {
   lon: number;
   lat: number;
   day: number;
+  /** Where the pilgrimage goes, by its real name (the Nume's Nascente, else a held Nascente, else the capital). */
+  place?: string;
 }
 export interface OathRec {
   choice: OathChoice;
@@ -155,24 +158,51 @@ export class Divine {
       this.lose(p, day, "renounce");
       return;
     }
-    const nas = n ? this.sh.ctx.world.grid.nascentes[n.nascenteId] : null;
+    const site = this.pilgrimageSite(p, n ? n.nascenteId : -1, day);
     this.mandato = {
       polityId: p,
       state: "crisis",
       until: day + MANDATO_RULES.answerDays,
-      nascenteId: n ? n.nascenteId : -1,
-      lon: nas ? nas.lon : 0,
-      lat: nas ? nas.lat : 0,
+      nascenteId: site.nascenteId,
+      lon: site.lon,
+      lat: site.lat,
       day,
+      place: site.name,
     };
     this.decisionPending = true;
+  }
+
+  /**
+   * Where the heir's host must go for the Mandato: the Nume's own Nascente; with no real Nume (dead,
+   * forced dev scenario) the realm's brightest held Nascente (ties: lowest id); else its capital.
+   * Never 0,0. The name is the place's real name (lore seed as society's).
+   */
+  private pilgrimageSite(p: PolityId, numeNascente: number, day: number): { nascenteId: number; lon: number; lat: number; name: string } {
+    const w = this.sh.ctx.world;
+    const nas = w.grid.nascentes;
+    const lore = w.seed || mixSeed(w.seedText);
+    let id = numeNascente >= 0 && nas[numeNascente] ? numeNascente : -1;
+    if (id < 0) {
+      let live = -1;
+      for (const n of this.sh.ctx.society.nascentes())
+        if (n.holder === p && nas[n.id] && (n.live > live || (n.live === live && n.id < id))) {
+          live = n.live;
+          id = n.id;
+        }
+    }
+    if (id >= 0) {
+      const g = nas[id];
+      return { nascenteId: id, lon: g.lon, lat: g.lat, name: nascenteName({ id: g.id, type: g.type as never, lon: g.lon, lat: g.lat }, lore).full };
+    }
+    const c = this.sh.placeOf(p, day);
+    return { nascenteId: -2, lon: c.lon, lat: c.lat, name: c.name };
   }
 
   /** Player/AI answer to the crisis. */
   answer(p: PolityId, choice: "seek" | "renounce", day: number): "invalid" | "noLume" | null {
     const m = this.mandato;
     if (!m || m.polityId !== p || m.state !== "crisis") return "invalid";
-    if (choice === "renounce" || m.nascenteId < 0) {
+    if (choice === "renounce" || m.nascenteId === -1) {
       this.lose(p, day, "renounce");
       return null;
     }
@@ -204,10 +234,12 @@ export class Divine {
               2,
               "succession",
               [m.polityId],
-              { lon: m.lon, lat: m.lat, name: d ? d.numeName : "" },
+              { lon: m.lon, lat: m.lat, name: m.place || (d ? d.numeName : "") },
               [{ kind: "legitimacy", text: "a peregrinação à Nascente", weight: 1 }],
               "O Mandato é buscado",
-              `${yearPhrase(day)}, a hoste do herdeiro chegou à Nascente de ${d ? d.numeName : "seu Nume"}: o Mandato foi concedido.`,
+              d && d.numeId
+                ? `${yearPhrase(day)}, a hoste do herdeiro chegou à Nascente de ${d.numeName}: o Mandato foi concedido.`
+                : `${yearPhrase(day)}, a hoste do herdeiro chegou a ${m.place || "a Nascente do reino"}: o Mandato foi concedido.`,
             );
             return;
           }
@@ -291,7 +323,7 @@ export class Divine {
     const m = this.mandato && this.mandato.polityId === p && (this.mandato.state === "crisis" || this.mandato.state === "seeking") ? this.mandato : null;
     return {
       divine: !!d,
-      mandateCrisis: m ? { until: m.until, seeking: m.state === "seeking", numeName: d ? d.numeName : "", nascenteLon: m.lon, nascenteLat: m.lat } : null,
+      mandateCrisis: m ? { until: m.until, seeking: m.state === "seeking", numeName: d && d.numeId ? d.numeName : m.place || (d ? d.numeName : ""), nascenteLon: m.lon, nascenteLat: m.lat } : null,
       oath: this.oath ? this.oath.choice : null,
     };
   }

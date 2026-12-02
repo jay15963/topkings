@@ -319,21 +319,17 @@ export function createLume(deps: LumeDeps): LumeApi {
       )
         best = it;
     }
+    // The vision is painted AT THE REALM (the brightest held Nascente the prophet drank from), never at
+    // the foretold place: that may lie under unexplored cloud. Ties: lowest Nascente id (fixed order).
     let lon = 0;
     let lat = 0;
-    if (best) {
-      lon = best.lon;
-      lat = best.lat;
-    } else {
-      // Silence: the brush paints the realm's brightest held Nascente.
-      let live = -1;
-      for (const n of deps.nascentes())
-        if (n.holder === p && n.live > live) {
-          live = n.live;
-          lon = n.lon;
-          lat = n.lat;
-        }
-    }
+    let live = -1;
+    for (const n of deps.nascentes())
+      if (n.holder === p && n.live > live) {
+        live = n.live;
+        lon = n.lon;
+        lat = n.lat;
+      }
     const kind: ProphecyKind = best ? best.kind : "silence";
     const t = visionText(kind, best);
     const v: ProphecyVision = {

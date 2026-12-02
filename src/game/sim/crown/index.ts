@@ -50,6 +50,8 @@ export interface CrownLumeView {
 }
 /** AI: chance per year that an eligible realm proclaims its ruler Rei-Nume; heroes are attached yearly. */
 const AI_DIVINE_CHANCE = 0.08;
+/** AI: yearly chance a Nascente-holding realm asks for a Profecia (PROPOSED, cheap: one roll per holder). */
+const AI_PROPHECY_CHANCE = 0.05;
 /** The oath may be sworn from the last year before the Silêncio on (Year 0 = START_YEAR_AS years in). */
 const SILENCE_OATH_DAY = (START_YEAR_AS - 1) * DAYS_PER_YEAR;
 
@@ -531,6 +533,24 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         botQueue.push(o);
         made++;
       } else if (applyAi(o, day, info.id === p0).ok) made++;
+    }
+    // (3) A realm holding a lit Nascente sometimes consults the Veios (Profecia; same validator: Lume,
+    // cooldown). Seeded yearly roll, holders in id order, at most 4 a year. Visions are private to the realm.
+    if (lumeMod) {
+      const holders: number[] = [];
+      for (const n of ctx.society.nascentes()) if (n.holder && n.live > 0 && !holders.includes(n.holder)) holders.push(n.holder);
+      holders.sort((x, y) => x - y);
+      let seen = 0;
+      for (const hp of holders) {
+        if (seen >= 4) break;
+        if (hp === p0 && !bot && !delegated) continue;
+        if (!sh.isAlive(hp) || !sh.rngFor("aiProphecy", hp, day).chance(AI_PROPHECY_CHANCE)) continue;
+        const o: Order = { kind: "prophecy", polityId: hp };
+        if (hp === p0 && bot) {
+          botQueue.push(o);
+          seen++;
+        } else if (applyAi(o, day, hp === p0).ok) seen++;
+      }
     }
     // The bot answers its own Mandato crisis (seek when it can afford it).
     const m = div.mandato;

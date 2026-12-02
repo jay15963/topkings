@@ -3742,12 +3742,39 @@ export class SocietyEngine {
   }
 
   /** Colonists: an aldeia of `polity` at `cell` with M1 placement rules (0 if the land refuses it). */
+  /** A town of `polity` may be founded on `cell` (land, free of towns around, unclaimed or own, no Rascunho ward). */
+  canFoundAt(polity: number, cell: number): boolean {
+    const g = this.world.grid;
+    if (!g.playable[cell] || this.blocked[cell] || g.land[cell] < 140 || !this.freeAround(cell, 1)) return false;
+    const owner = this.world.field.owner[cell];
+    return owner === 0 || owner === polity;
+  }
+
   foundSettlementAt(polity: number, cell: number, pop: number, day: number): number {
     const p = this.livePolity(polity);
-    const g = this.world.grid;
-    if (!p || !g.playable[cell] || this.blocked[cell] || g.land[cell] < 140 || !this.freeAround(cell, 1)) return 0;
-    const owner = this.world.field.owner[cell];
-    if (owner !== 0 && owner !== polity) return 0;
+    if (!p) return 0;
+    // The column stands on its goal cell; when that exact cell cannot hold a town (beach, a
+    // neighbour's doorstep, a Rascunho's ward) it settles on the nearest valid cell within 2 cells
+    // (fixed ring order: deterministic). Only when none fits is the land truly closed.
+    const x0 = cell % SIM_W;
+    const y0 = (cell - x0) / SIM_W;
+    let best = -1;
+    let bestD = 1e9;
+    for (let dy = -2; dy <= 2; dy++) {
+      const y = y0 + dy;
+      if (y < 0 || y >= SIM_H) continue;
+      for (let dx = -2; dx <= 2; dx++) {
+        const d = dx * dx + dy * dy;
+        if (d >= bestD) continue;
+        const c = y * SIM_W + ((x0 + dx + SIM_W) % SIM_W);
+        if (this.canFoundAt(polity, c)) {
+          best = c;
+          bestD = d;
+        }
+      }
+    }
+    if (best < 0) return 0;
+    cell = best;
     const s = this.addSettlement(p, simLonOf(cell), simLatOf(cell), Math.max(1, pop), day, false);
     this.world.field.assign([s.cell], 1, p.id, 30);
     this.aggregate(p);

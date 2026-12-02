@@ -10,13 +10,22 @@
 import type { WarApi, WarContext } from "../types";
 import { WarEngine, type WarStats } from "./engine";
 
-export type { WarStats } from "./engine";
+export type { WarStats, WarLumeHooks } from "./engine";
 
 /**
  * `warStats` (war score inputs per camp: battles, won, men lost, held settlements/people, occupied
  * cells, camp population, capital held) is additive here until the lead adds it to WarApi.
  */
-export function createWar(ctx: WarContext): WarApi & { engine: WarEngine; warStats: (war: number, attackers: readonly number[], defenders: readonly number[]) => WarStats } {
+export function createWar(ctx: WarContext): WarApi & {
+  engine: WarEngine;
+  warStats: (war: number, attackers: readonly number[], defenders: readonly number[]) => WarStats;
+  spendRiqueza(polity: number, amount: number): boolean;
+  addRiqueza(polity: number, amount: number): void;
+  spendAutoridade(polity: number, amount: number): boolean;
+  armyView: WarEngine["armyView"];
+  damageArmy(id: number, lossFrac: number, morale: number, day: number): void;
+  spawnTamedUnit(polity: number, kind: string, lon: number, lat: number, day: number): number;
+} {
   const e = new WarEngine(ctx);
   return {
     engine: e,
@@ -39,6 +48,13 @@ export function createWar(ctx: WarContext): WarApi & { engine: WarEngine; warSta
       return e.occupationRev;
     },
     economy: (polity) => e.economy(polity),
+    // Lume hooks (M2b; Simulation.createLumeModule reads them through an optional cast).
+    spendRiqueza: (polity: number, amount: number) => e.spendRiqueza(polity, amount),
+    addRiqueza: (polity: number, amount: number) => e.addRiqueza(polity, amount),
+    spendAutoridade: (polity: number, amount: number) => e.spendAutoridade(polity, amount),
+    armyView: (id: number) => e.armyView(id),
+    damageArmy: (id: number, lossFrac: number, morale: number, day: number) => e.damageArmy(id, lossFrac, morale, day),
+    spawnTamedUnit: (polity: number, kind: string, lon: number, lat: number, day: number) => e.spawnTamedUnit(polity, kind, lon, lat, day),
     drainAlerts: () => e.drainAlerts(),
     checksum: (h) => e.checksum(h),
     codec: e.codec,
