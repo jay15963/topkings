@@ -210,6 +210,7 @@ Mecânicas de grand strategy econômico com nomes e forma próprios do TopKings 
 - **Impostos:** por cabeça (por camada), sobre comércio (pedágio/tarifa) e sobre produção; **alíquota por bem de −500% a +500%** (negativo = incentivo pago pelo governo).
 - **Investimento orgânico:** artesãos e letrados com poupança constroem oficinas lucrativas sozinhos; o jogador também constrói.
 - **Estoque:** celeiro por cidade, total do reino e **Tesouro Real**; comida estraga sem celeiro.
+- **Saídas do Tesouro** (para o dinheiro não se acumular sem fim; decidido na otimização da M4, 2026-12-02): manutenção das construções, soldo do exército, gastos da corte (proporcionais à renda e ao Tesouro, pequenos em reinos jovens: no máximo ~15% da renda mensal enquanto o Tesouro for baixo) e investimento da IA em lotes. A alíquota positiva por bem funciona como imposto sobre a venda; a negativa, como incentivo pago ao produtor (cortado se o Tesouro estiver no vermelho).
 - **Exército** consome bens; sem equipamento perde qualidade.
 - **Crônica econômica:** fomes, picos de preço, rotas fechadas, primeira chegada de um bem.
 - **Interfaces:** **Livro de Contas do Reino** (Estoque, Produção com cadeia, Mercado com preços e oferta×demanda, Impostos e incentivos, População e instrução, Orçamento, Tratados), gráficos de histórico de tudo, cartão de cidade com lotes, modos de mapa Recursos, Feiras, Prosperidade e Instrução.
