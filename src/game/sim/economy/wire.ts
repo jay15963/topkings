@@ -46,18 +46,40 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
   let greenYear = -1;
   let green = 0;
   // Men under arms per realm: cached once per day (one pass over the war's units).
+  // Dense polity-indexed sums with a day stamp per entry (no Map in the per-unit loop).
   let menDay = -1;
-  const menOf = new Map<number, number>();
+  let menOf = new Float64Array(1024);
+  let menStamp = new Int32Array(1024).fill(-1);
   let dayRef = 0;
   const armyMen = (p: PolityId): number => {
     if (!engine) return 0;
     if (menDay !== dayRef) {
       menDay = dayRef;
-      menOf.clear();
       const S = engine.S;
-      for (const s of S.order) if (S.kind[s] === 0) menOf.set(S.polity[s], (menOf.get(S.polity[s]) ?? 0) + S.men[s]);
+      const kind = S.kind;
+      const pol = S.polity;
+      const men = S.men;
+      for (const s of S.order) {
+        if (kind[s] !== 0) continue;
+        const q = pol[s];
+        if (q < 0) continue;
+        if (q >= menOf.length) {
+          const n = Math.max(q + 1, menOf.length * 2);
+          const a = new Float64Array(n);
+          a.set(menOf);
+          menOf = a;
+          const b = new Int32Array(n).fill(-1);
+          b.set(menStamp);
+          menStamp = b;
+        }
+        if (menStamp[q] !== dayRef) {
+          menStamp[q] = dayRef;
+          menOf[q] = 0;
+        }
+        menOf[q] += men[s];
+      }
     }
-    return menOf.get(p) ?? 0;
+    return p >= 0 && p < menOf.length && menStamp[p] === dayRef ? menOf[p] : 0;
   };
   const deps: EconomyDepsExt = {
     seed: host.seed,

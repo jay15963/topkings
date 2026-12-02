@@ -44,6 +44,7 @@ import {
   type LotView,
   type TreatyState,
   type TreatyTerms,
+  type TaxView,
   type TreatyView,
 } from "./types";
 import type { EconBaseline } from "./baseline";
@@ -134,6 +135,9 @@ interface Realm {
   /** Crown building upkeep / court costs paid this month by econ-core (view only: budget lines, not saved). */
   obrasCur: number;
   corteCur: number;
+  /** View only (not saved): subsidies asked for this month, and the share paid at the last realm month. */
+  subsWantCur: number;
+  subsPaid: number;
   /** Last event year per type (rate limit). */
   evtYear: Int16Array;
   /** Bit g = good ever present in the realm (goodArrived). */
@@ -209,6 +213,8 @@ function newRealm(id: PolityId): Realm {
     subsCur: 0,
     obrasCur: 0,
     corteCur: 0,
+    subsWantCur: 0,
+    subsPaid: 1,
     evtYear: new Int16Array(EVT_TYPES).fill(-32768),
     seen: 0,
     tier: 0,
@@ -402,10 +408,23 @@ function allocState(cap: number, prev: EconState | null): EconState {
 
 /** Share of the pooled trade tariffs the Tesouro draws each realm month (smooths the Comércio line). */
 const COM_PAYOUT = 0.4;
-/** Corte e pompa: the court spends this share of the Tesouro above the reserve each month. */
+/** Corte e pompa (GDD §6b): share of the month's gross income the court takes at a full low Tesouro… */
+const COURT_SHARE = 0.1;
+/** Below this many months of gross income in the Tesouro the court takes no share at all (young realms). */
+const COURT_FLOOR_MONTHS = 3;
+/** …"low" = below this many months of gross income… */
+const COURT_LOW_MONTHS = 12;
+/** …and above COURT_RICH_MONTHS it also spends this share of the excess Tesouro each month… */
 const COURT_RATE = 0.03;
-/** …reserve = this many months of upkeep (army + administration), the same yardstick as the AI's. */
-const COURT_RESERVE_MONTHS = 24;
+/** …"rich" = above this many months of gross income in the Tesouro (below it the excess rule is off)… */
+const COURT_RICH_MONTHS = 36;
+/** …total court ≤ COURT_CAP_LOW of income up to COURT_RICH_MONTHS, rising smoothly to COURT_CAP_HIGH at… */
+const COURT_CAP_LOW = 0.15;
+const COURT_CAP_HIGH = 0.4;
+/** …this many months; below it the court never makes the month negative either. */
+const COURT_CAP_MONTHS = 72;
+/** …and past COURT_CAP_MONTHS the cap opens by this share of income per extra month held. */
+const COURT_CAP_SLOPE = 0.1;
 /**
  * Default per-good tax of a new realm (GDD §6b). A positive rate is a sales tax on what the realm's
  * towns buy (consumption: baskets, army, crafts), so it shows real income wherever the good is used:
@@ -457,6 +476,57 @@ export function createEconomy(parts: EconParts = {}) {
 
   /** Dense polity → tier byte (0xff = no realm): the daily settlement loop skips tier-0 towns without a Map lookup. */
   let polTier = new Uint8Array(1024).fill(0xff);
+  /** Bumped when polTier / realmList change: the daily per-slot work lists below are rebuilt lazily. */
+  let tierVer = 0;
+  let realmListVer = 0;
+  // Per-cycle-slot work lists (counting-sorted, ascending order kept, so results are bit-identical to
+  // scanning everything with "% ECON_CYCLE_DAYS === slot"): settlement slots that run town by town and
+  // realms, both bucketed by the day of the 30-day cycle they act on.
+  let actSlotsV = -1;
+  let actTierV = -1;
+  const actStart = new Int32Array(ECON_CYCLE_DAYS + 1);
+  let actIdx = new Int32Array(256);
+  let rlVer = -1;
+  const rlStart = new Int32Array(ECON_CYCLE_DAYS + 1);
+  let rlIdx = new Int32Array(64);
+  function buildActive(): void {
+    actSlotsV = slotsVer;
+    actTierV = tierVer;
+    const cnt = actStart;
+    cnt.fill(0);
+    const keep = (i: number): boolean => {
+      if (st.sid[i] < 0) return false;
+      if (baseHook) {
+        const pp = st.pol[i];
+        if (pp >= 0 && pp < polTier.length && polTier[pp] === 0) return false;
+      }
+      return true;
+    };
+    let n = 0;
+    for (let i = 0; i < st.n; i++)
+      if (keep(i)) {
+        cnt[(i % ECON_CYCLE_DAYS) + 1]++;
+        n++;
+      }
+    for (let k = 0; k < ECON_CYCLE_DAYS; k++) cnt[k + 1] += cnt[k];
+    if (actIdx.length < n) actIdx = new Int32Array(Math.max(n, actIdx.length * 2));
+    const fill = rlFill;
+    for (let k = 0; k < ECON_CYCLE_DAYS; k++) fill[k] = cnt[k];
+    for (let i = 0; i < st.n; i++) if (keep(i)) actIdx[fill[i % ECON_CYCLE_DAYS]++] = i;
+  }
+  const rlFill = new Int32Array(ECON_CYCLE_DAYS);
+  function buildRealmSlots(): void {
+    rlVer = realmListVer;
+    const cnt = rlStart;
+    cnt.fill(0);
+    const L = realmList.length;
+    for (let k = 0; k < L; k++) cnt[(((realmList[k].id % ECON_CYCLE_DAYS) + ECON_CYCLE_DAYS) % ECON_CYCLE_DAYS) + 1]++;
+    for (let k = 0; k < ECON_CYCLE_DAYS; k++) cnt[k + 1] += cnt[k];
+    if (rlIdx.length < L) rlIdx = new Int32Array(Math.max(L, rlIdx.length * 2));
+    const fill = rlFill;
+    for (let k = 0; k < ECON_CYCLE_DAYS; k++) fill[k] = cnt[k];
+    for (let k = 0; k < L; k++) rlIdx[fill[((realmList[k].id % ECON_CYCLE_DAYS) + ECON_CYCLE_DAYS) % ECON_CYCLE_DAYS]++] = k;
+  }
   const setPolTier = (p: PolityId, t: number): void => {
     if (p < 0) return;
     if (p >= polTier.length) {
@@ -464,9 +534,11 @@ export function createEconomy(parts: EconParts = {}) {
       nb.set(polTier);
       polTier = nb;
     }
+    if (polTier[p] !== t) tierVer++;
     polTier[p] = t;
   };
   const syncPolTiers = (): void => {
+    tierVer++;
     polTier.fill(0xff);
     for (const r of realmList) setPolTier(r.id, r.tier);
   };
@@ -476,6 +548,7 @@ export function createEconomy(parts: EconParts = {}) {
       r = newRealm(p);
       realms.set(p, r);
       realmList.push(r);
+      realmListVer++;
       setPolTier(p, r.tier);
     }
     return r;
@@ -509,9 +582,32 @@ export function createEconomy(parts: EconParts = {}) {
       atWar: (a, b) => a !== b && deps!.atWar(a, b),
       available: storeAvail,
       move: storeMove,
+      storeRef(p, out) {
+        // Same store as storeAvail / storeMove (aggregated ledger for far realms, else the capital).
+        const r = realms.get(p);
+        if (r && r.tier === 0 && baseHook) {
+          out.arr = baseHook.stockArray(p);
+          out.off = 0;
+          out.core = false;
+          return;
+        }
+        const slot = deps ? capitalSlot(p) : -1;
+        out.arr = slot >= 0 ? st.stock : null;
+        out.off = slot >= 0 ? slot * GOOD_COUNT : 0;
+        out.core = true;
+      },
     },
     { push: (e: EconEvent) => events.push(e) },
   );
+
+  /** Tax view of a realm: rates, plus the last month's sales value per good (sales-tax base) and the subsidy cut. */
+  function taxView(r: Realm): TaxView {
+    const sold = new Float32Array(GOOD_COUNT);
+    // Everything the realm's towns bought/used last month (baskets, workshop inputs and tools, building
+    // materials, army goods) at the capital Feira price: the base of the per-good sales tax.
+    for (let g = 0; g < GOOD_COUNT; g++) sold[g] = r.cons[g] * r.price[g];
+    return { goodRate: new Int16Array(r.goodTax), stratum: [r.stratumTax[0], r.stratumTax[1], r.stratumTax[2]], tariff: r.tariff, production: r.prodTax, soldValue: sold, incentivePaid: r.subsPaid };
+  }
 
   // ---- slots ----
   function slotFor(id: SettlementId): number {
@@ -745,7 +841,10 @@ export function createEconomy(parts: EconParts = {}) {
       const sold = prod[o + g] * 0.5 * r.price[g];
       // Positive rate: sales tax on what the town bought/used; negative: subsidy on the producers' sales.
       if (tg > 0) r.goodsCur += (cons[o + g] * r.price[g] * tg) / 100;
-      else if (tg < 0) r.subsCur += (sold * -tg) / 100;
+      else if (tg < 0) {
+        r.subsCur += (sold * -tg) / 100;
+        r.subsWantCur += (sold * -tg) / 100;
+      }
       r.prodTaxCur += sold * 0.2 * (r.prodTax / 100);
     }
     // SoL effects (§4): loyalty toward expected, hunger losses, famine.
@@ -919,6 +1018,9 @@ export function createEconomy(parts: EconParts = {}) {
     let subs = r.subsCur;
     if (treasury <= 0 && !(coreHook && r.tier >= 1)) subs = 0;
     b.expense.subsidios = subs;
+    // View: share of the asked-for subsidies actually paid (1 = in full, 0 = cut by an empty Tesouro).
+    r.subsPaid = r.subsWantCur > 1e-9 ? Math.min(1, subs / r.subsWantCur) : 1;
+    r.subsWantCur = 0;
     // The war module already credited the full land income: take back the (1 − weight) share.
     const mo = r.lodMonths;
     // Tariffs of the organic trade (market.ts) pool in comCur; route months land unevenly across the
@@ -930,22 +1032,43 @@ export function createEconomy(parts: EconParts = {}) {
     r.comCur -= comPay;
     if (r.comCur < 1e-6) r.comCur = 0;
     d.addTreasury(r.id, delta);
-    // Corte e pompa (GDD §6b money sink): above a reserve of COURT_RESERVE_MONTHS of upkeep the court,
-    // feasts, gifts and monuments spend COURT_RATE of the surplus each month (compounded over a sampled
-    // far realm's LOD period). The Tesouro of a rich realm settles at reserve + income / COURT_RATE.
-    const upkeep = Math.max(1, b.expense.exercito) + (r.pop / 1000) * 0.2;
-    const reserve = COURT_RESERVE_MONTHS * upkeep;
+    // Corte e pompa (GDD §6b "Saídas do Tesouro"): feasts, gifts and monuments, in months m of gross
+    // income held in the Tesouro. m ≤ COURT_FLOOR_MONTHS: nothing; up to COURT_LOW_MONTHS the share
+    // grows to COURT_SHARE of the month's income; above COURT_RICH_MONTHS, COURT_RATE of the excess
+    // Tesouro per month on top. The total (crown institutions' corteCur included) is capped at
+    // COURT_CAP_LOW of income up to COURT_RICH_MONTHS, rising smoothly to COURT_CAP_HIGH at
+    // COURT_CAP_MONTHS; below COURT_CAP_MONTHS the court also never makes the month negative (a newly
+    // chosen realm starts in the black). Far realms book mo months at once.
+    const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
     const tNow = d.treasury(r.id);
     let pomp = 0;
-    if (tNow > reserve) {
-      pomp = (tNow - reserve) * (mo > 1 ? 1 - Math.pow(1 - COURT_RATE, mo) : COURT_RATE);
-      d.addTreasury(r.id, -pomp);
+    if (tNow > 0 && inc > 0) {
+      const m = tNow / inc;
+      const fill = m <= COURT_FLOOR_MONTHS ? 0 : m < COURT_LOW_MONTHS ? (m - COURT_FLOOR_MONTHS) / (COURT_LOW_MONTHS - COURT_FLOOR_MONTHS) : 1;
+      let want = COURT_SHARE * inc * fill;
+      if (m > COURT_RICH_MONTHS) want += (tNow - COURT_RICH_MONTHS * inc) * COURT_RATE;
+      let cap = COURT_CAP_LOW;
+      if (m > COURT_RICH_MONTHS) {
+        const x = m >= COURT_CAP_MONTHS ? 1 : (m - COURT_RICH_MONTHS) / (COURT_CAP_MONTHS - COURT_RICH_MONTHS);
+        cap += (COURT_CAP_HIGH - COURT_CAP_LOW) * x * x * (3 - 2 * x);
+        // A hoard of many years of income: the cap keeps opening (else a realm with a wide margin
+        // would pile up its Tesouro without end; past ~80 months the 3 %/month excess rule runs uncapped).
+        if (m > COURT_CAP_MONTHS) cap += COURT_CAP_SLOPE * (m - COURT_CAP_MONTHS);
+      }
+      if (want > cap * inc) want = cap * inc;
+      want -= r.corteCur;
+      if (m < COURT_CAP_MONTHS) {
+        const preNet = inc - (subs + b.expense.exercito + r.obrasCur + b.expense.tratados + r.corteCur);
+        if (want > preNet) want = preNet;
+      }
+      if (want > 0) pomp = want * mo;
+      if (pomp > tNow) pomp = tNow;
+      if (pomp > 0) d.addTreasury(r.id, -pomp);
     }
     b.expense.obras = r.obrasCur;
     b.expense.corte = r.corteCur + pomp / mo;
     r.obrasCur = r.corteCur = 0;
     b.treasury = d.treasury(r.id);
-    const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
     const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
     b.net = inc - exp;
     r.headCur = r.goodsCur = r.prodTaxCur = r.subsCur = 0;
@@ -1365,7 +1488,7 @@ export function createEconomy(parts: EconParts = {}) {
       month: Math.floor(day / ECON_CYCLE_DAYS),
       treasury: r ? d.treasury(viewer) : 0,
       budget: r ? structuredBudget(r.budget, d.treasury(viewer)) : null,
-      taxes: r ? { goodRate: new Int16Array(r.goodTax), stratum: [r.stratumTax[0], r.stratumTax[1], r.stratumTax[2]], tariff: r.tariff, production: r.prodTax } : null,
+      taxes: r ? taxView(r) : null,
       stock: r ? new Float32Array(r.stock) : new Float32Array(G),
       produced: r ? new Float32Array(r.prod) : new Float32Array(G),
       consumed: r ? new Float32Array(r.cons) : new Float32Array(G),
@@ -1485,7 +1608,7 @@ export function createEconomy(parts: EconParts = {}) {
     [s.sid, s.pol, s.stock, s.produced, s.consumed, new Uint8Array(s.lotBuilding.buffer, s.lotBuilding.byteOffset, s.lotBuilding.length), s.lotLevel, s.lotMethod, s.lotDeposit, s.lotStaff, s.lotEff, s.lotProfit, s.lotBuild, s.lotOwner, s.strataShare, s.sol, s.wage, s.savings, s.employed, s.instrucao, s.obraCap, s.feira, s.famine, s.mark] as const;
 
   const codec: StateCodec = {
-    version: 3,
+    version: 4,
     save(w: StateWriter) {
       w.i32(st.cap);
       w.i32(st.n);
@@ -1525,6 +1648,9 @@ export function createEconomy(parts: EconParts = {}) {
         w.i32(r.lodMonths);
         w.i32(r.spikeMask);
         w.f64(r.comCur);
+        // v4: the court share (realmMonth) reads this month's obras/corte already paid, so they are state.
+        w.f64(r.obrasCur);
+        w.f64(r.corteCur);
         w.str(JSON.stringify(r.budget));
       }
       w.str(JSON.stringify(treaties));
@@ -1551,6 +1677,7 @@ export function createEconomy(parts: EconParts = {}) {
       for (const a of SLOT_ARRAYS(st)) rd.arrayInto(a);
       realms.clear();
       realmList = [];
+      realmListVer++;
       const nr = rd.i32();
       for (let k = 0; k < nr; k++) {
         const r = realmOf(rd.i32());
@@ -1586,6 +1713,8 @@ export function createEconomy(parts: EconParts = {}) {
         r.lodMonths = rd.i32();
         r.spikeMask = rd.i32();
         r.comCur = rd.f64();
+        r.obrasCur = rd.f64();
+        r.corteCur = rd.f64();
         r.budget = JSON.parse(rd.str()) as BudgetView;
       }
       treaties = JSON.parse(rd.str()) as Treaty[];
@@ -1633,14 +1762,12 @@ export function createEconomy(parts: EconParts = {}) {
       prof[0] += tq - tp;
       tp = tq;
       // Settlements on this slot.
-      for (let i = slot; i < st.n; i += ECON_CYCLE_DAYS) {
+      // Far (tier-0) realms run aggregated (baseline.ts realmMonth), not town by town: buildActive
+      // leaves them (and free slots) out of the per-slot lists.
+      if (actSlotsV !== slotsVer || actTierV !== tierVer) buildActive();
+      for (let a = actStart[slot], a1 = actStart[slot + 1]; a < a1; a++) {
+        const i = actIdx[a];
         const id = st.sid[i];
-        if (id < 0) continue;
-        // Far (tier-0) realms run aggregated (baseline.ts realmMonth), not town by town.
-        if (baseHook) {
-          const pp = st.pol[i];
-          if (pp >= 0 && pp < polTier.length && polTier[pp] === 0) continue;
-        }
         const s = d.settlement(id);
         if (!s) continue;
         const r = realms.get(st.pol[i]) ?? realmOf(st.pol[i]);
@@ -1653,9 +1780,9 @@ export function createEconomy(parts: EconParts = {}) {
       prof[1] += tq - tp;
       tp = tq;
       // Realms on this slot (+ their treaties).
-      for (let k = 0; k < realmList.length; k++) {
-        const r = realmList[k];
-        if (r.id % ECON_CYCLE_DAYS !== slot) continue;
+      if (rlVer !== realmListVer) buildRealmSlots();
+      for (let a = rlStart[slot], a1 = rlStart[slot + 1]; a < a1; a++) {
+        const r = realmList[rlIdx[a]];
         // A far realm whose sampled window closes now books one aggregated month (baseline.ts).
         if (baseHook && r.tier === 0 && r.lodWait === 0) {
           const tb = now();
@@ -1697,6 +1824,7 @@ export function createEconomy(parts: EconParts = {}) {
         else realms.delete(r.id);
       }
       realmList = keep;
+      realmListVer++;
       syncPolTiers();
       treaties = treaties.filter((t) => t.state === "active" || t.state === "proposed" || lastDay - t.startDay < 360 * 5);
     },

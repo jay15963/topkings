@@ -7,10 +7,31 @@
  * history is bit-identical. Rules: imports only src/game/sim/** + core/{types,names}.ts with relative
  * paths; erasable TS; seeded RNG only; no Math.sin/cos/exp/log/pow/atan2 in state-affecting code.
  */
-import type { WarApi, WarContext } from "../types";
+import { POSTURES, zocKm, type Posture, type UnitKind, type WarApi, type WarContext } from "../types";
+import { wrapDLon } from "../society/dmath";
 import { WarEngine, type ArmyLite, type WarStats } from "./engine";
 
 export type { WarStats, WarLumeHooks, ArmyLite } from "./engine";
+
+/**
+ * ArmyLite + the fields the crown/AI read every day (kind, quality, morale, flags, posture, ZOC,
+ * destination). Values are rounded exactly like WarEngine.armies() so the AI decides the same way;
+ * no names, supply, seen or siege lookups (no view-delta side effects). Rows pooled: valid until
+ * the next call.
+ */
+export interface ArmyAi extends ArmyLite {
+  kind: UnitKind;
+  polityId: number;
+  menMax: number;
+  morale: number;
+  quality: number;
+  flags: number;
+  posture: Posture;
+  zocKm: number;
+  destLon: number;
+  destLat: number;
+  etaDays: number;
+}
 
 /**
  * `warStats` (war score inputs per camp: battles, won, men lost, held settlements/people, occupied
@@ -20,8 +41,8 @@ export function createWar(ctx: WarContext): WarApi & {
   engine: WarEngine;
   warStats: (war: number, attackers: readonly number[], defenders: readonly number[]) => WarStats;
   warBattles: (war: number) => number;
-  /** Light AI view of every host (pooled rows; see WarEngine.armiesLite). */
-  armiesLite: (viewer: number) => ReadonlyArray<ArmyLite>;
+  /** Light AI view of every host (pooled rows; see WarEngine.armiesLite and ArmyAi). */
+  armiesLite: (viewer: number) => ReadonlyArray<ArmyAi>;
   spendRiqueza(polity: number, amount: number): boolean;
   addRiqueza(polity: number, amount: number): void;
   spendAutoridade(polity: number, amount: number): boolean;
@@ -30,6 +51,40 @@ export function createWar(ctx: WarContext): WarApi & {
   spawnTamedUnit(polity: number, kind: string, lon: number, lat: number, day: number): number;
 } {
   const e = new WarEngine(ctx);
+  const aiRows: ArmyAi[] = [];
+  const armiesLite = (viewer: number): ReadonlyArray<ArmyAi> => {
+    const base = e.armiesLite(viewer);
+    const S = e.S;
+    const n = base.length;
+    const day = Math.max(0, ctx.world.day);
+    while (aiRows.length < n)
+      aiRows.push({ id: 0, polity: 0, lon: 0, lat: 0, men: 0, busy: false, kind: "army", polityId: 0, menMax: 0, morale: 0, quality: 0, flags: 0, posture: POSTURES[0], zocKm: 0, destLon: NaN, destLat: NaN, etaDays: -1 });
+    aiRows.length = n;
+    for (let i = 0; i < n; i++) {
+      const b = base[i];
+      const r = aiRows[i];
+      const s = S.order[i];
+      const rt = S.routes[s];
+      r.id = b.id;
+      r.polity = b.polity;
+      r.polityId = b.polity;
+      r.lon = b.lon;
+      r.lat = b.lat;
+      r.men = b.men;
+      r.busy = b.busy;
+      r.kind = S.kind[s] === 1 ? "colonists" : "army";
+      r.menMax = Math.round(S.menMax[s]);
+      r.morale = Math.round(S.morale[s] * 1000) / 1000;
+      r.quality = Math.round(S.quality[s] * 100) / 100;
+      r.flags = S.flags[s];
+      r.posture = POSTURES[S.posture[s]];
+      r.zocKm = Math.round(zocKm(S.men[s]) * 10) / 10;
+      r.destLon = rt ? wrapDLon(rt.destLon) : NaN;
+      r.destLat = rt ? rt.destLat : NaN;
+      r.etaDays = rt ? Math.max(0, Math.ceil(S.arriveDay[s] - day)) : -1;
+    }
+    return aiRows;
+  };
   return {
     engine: e,
     init: () => e.init(),
@@ -44,7 +99,7 @@ export function createWar(ctx: WarContext): WarApi & {
     warStats: (war, attackers, defenders) => e.warStats(war, attackers, defenders),
     warBattles: (war: number) => e.warBattles(war),
     armies: (viewer) => e.armies(viewer),
-    armiesLite: (viewer: number) => e.armiesLite(viewer),
+    armiesLite,
     drainRoutes: (all) => e.drainRoutes(all),
     battles: () => e.battles(),
     sieges: () => e.sieges(),

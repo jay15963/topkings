@@ -151,6 +151,8 @@ export interface EconBaseline {
   realmInfo(p: PolityId): { k: number; towns: number; sol: number[]; instr: number } | null;
   /** Aggregated store of a tier-0 realm (Feira trade / treaties move goods in and out). */
   stockOf(p: PolityId, g: GoodId): number;
+  /** The aggregated store array itself (Feira net reads/writes it directly within one route month). */
+  stockArray(p: PolityId): Float64Array | null;
   addStock(p: PolityId, g: GoodId, dq: number): void;
   /** Wall ms of the last daily+realm months (view only). */
   readonly stats: { refreshes: number; realmMonths: number };
@@ -572,6 +574,10 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
     stockOf(p, g) {
       const a = aggs.get(p);
       return a ? a.stock[g] : 0;
+    },
+    stockArray(p) {
+      const a = aggs.get(p);
+      return a ? a.stock : null;
     },
     addStock(p, g, dq) {
       const a = aggs.get(p);

@@ -127,6 +127,8 @@ export interface SimProfile {
   /** M2a: per month: war.monthly (economy) and crown.monthly (diplomacy + AI strategy), ms. */
   warMonthly: number[];
   crownMonthly: number[];
+  /** M4: faith.monthly + ideas.monthly per month (ms), timed apart from crownMonthly (crown + AI only). */
+  faithIdeasMonthly: number[];
   /** Influence tick split (carry-over p95 spike hunt): emitters, field.step, afterInfluence (society + war). */
   tickEmit: number[];
   tickField: number[];
@@ -224,7 +226,7 @@ export class Simulation {
     this.field = field;
     this.startDay = Math.max(0, Math.floor(opts.startDay ?? 0));
     this.profile = opts.profile
-      ? { influence: [], war: [], crownDaily: [], warMonthly: [], crownMonthly: [], tickEmit: [], tickField: [], tickAfter: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 }
+      ? { influence: [], war: [], crownDaily: [], warMonthly: [], crownMonthly: [], faithIdeasMonthly: [], tickEmit: [], tickField: [], tickAfter: [], yearly: [], monthly: [], snapshot: [], daysTimed: 0, msTotal: 0 }
       : null;
     const dayOf = () => this.worldDay;
     const world: SimWorldApi = {
@@ -417,13 +419,15 @@ export class Simulation {
       this.war.monthly(d);
       const t2 = prof ? this.now() : 0;
       this.crown.monthly(d);
+      const t3 = prof ? this.now() : 0;
       this.faith.monthly(d); // M3 sim-faith: Fé field
       this.ideas.monthly(d); // M3 perf: the ideas year step runs in month 6
       if (prof) {
-        const t3 = this.now();
-        prof.monthly.push(t3 - t0);
+        const t4 = this.now();
+        prof.monthly.push(t4 - t0);
         prof.warMonthly.push(t2 - t1);
         prof.crownMonthly.push(t3 - t2);
+        prof.faithIdeasMonthly.push(t4 - t3);
       }
     }
     if (doy === 0) {

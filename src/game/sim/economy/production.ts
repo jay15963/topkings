@@ -25,7 +25,7 @@ import {
   type EconomyDeps,
   type EconSettlementView,
 } from "./types";
-import { BUILDINGS, GOODS, IDEA_BOOSTS, NEEDS, STRATA } from "./catalog";
+import { BASE_PRICE, BUILDINGS, GOODS, IDEA_BOOSTS, NEEDS, STRATA } from "./catalog";
 import { IDEAS } from "../ideas/catalog";
 import { cosDeg, fnvWord, FNV_OFFSET } from "../world/math";
 import type { StateReader, StateWriter } from "../types";
@@ -664,6 +664,20 @@ const SCR_DIST = new Float64Array(SLOT_DEPOSITS);
 export const SCR_PRICE = new Float64Array(G);
 /** Monthly money upkeep of a crown building: share of its build cost per level. */
 const CROWN_UPKEEP = 0.01;
+/** Per-building monthly upkeep per level (CROWN_UPKEEP × build cost at base prices): O(1) per lot month. */
+let CROWN_UPKEEP_OF: Float64Array | null = null;
+function crownUpkeepOf(b: number): number {
+  let t = CROWN_UPKEEP_OF;
+  if (!t) {
+    t = CROWN_UPKEEP_OF = new Float64Array(BUILDINGS.length);
+    for (let i = 0; i < BUILDINGS.length; i++) {
+      let c = 0;
+      for (const x of BUILDINGS[i].cost.goods) c += x.qty * BASE_PRICE[x.good];
+      t[i] = c * CROWN_UPKEEP;
+    }
+  }
+  return t[b];
+}
 const SCR_ORDER = new Int32Array(L);
 const SCR_LABOR = new Float64Array(S);
 const SCR_USED = new Float64Array(S);
@@ -676,6 +690,8 @@ const SCR_INSAT = new Float64Array(8);
 
 /** Producer's share of the sale value per good after the realm's goods tax (subsidy > 1). */
 export const SCR_NETMUL = new Float64Array(G).fill(1);
+/** Buyer's cost multiplier per good: 1 + the realm's sales tax (positive per-good rate), else 1. */
+export const SCR_TAXMUL = new Float64Array(G).fill(1);
 /** Fill SCR_PRICE for a slot (and SCR_NETMUL from the realm's per-good tax when `fiscal` is given). */
 export function loadPrices(st: EconCore, slot: number, market: EconMarketPort, fiscal?: EconFiscalPort, polity?: number): void {
   const f = st.feira[slot];
@@ -684,6 +700,7 @@ export function loadPrices(st: EconCore, slot: number, market: EconMarketPort, f
     // Only subsidies change the producer's take (the positive rate is a sales tax on the buyers).
     const rate = fiscal && polity !== undefined ? fiscal.goodRate(polity, g) : 0;
     SCR_NETMUL[g] = rate < 0 ? 1 - rate : 1;
+    SCR_TAXMUL[g] = rate > 0 ? 1 + rate : 1;
   }
 }
 
@@ -953,7 +970,7 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
         const back = t * (1 - keep);
         st.stock[go + g] += back;
         st.consumedCur[go + g] -= back;
-        inCost += t * keep * SCR_PRICE[g];
+        inCost += t * keep * SCR_PRICE[g] * SCR_TAXMUL[g];
       }
     } else if (nIn > 0) inSat = 0;
     // Tools (consumed for the bonus).
@@ -963,7 +980,7 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
       const gotT = market.take(slot, feira, GOOD.ferramentas, want);
       st.consumedCur[go + GOOD.ferramentas] += gotT;
       toolsSat = gotT / want;
-      inCost += gotT * toolPrice;
+      inCost += gotT * toolPrice * SCR_TAXMUL[GOOD.ferramentas];
     }
     const eff = staff * (1 + 0.5 * toolsSat) * instrMul(instr, md.minInstrucao) * ideaMul(b, ideas, ctx.silenced) * srcMul;
     const work = eff * inSat;
@@ -1023,10 +1040,8 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
       // Upkeep of the crown's buildings (GDD §6b sink): CROWN_UPKEEP of the build cost per level per
       // month, paid in money from the Tesouro (roofs, walls, wardens), whether the lot earns or not.
       if (level > 0 && st.lotBuild[li] <= 0) {
-        let costM = 0;
-        const cg = def.cost.goods;
-        for (let ci = 0; ci < cg.length; ci++) costM += cg[ci].qty * SCR_PRICE[cg[ci].good];
-        if (costM > 0) fiscal.pay(polity, "obras", costM * level * CROWN_UPKEEP);
+        const costM = crownUpkeepOf(b);
+        if (costM > 0) fiscal.pay(polity, "obras", costM * level);
       }
     } else {
       const sv = so + owner;

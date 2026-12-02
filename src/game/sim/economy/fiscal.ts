@@ -301,7 +301,7 @@ export function createFiscal(host: MarketHost) {
       return out;
     },
     taxView(p: PolityId, out?: TaxView): TaxView {
-      const v: TaxView = out ?? { goodRate: new Int16Array(G), stratum: [DEFAULT_STRATUM, DEFAULT_STRATUM, DEFAULT_STRATUM], tariff: DEFAULT_TARIFF, production: DEFAULT_PRODUCTION };
+      const v: TaxView = out ?? { goodRate: new Int16Array(G), stratum: [DEFAULT_STRATUM, DEFAULT_STRATUM, DEFAULT_STRATUM], tariff: DEFAULT_TARIFF, production: DEFAULT_PRODUCTION, soldValue: new Float32Array(G), incentivePaid: 1 };
       const ok = p > 0 && p < cap && active[p] === 1;
       for (let g = 0; g < G; g++) v.goodRate[g] = ok ? goodRate[p * G + g] : 0;
       for (let s = 0; s < 3; s++) v.stratum[s] = ok ? stratumLvl[p * 3 + s] : DEFAULT_STRATUM;

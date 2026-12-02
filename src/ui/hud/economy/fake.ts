@@ -304,7 +304,7 @@ export class FakeEcon {
       month: this.month,
       treasury: this.treasury,
       budget: { income: b.income, expense: b.expense, treasury: this.treasury, net: b.net },
-      taxes: { goodRate: this.tax.slice(), stratum: [...this.stratumTax] as [number, number, number], tariff: this.tariff, production: this.production },
+      taxes: { goodRate: this.tax.slice(), stratum: [...this.stratumTax] as [number, number, number], tariff: this.tariff, production: this.production, soldValue: tot.consumed.map((c, g) => c * GOODS_UI[g].basePrice), incentivePaid: 1 },
       stock: tot.stock,
       produced: tot.produced,
       consumed: tot.consumed,

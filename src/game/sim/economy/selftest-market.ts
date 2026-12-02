@@ -402,7 +402,10 @@ function runCore(n: number, days: number, subsidy: number, perRealm = 60) {
   };
   const b0 = base.layer.fiscal.budgetView(1);
   console.log(`  subsídio −300% ao grão no reino 1: subsídios ${b0.expense.subsidios.toFixed(1)} → ${b1.expense.subsidios.toFixed(1)}/mês, poupança dos produtores ${sav(base).toFixed(0)} → ${sav(sub).toFixed(0)}, grão ${mov0.toFixed(0)} → ${mov1.toFixed(0)}`);
-  check(b1.expense.subsidios > b0.expense.subsidios * 2 && sav(sub) > sav(base), "subsídio sai do Tesouro e chega ao lucro dos produtores");
+  // The "subsidios" line also carries Crown-lot losses (production.ts), and the −300% grain subsidy drains
+  // realm 1's Tesouro within the run (then it is cut), so compare the Tesouro itself, not the last month's line.
+  console.log(`  Tesouro do reino 1 ao fim: ${base.treasury[1].toFixed(0)} → ${sub.treasury[1].toFixed(0)}`);
+  check(sub.treasury[1] < base.treasury[1] - 1000 && sav(sub) > sav(base), "subsídio sai do Tesouro e chega ao lucro dos produtores");
   // Output response needs econ-core's investment to read fiscal.goodRate (methodMargin ignores it today).
   if (!(mov1 > mov0 * 1.05)) console.log("  (aviso) produção não responde ao subsídio: investimento do núcleo ainda ignora goodRate");
 

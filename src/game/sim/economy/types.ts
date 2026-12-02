@@ -555,6 +555,13 @@ export interface TaxView {
   stratum: [number, number, number];
   tariff: number;
   production: number;
+  /**
+   * GOOD_COUNT: value (moedas/month, capital Feira price) of each good bought/used in the realm last
+   * month (pops' baskets, workshop inputs and tools, building materials, army goods): the sales-tax base.
+   */
+  soldValue: Float32Array;
+  /** Share of the asked-for producer subsidies actually paid last month (1 = full, < 1 = cut, Tesouro empty). */
+  incentivePaid: number;
 }
 
 /** Monthly series, oldest first, length n ≤ HISTORY_MONTHS (per-good arrays are n × GOOD_COUNT row-major). */

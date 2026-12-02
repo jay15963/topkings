@@ -351,7 +351,7 @@ async function run(o: RunOpts): Promise<RunResult> {
       `   yearly: mean ${fmt(mean(prof.yearly), 2)} · p95 ${fmt(p95(prof.yearly), 2)} ms (≤ 15) · monthly p95 ${fmt(p95(prof.monthly), 3)} ms · snapshot p95 ${fmt(p95(prof.snapshot), 2)} ms (≤ 3.5) · labels p95 ${fmt(p95(labelMs), 2)} ms (between snapshots, ≤ 4)`,
     );
     console.log(
-      `   M2a: war.daily mean ${fmt(mean(prof.war), 4)} p95 ${fmt(p95(prof.war), 3)} ms (≤ 0.015 / 0.3) · crown.daily mean ${fmt(mean(prof.crownDaily), 4)} p95 ${fmt(p95(prof.crownDaily), 3)} ms (≤ 0.005 / 0.1) · war.monthly p95 ${fmt(p95(prof.warMonthly), 3)} ms (≤ 0.3) · crown.monthly mean ${fmt(mean(prof.crownMonthly), 3)} p95 ${fmt(p95(prof.crownMonthly), 3)} max ${fmt(maxOf(prof.crownMonthly), 2)} ms (≤ 1)`,
+      `   M2a: war.daily mean ${fmt(mean(prof.war), 4)} p95 ${fmt(p95(prof.war), 3)} ms (≤ 0.015 / 0.3) · crown.daily mean ${fmt(mean(prof.crownDaily), 4)} p95 ${fmt(p95(prof.crownDaily), 3)} ms (≤ 0.005 / 0.1) · war.monthly p95 ${fmt(p95(prof.warMonthly), 3)} ms (≤ 0.3) · crown.monthly mean ${fmt(mean(prof.crownMonthly), 3)} p95 ${fmt(p95(prof.crownMonthly), 3)} max ${fmt(maxOf(prof.crownMonthly), 2)} ms (crown + AI only, ≤ 1 / 1.5) · faith+ideas.monthly mean ${fmt(mean(prof.faithIdeasMonthly ?? []), 3)} p95 ${fmt(p95(prof.faithIdeasMonthly ?? []), 3)} ms`,
     );
     console.log(`   births: ${JSON.stringify(stats.births)} → civ births ${civ} (≥ 30)`);
     console.log(`   alive: ${JSON.stringify(stats.polities)} · settlements by stage ${JSON.stringify(stats.settlements)} · events ${eventsSeen} · transfers ${transfersSeen}`);

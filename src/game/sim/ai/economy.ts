@@ -41,8 +41,13 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     //    free lot when the Tesouro holds a year of upkeep. Shortages pick the building; econ-core's
     //    investSlot keeps choosing the methods of AI lots every month.
     const year = Math.floor(day / 360);
-    //    A rich crown (≥ 48 months of upkeep) invests its surplus every month instead of hoarding it.
-    if (r.tier >= 1 && ((day % 360 < 30 && treasury > 12 * upkeep) || treasury > 48 * upkeep)) crownBuild(p, r, day, atWar);
+    //    A rich crown (≥ 48 months of upkeep) invests its surplus every third month (staggered by
+    //    realm id, so a day pays for a third of the rich realms) instead of hoarding it; a very rich one
+    //    (≥ 120 months) every month.
+    if (r.tier >= 1) {
+      const month = Math.floor(day / 30);
+      if ((day % 360 < 30 && treasury > 12 * upkeep) || treasury > 120 * upkeep || (treasury > 48 * upkeep && p % 3 === month % 3)) crownBuild(p, r, day, atWar);
+    }
     // 4. One treaty proposal a year when a wanted good is short.
     // Year of the last proposal lives in the realm ledger (saved by the economy codec).
     if (r.aiCooldown === year + 1 || !r.tier) return;

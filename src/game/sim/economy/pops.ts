@@ -7,7 +7,7 @@
  */
 import { GOOD, GOOD_COUNT, STRATA_COUNT, type EconSettlementView } from "./types";
 import { STRATA } from "./catalog";
-import { LABOR_SHARE, SCR_PRICE, SCR_VACANCY, coreTables, ensureFeira, type EconCore, type EconCoreCtx } from "./production";
+import { LABOR_SHARE, SCR_PRICE, SCR_TAXMUL, SCR_VACANCY, coreTables, ensureFeira, type EconCore, type EconCoreCtx } from "./production";
 
 const G = GOOD_COUNT;
 const S = STRATA_COUNT;
@@ -34,7 +34,6 @@ function buyNeed(st: EconCore, slot: number, ctx: EconCoreCtx, need: number, nee
   const T = coreTables();
   const go = slot * G;
   const feira = st.feira[slot];
-  const polity = st.polity[slot];
   let left = needQty;
   let spent = 0;
   let used = 0;
@@ -55,10 +54,9 @@ function buyNeed(st: EconCore, slot: number, ctx: EconCoreCtx, need: number, nee
     used |= 1 << bj;
     const g = T.needGood[a + bj];
     const f = T.needFactor[a + bj];
-    // Sales tax (positive per-good rate, GDD §6b): the buyer pays price × (1 + rate) to the Tesouro.
-    const rate = ctx.fiscal.goodRate(polity, g);
-    const tax = rate > 0 ? rate : 0;
-    const price = SCR_PRICE[g] * (1 + tax);
+    // Sales tax (positive per-good rate, GDD §6b): the buyer pays price × (1 + rate); the Tesouro books
+    // it on the town's whole month of consumption (construction.ts settlementMonth), not here.
+    const price = SCR_PRICE[g] * SCR_TAXMUL[g];
     let units = left / f;
     const afford = (budget - spent) / (price > 1e-6 ? price : 1e-6);
     if (units > afford) units = afford;
@@ -67,7 +65,6 @@ function buyNeed(st: EconCore, slot: number, ctx: EconCoreCtx, need: number, nee
     if (got <= 0) continue;
     st.consumedCur[go + g] += got;
     spent += got * price;
-    if (tax > 0) ctx.fiscal.collect(polity, "bens", got * SCR_PRICE[g] * tax);
     left -= got * f;
   }
   LINE_FILLED = needQty - (left > 0 ? left : 0);

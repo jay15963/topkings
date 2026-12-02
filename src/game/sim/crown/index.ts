@@ -14,7 +14,6 @@ import {
   SETTLEMENT_FLAG,
   SIM_CELLS,
   SIM_W,
-  type ArmyInfo,
   type BattleInfo,
   type CrownApi,
   type CrownContext,
@@ -28,6 +27,7 @@ import {
   type StateCodec,
 } from "../types";
 import { createWarAi, type AiHost, type WarAiApi } from "../ai";
+import type { AiArmy } from "../ai/host";
 import { fnvWord } from "../world/math";
 import { kmBetween } from "../society/dmath";
 import { readJson, writeJson } from "../save/codec";
@@ -160,7 +160,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   let borderPart = 0;
   let borderDay = -1;
   let armiesDay = -1;
-  let armiesList: ArmyInfo[] = [];
+  let armiesList: readonly AiArmy[] = [];
+  /** war.armiesLite (pooled ArmyAi rows, no view deltas); falls back to the full snapshot list. */
+  const armiesLite = (ctx.war as { armiesLite?: (viewer: number) => readonly AiArmy[] }).armiesLite;
   let viewNames = new Map<number, string>();
   let viewEnded: BattleInfo[] = [];
   let lastCamp = -1e9;
@@ -200,9 +202,13 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     },
     armiesToday(day) {
       if (day !== armiesDay) {
-        armiesList = ctx.war.armies(0);
         armiesDay = day;
-        for (const a of armiesList) if (a.name) viewNames.set(a.id, a.name);
+        if (armiesLite) armiesList = armiesLite(0);
+        else {
+          const full = ctx.war.armies(0);
+          for (const a of full) if (a.name) viewNames.set(a.id, a.name);
+          armiesList = full;
+        }
       }
       return armiesList;
     },
@@ -217,6 +223,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       return borderSet;
     },
     reach,
+    // Same "cooldown" rules declareWar applies (marriage, the dynasty's breathing truce / one front),
+    // so an AI intent is never held a whole year only to be refused at the declaration.
+    warBlocked: (att, def, day) => realms.married(att, def) || (def === playerPolity() && playerBreathing(day, true)),
   };
   const ai = createWarAi(host);
   // M3: after extinction the war LOD stays anchored on the line's last realm (while it lives).

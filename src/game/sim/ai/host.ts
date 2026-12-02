@@ -11,6 +11,12 @@ import type { Diplomacy } from "../crown/diplomacy";
 import type { Dynasty } from "../crown/dynasty";
 import type { MarchReach } from "../crown/reach";
 
+/**
+ * What the crown/AI read of a unit each day: a subset of ArmyInfo filled from war.armiesLite (no
+ * names, supply, seen or siege lookups). Rows may be pooled: valid for the day they were read.
+ */
+export type AiArmy = Pick<ArmyInfo, "id" | "kind" | "polityId" | "lon" | "lat" | "men" | "menMax" | "morale" | "quality" | "flags" | "posture" | "zocKm" | "destLon" | "destLat" | "etaDays">;
+
 export type AiResult = Omit<OrderResult, "seq" | "beforeDay">;
 
 export interface AiHost {
@@ -31,8 +37,8 @@ export interface AiHost {
   submit(order: Order, day: number, forPlayer?: boolean): AiResult;
   /** Bot path: queued, applied before the next day through the logged player path. */
   submitBot(order: Order): void;
-  /** Every live unit today (cached per day; allocates, so only on days with real wars). */
-  armiesToday(day: number): readonly ArmyInfo[];
+  /** Every live unit today (cached per day; pooled rows from war.armiesLite: do not keep across days). */
+  armiesToday(day: number): readonly AiArmy[];
   /** Battles now (war.battles() drains the ended ones: the host hands those to the next snapshot). */
   battles(): readonly BattleInfo[];
   /** Adjacency (pairKey set; ≤ 1 year old, rolling scan) while wars are enabled. */
@@ -40,4 +46,6 @@ export interface AiHost {
   /** March-neighbours of the player's realm (option (b), §12): realm → days of march, ≤ 1 year old. */
   readonly reach: MarchReach;
   readonly playerPolity: PolityId;
+  /** declareWar would refuse att → def today for a "cooldown" reason (married, the dynasty's breathing truce). */
+  warBlocked(att: PolityId, def: PolityId, day: number): boolean;
 }

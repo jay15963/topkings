@@ -10,9 +10,9 @@ import {
   MAX_ARMIES_BY_STAGE,
   MAX_COLONISTS_PER_REALM,
   MIN_ARMY_MEN,
+  ORDER_COST,
   POLITY_STAGE_INDEX,
   SIM_W,
-  type ArmyInfo,
   type Order,
   type PolityId,
   type PolityInfo,
@@ -25,7 +25,7 @@ import { kmBetween } from "../society/dmath";
 import { fnvWord } from "../world/math";
 import { readJson, writeJson } from "../save/codec";
 import { monthOf, pairKey } from "../crown/shared";
-import type { AiHost } from "./host";
+import type { AiArmy, AiHost } from "./host";
 
 export interface WarIntent {
   target: PolityId;
@@ -59,7 +59,8 @@ const COLONY_CHANCE = 0.25;
 const COLONY_MIN_POP = 3000;
 const COLONY_RIQUEZA = 120;
 /**
- * Crown-era AI war gates ("mais guerras, mais batalhas", 2026-12-01). While a dynasty rules the society's
+ * Crown-era AI war gates ("mais guerras, mais batalhas", 2026-12-01; NEAR roll/cooldown raised in the M4
+ * fix pass 4, 2026-12-02, after the Tesouro sinks thinned real wars 866 → 725 per 1000 y). While a dynasty rules the society's
  * M1 conquest is off and every war is the crown's, so the M1 numbers (35-year cooldown, 2.2× people,
  * ~1 % yearly) left the world nearly at peace (24 wars in 1000 years). Two rings:
  * - NEAR (the realm's capital within the real-war LOD reach of the player's land: its wars are real,
@@ -79,7 +80,7 @@ interface WarGates {
   opportunistRatio: number;
   km: number;
 }
-const NEAR_GATES: WarGates = { minStage: 1, cooldownYears: 12, minAgeYears: 10, legitimacy: 25, chance: [0, 0.04, 0.08, 0.12, 0.12], ratio: 1.15, opportunistRatio: 0.8, km: 900 };
+const NEAR_GATES: WarGates = { minStage: 1, cooldownYears: 10, minAgeYears: 10, legitimacy: 25, chance: [0, 0.06, 0.12, 0.18, 0.18], ratio: 1.15, opportunistRatio: 0.8, km: 900 };
 const FAR_GATES: WarGates = { minStage: 2, cooldownYears: 20, minAgeYears: 15, legitimacy: 30, chance: [0, 0, 0.02, 0.04, 0.04], ratio: 1.4, opportunistRatio: 1.0, km: 800 };
 /** Share of the manpower pool the AI commits when it raises (§6). */
 const RAISE_SHARE = 0.6;
@@ -150,7 +151,7 @@ export class Strategy {
     const h = this.host;
     const dip = h.dip;
     if (!dip.anyReal) return;
-    let armies: readonly ArmyInfo[] | null = null;
+    let armies: readonly AiArmy[] | null = null;
     const wars = dip.wars.slice();
     for (const w of wars) {
       if (w.mode !== "real" || !dip.war(w.id)) continue;
@@ -175,7 +176,7 @@ export class Strategy {
   }
 
   /** A host of `side` stands within its ZOC of a settlement of the other side (a cession would move it). */
-  private canTake(w: { attackers: PolityId[]; defenders: PolityId[] }, side: 0 | 1, armies: readonly ArmyInfo[], day: number): boolean {
+  private canTake(w: { attackers: PolityId[]; defenders: PolityId[] }, side: 0 | 1, armies: readonly AiArmy[], day: number): boolean {
     void day;
     const b = this.host.sh.bridge;
     if (!b) return false;
@@ -205,13 +206,21 @@ export class Strategy {
       inReal = true;
     }
     // ---- intents (≥ 365 days before the declaration) ----
-    const it = this.intents.get(p.id);
+    let it = this.intents.get(p.id);
+    // A stale intent (target married, at war, in truce, the dynasty breathing...) is dropped and the
+    // realm looks for another target in the same think instead of idling until next year.
+    if (it && !this.validTarget(p, it.target, day)) {
+      this.intents.delete(p.id);
+      it = undefined;
+    }
     if (it) {
-      if (!this.validTarget(p, it.target, day)) this.intents.delete(p.id);
-      else if (day - it.day >= AI_WAR_INTENT_MIN_DAYS) {
+      // The declaration costs Autoridade: a realm short of it keeps its intent and waits (it refills
+      // monthly) instead of being refused and forgetting the war.
+      const ready = (h.sh.ctx.war.economy(p.id)?.autoridade ?? 100) >= ORDER_COST.declareWarAutoridade + 1;
+      if (day - it.day >= AI_WAR_INTENT_MIN_DAYS && ready) {
         this.intents.delete(p.id);
         this.emit({ kind: "declareWar", polityId: p.id, targetId: it.target }, day, isPlayer);
-      } else if (it.mode === "real") this.raise(p, day, isPlayer);
+      } else if (it.mode === "real") this.raise(p, day, isPlayer, true);
     } else if (!dip.warsOf(p.id)) {
       const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day) || this.pickReachTarget(p, day);
       if (pick) {
@@ -296,11 +305,13 @@ export class Strategy {
   }
 
   /** Raise armies up to the limit with RAISE_SHARE of the manpower (§6). */
-  private raise(p: PolityInfo, day: number, isPlayer: boolean): void {
+  private raise(p: PolityInfo, day: number, isPlayer: boolean, beforeWar = false): void {
     const h = this.host;
     const b = h.sh.bridge;
     const eco = h.sh.ctx.war.economy(p.id);
     if (!b || !eco) return;
+    // Before the declaration, never spend the Autoridade the declaration itself needs.
+    if (beforeWar && eco.autoridade < ORDER_COST.declareWarAutoridade + ORDER_COST.raiseAutoridade) return;
     // Levy of the last stand: the dynasty's realm (or any 1–2 town realm) defending its land calls
     // every hand and one more host (M3 fix: the line died in its first defensive war).
     const lastStand = this.defending(p, isPlayer);
@@ -308,7 +319,10 @@ export class Strategy {
     let have = 0;
     for (const a of h.armiesToday(day)) if (a.polityId === p.id && a.kind === "army") have++;
     if (have >= limit) return;
-    const men = Math.floor((eco.maoDeObra * (lastStand ? LAST_STAND_SHARE : RAISE_SHARE)) / (limit - have));
+    let men = Math.floor((eco.maoDeObra * (lastStand ? LAST_STAND_SHARE : RAISE_SHARE)) / (limit - have));
+    // Raise what the treasury can pay today (a smaller host instead of a refused levy: the M4 Tesouro
+    // sinks keep it low, and a refused raise left wars without hosts, hence without battles).
+    men = Math.min(men, Math.floor((Math.max(0, eco.riqueza - 0.5) * 1000) / ORDER_COST.raisePer1000));
     if (men < MIN_ARMY_MEN) return;
     const cap = b.capitalOf(p.id);
     if (!cap) return;
@@ -324,7 +338,7 @@ export class Strategy {
 
   private validTarget(p: PolityInfo, target: PolityId, day: number): boolean {
     const h = this.host;
-    if (!h.sh.isAlive(target) || h.dip.atWar(p.id, target) || h.dip.hasTruce(p.id, target, day)) return false;
+    if (!h.sh.isAlive(target) || h.dip.atWar(p.id, target) || h.dip.hasTruce(p.id, target, day) || h.warBlocked(p.id, target, day)) return false;
     return h.borders(day).has(pairKey(p.id, target)) || this.marchNeighbours(p.id, target);
   }
 
@@ -440,7 +454,7 @@ export class Strategy {
       const weakened = dip.warsOf(p.id) > 0;
       if (POLITY_STAGE_INDEX[p.stage] > si + 1 || q.pop < p.pop * (weakened ? g.opportunistRatio : g.ratio)) continue;
       if ((day - p.bornDay) / 365 < g.minAgeYears) continue;
-      if (!borders.has(pairKey(q.id, p.id)) || dip.atWar(q.id, p.id) || dip.hasTruce(q.id, p.id, day)) continue;
+      if (!borders.has(pairKey(q.id, p.id)) || dip.atWar(q.id, p.id) || dip.hasTruce(q.id, p.id, day) || h.warBlocked(q.id, p.id, day)) continue;
       // The player's realm faces one enemy at a time (no dog-pile: frequent wars, not a quick end).
       if (p.id === h.playerPolity && (dip.warsOf(p.id) > 0 || this.anyIntentOn(p.id))) continue;
       const km = kmBetween(q.capitalLon, q.capitalLat, p.capitalLon, p.capitalLat);

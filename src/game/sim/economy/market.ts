@@ -927,6 +927,17 @@ export interface FeiraNetHost {
   available(p: PolityId, g: number): number;
   /** Move goods in (+) or out (−) of a realm's store. */
   move(p: PolityId, g: number, dq: number): void;
+  /**
+   * Optional direct view of the same store: `arr[off + g]`, valid until the next store change outside
+   * the Feira net (one route month). `core`: available = max(0, value) (else the raw value).
+   */
+  storeRef?(p: PolityId, out: StoreRef): void;
+}
+
+export interface StoreRef {
+  arr: Float32Array | Float64Array | null;
+  off: number;
+  core: boolean;
 }
 
 const NET_HUB_KM = 850;
@@ -1112,11 +1123,73 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     }
   }
 
+  // Per-member store views of the two Feiras of the route being run (resolved once per route month,
+  // not once per member per pick): refArr[k], refOff[k], refCore[k] by member index k.
+  const refArr: (Float32Array | Float64Array | null)[] = [];
+  let refOff = new Int32Array(64);
+  let refCore = new Uint8Array(64);
+  const refOut: StoreRef = { arr: null, off: 0, core: false };
+  let refStamp = 0;
+  let refAt = new Int32Array(64);
+  function ensureRefs(f: number): void {
+    if (!host.storeRef) return;
+    if (f >= refAt.length) {
+      const n = new Int32Array(Math.max(f + 1, refAt.length * 2));
+      n.set(refAt);
+      refAt = n;
+    }
+    if (refAt[f] === refStamp) return;
+    refAt[f] = refStamp;
+    resolveRefs(f);
+  }
+  function resolveRefs(f: number): void {
+    const k0 = memStart[f];
+    const k1 = memStart[f + 1];
+    if (refOff.length < k1) {
+      // Keep the views already resolved this route month (the other Feira of the route).
+      const n = Math.max(k1, refOff.length * 2);
+      const o = new Int32Array(n);
+      o.set(refOff);
+      refOff = o;
+      const c = new Uint8Array(n);
+      c.set(refCore);
+      refCore = c;
+    }
+    if (refArr.length < k1) refArr.length = k1;
+    for (let k = k0; k < k1; k++) {
+      const r = memR[k];
+      if (!r || r.feira !== f) {
+        refArr[k] = null;
+        continue;
+      }
+      host.storeRef!(r.id, refOut);
+      refArr[k] = refOut.arr;
+      refOff[k] = refOut.off;
+      refCore[k] = refOut.core ? 1 : 0;
+    }
+  }
+  function availK(k: number, r: NetRealm, g: number): number {
+    if (!host.storeRef) return host.available(r.id, g);
+    const a = refArr[k];
+    if (!a) return 0;
+    const v = a[refOff[k] + g];
+    return refCore[k] && v < 0 ? 0 : v;
+  }
+  function moveK(k: number, r: NetRealm, g: number, dq: number): void {
+    if (!host.storeRef) return host.move(r.id, g, dq);
+    const a = refArr[k];
+    if (!a) return;
+    const i = refOff[k] + g;
+    const v = a[i] + dq;
+    a[i] = v > 0 ? v : 0;
+  }
+
   /** Goods Feira `e` can export (members' store above NET_KEEP_MONTHS of their own use). */
   /** Per-member exportable amount of the last surplus(e, g) call (ship reuses it: same e, g, no move between). */
   let surV = new Float64Array(64);
   function surplus(e: number, g: number, rs: Map<number, NetRealm>): number {
     let s = 0;
+    ensureRefs(e);
     const k0 = memStart[e];
     const k1 = memStart[e + 1];
     if (k1 - k0 > surV.length) surV = new Float64Array(Math.max(k1 - k0, surV.length * 2));
@@ -1124,7 +1197,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       const r = memR[k];
       let v = 0;
       if (r && r.feira === e) {
-        v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
+        v = availK(k, r, g) - NET_KEEP_MONTHS * r.cons[g];
         if (v > 0) s += v;
       }
       surV[k - k0] = v;
@@ -1142,11 +1215,12 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       const v = surV[k - k0];
       if (v <= 0) continue;
       const t = v < left ? v : left;
-      host.move(r.id, g, -t);
+      moveK(k, r, g, -t);
       left -= t;
     }
     const sent = q - left;
     if (sent <= 0) return 0;
+    ensureRefs(i);
     // Spread over the importing Feira by population (hub gets the rest).
     let given = 0;
     const tot = fPop[i];
@@ -1154,7 +1228,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       const r = memR[k];
       if (!r || r.feira !== i || r.id === hubP[i] || tot <= 0) continue;
       const share = (sent * r.pop) / tot;
-      host.move(r.id, g, share);
+      moveK(k, r, g, share);
       given += share;
     }
     host.move(hubP[i], g, sent - given);
@@ -1176,6 +1250,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       return;
     }
     rBlocked[k] = 0;
+    refStamp++; // store views resolve lazily, on the first pick that reads a Feira
     const popMin = fPop[a] < fPop[b] ? fPop[a] : fPop[b];
     let capLeft = 15 + popMin * 0.003;
     const fr0 = 0.1 + rKm[k] / 3000;

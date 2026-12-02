@@ -36,7 +36,11 @@ const LONG_AGO = -1e6;
 const LOD1_PX = 26;
 const LOD2_PX = 110;
 /** Per-frame time (ms) for building town plans inside a rebuild, and for pre-building on spare frames. */
-const PLAN_BUDGET_MS = 6;
+const PLAN_BUDGET_MS = 4;
+/** Per-rebuild time (ms) for writing towns whose instances at the new LOD are not cached yet. */
+const LOD_BUILD_MS = 3;
+/** Visibility hysteresis: a miniature appears above this footprint (px) and goes below 0.85 of it. */
+const VIS_PX = 1.5;
 /** Minimum real seconds between instance rebuilds caused only by sim changes (see simDirty). */
 const SIM_REBUILD_S = 0.6;
 /** While deferred plans are still being built, rebuild the instances at most this often (s). */
@@ -98,6 +102,24 @@ interface Town {
   /** Standard fade: shown since / hidden since (uAnimTime s) after screen-space decluttering. */
   markOn: number;
   markOff: number;
+  /**
+   * Instances last written for this town at each LOD (index = lod), valid while its plan, stage, fill,
+   * slot and style are unchanged and no growth animation runs: crossing a detail level or the view
+   * edge then copies them instead of walking the plan again (the old full rebuild cost 20–30 ms).
+   */
+  cache?: (TownCache | undefined)[];
+}
+
+interface TownCache {
+  plan: TownPlan;
+  stage: number;
+  fill: number;
+  slot: number;
+  style: number;
+  /** Instances per batch (CACHED_BATCHES order) and their attribute data. */
+  n: number[];
+  data: Float32Array[][];
+  used: number;
 }
 
 /** Population progress inside a stage, quantized to sixths (a plan change every ~10% of growth). */
@@ -156,6 +178,20 @@ class Batch {
     const o = this.count * 4;
     for (let i = 0; i < this.names.length; i++) this.data[this.names[i]].set(vals[i], o);
     this.count++;
+  }
+
+  /** Appends `n` instances copied from per-attribute arrays (a town's cached instances). */
+  append(src: Float32Array[], n: number): void {
+    if (n <= 0) return;
+    this.ensure(this.count + n);
+    const o = this.count * 4;
+    for (let i = 0; i < this.names.length; i++) this.data[this.names[i]].set(src[i], o);
+    this.count += n;
+  }
+
+  /** Copies instances [from, count) out (per attribute), for the town cache. */
+  slice(from: number): Float32Array[] {
+    return this.names.map((k) => this.data[k].slice(from * 4, this.count * 4));
   }
 
   commit(): void {
@@ -224,6 +260,8 @@ class CitiesLayer implements RenderLayer {
    */
   private planDeadline = Infinity;
   private planPending = false;
+  /** Some towns were drawn at a cached neighbour LOD (build budget spent): rebuild next frame. */
+  private lodPending = false;
   private warm: Town[] = [];
   private fake = fakeMode();
   private fakeT = 0;
@@ -918,7 +956,12 @@ class CitiesLayer implements RenderLayer {
   // ---------------------------------------------------------------- instances
 
   private rebuild(now: number): void {
-    for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows]) b.count = 0;
+    const batches = [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows];
+    for (const b of batches) b.count = 0;
+    // dev A/B: window.__tkCityCacheOff = true walks every plan again (the pre-cache behaviour)
+    const useCache = (globalThis as { __tkCityCacheOff?: boolean }).__tkCityCacheOff !== true;
+    const buildEnd = performance.now() + LOD_BUILD_MS;
+    let lodLeft = false;
     let budget = this.maxInstances;
     let nextEnd = NEVER;
     // biggest on screen first: when the budget runs short, the far small towns go, not the close-up
@@ -943,6 +986,30 @@ class CitiesLayer implements RenderLayer {
       const before = (min: number, max: number, need: number) =>
         animStage ? ps >= 0 && shows(min, max, need, ps, f) : animFill ? shows(min, max, need, s, t.prevFill) : shows(min, max, need, s, f);
       const t0 = animStage ? t.growAt : t.fillAt;
+      const cacheOk = (c: TownCache | undefined) => !!c && c.plan === plan && c.stage === s && c.fill === f && c.slot === t.slot && c.style === t.style;
+      if (useCache && !animating) {
+        let c = t.cache?.[L];
+        let hit = cacheOk(c);
+        // over this rebuild's budget: draw the town at a detail level already cached and finish it later
+        if (!hit && performance.now() > buildEnd && t.cache) {
+          for (const alt of [L - 1, L + 1, L - 2, L + 2]) {
+            if (cacheOk(t.cache[alt])) {
+              c = t.cache[alt];
+              hit = true;
+              lodLeft = true;
+              break;
+            }
+          }
+        }
+        if (hit && c) {
+          for (let i = 0; i < batches.length; i++) batches[i].append(c.data[i], c.n[i]);
+          budget -= c.used;
+          if (budget <= 0) break;
+          continue;
+        }
+      }
+      const starts = batches.map((b) => b.count);
+      const budget0 = budget;
       // stagger: new parts rise one by one; at most ~7 s for a whole stage
       let newCount = 0;
       if (animating) for (const p of plan.parts) if (p.lod <= L && shows(p.minStage, p.maxStage, p.fill, s, f) && !before(p.minStage, p.maxStage, p.fill)) newCount++;
@@ -1013,10 +1080,25 @@ class CitiesLayer implements RenderLayer {
       if (s >= 1) this.puffs.push([plan.heart[0], plan.heart[1], t.slot, 3], [0, STAGE_FOOTPRINT_KM[s] * 0.5, 0, 0], [animStage ? t.growAt : LONG_AGO, NEVER, 0, 0]);
       if (animating) nextEnd = Math.min(nextEnd, t0 + 14.5);
       if (budget <= 0) break;
+      if (useCache && !animating) {
+        if (!t.cache) t.cache = [];
+        t.cache[L] = {
+          plan,
+          stage: s,
+          fill: f,
+          slot: t.slot,
+          style: t.style,
+          n: batches.map((b, i) => b.count - starts[i]),
+          data: batches.map((b, i) => b.slice(starts[i])),
+          used: budget0 - budget,
+        };
+      }
     }
-    for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows]) b.commit();
+    for (const b of batches) b.commit();
     this.planDeadline = Infinity;
     this.rebuildAt = nextEnd;
+    // towns drawn at a stand-in detail level: write the rest on the next frames
+    if (lodLeft) this.lodPending = true;
   }
 
   private rebuildMarks(now: number): void {
@@ -1154,7 +1236,7 @@ class CitiesLayer implements RenderLayer {
       const x = t.x + W * Math.round((v.centerX - t.x) / W);
       const inView = x > b.minX - mx && x < b.maxX + mx && t.z > b.minZ - mz && t.z < b.maxZ + mz;
       // (a migrating camp stays "visible" far out: its standard is the only thing that shows it there)
-      const vis = inView && (footPx > 1.5 || this.arrivalSet.has(t.id));
+      const vis = inView && (footPx > VIS_PX * (t.visible ? 0.85 : 1) || this.arrivalSet.has(t.id));
       if (vis !== t.visible) {
         t.visible = vis;
         this.dirty = true;
@@ -1189,6 +1271,10 @@ class CitiesLayer implements RenderLayer {
     if (now >= this.marksEndAt) this.marksDirty = true;
     const wall = performance.now() / 1000;
     if (this.simDirty && wall - this.simBuiltAt >= SIM_REBUILD_S) this.dirty = true;
+    if (this.lodPending) {
+      this.lodPending = false;
+      this.dirty = true;
+    }
     if (this.dirty || now >= this.rebuildAt) {
       this.simDirty = false;
       this.simBuiltAt = wall;

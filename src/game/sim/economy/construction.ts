@@ -23,6 +23,7 @@ import { BUILDINGS } from "./catalog";
 import {
   LOT_OWNER_CROWN,
   SCR_PRICE,
+  SCR_TAXMUL,
   SLOT_DEPOSITS,
   bestMethod,
   cacheDeposits,
@@ -395,6 +396,16 @@ export function runSlotMonth(st: EconCore, slot: number, s: EconSettlementView, 
   st.months[slot] = (mo + 1) & 0xffff;
   st.lastSlotDay[slot] = day;
   closeMonth(st, slot);
+  // Sales tax (GDD §6b): the positive per-good rate is booked on the town's whole month of use
+  // (baskets, workshop inputs and tools, building materials, army goods) at this slot's prices, still
+  // in SCR_PRICE / SCR_TAXMUL from loadPrices (buyers already paid price × (1 + rate)).
+  const go = slot * G;
+  let salesTax = 0;
+  for (let g = 0; g < G; g++) {
+    const c = st.consumed[go + g];
+    if (c > 0 && SCR_TAXMUL[g] > 1) salesTax += c * SCR_PRICE[g] * (SCR_TAXMUL[g] - 1);
+  }
+  if (salesTax > 0) ctx.fiscal.collect(st.polity[slot], "bens", salesTax);
 }
 
 /** Standalone daily step: slots with slot % 30 === day % 30. */
@@ -460,6 +471,8 @@ export interface HostRealm {
   /** View-only month totals of crown upkeep (obras) and court costs (corte) paid here. */
   obrasCur?: number;
   corteCur?: number;
+  /** View-only: subsidies asked for this month (before the Tesouro cut). */
+  subsWantCur?: number;
   armyNeed: Float32Array;
   armyGot: Float32Array;
   armyPerKPop: number;
@@ -545,6 +558,7 @@ export function createCoreParts(opts: {
       if (line === "subsidios" && realm) {
         // Booked now, charged at the realm month (index.ts): only what the Tesouro still covers after
         // this month's earlier subsidies is paid, so a broke realm pays (and producers get) nothing.
+        realm.subsWantCur = (realm.subsWantCur ?? 0) + v;
         const room = deps ? deps.treasury(p) - realm.subsCur : 0;
         const paid = room > 0 ? (v < room ? v : room) : 0;
         realm.subsCur += paid;

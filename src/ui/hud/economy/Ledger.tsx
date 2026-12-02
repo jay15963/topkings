@@ -480,9 +480,34 @@ function Taxes({ store, s }: { store: EconStore; s: EconSnapshot }) {
   const feira = s.feiras[0];
   const price = (g: number) => feira?.price[g] ?? GOODS_UI[g].basePrice;
   const rateOf = (g: number) => draft[g] ?? t.goodRate[g];
-  const revenue = (g: number) => s.produced[g] * price(g) * 0.25 * (rateOf(g) / 100);
-  let total = 0;
-  for (let g = 0; g < GOOD_COUNT; g++) total += revenue(g);
+  // Same rule as the sim (fiscal.ts): a positive rate is a sales tax the buyers inside the realm pay
+  // on what they consume; a negative one is paid by the Tesouro to the producers on what they sell,
+  // and is cut while the Tesouro is in the red.
+  // The sim's own sales-tax base (last month: baskets, workshop inputs and tools, building materials,
+  // army goods, at the capital Feira price) and the share of the incentives it actually paid.
+  const paidShare = t.incentivePaid ?? 1;
+  const broke = s.treasury < 0 || paidShare < 0.01;
+  const soldOf = (g: number) => (t.soldValue ? t.soldValue[g] : s.consumed[g] * price(g));
+  const revenue = (g: number) => {
+    const r = rateOf(g) / 100;
+    if (r > 0) return soldOf(g) * r;
+    if (r < 0) return broke ? 0 : s.produced[g] * price(g) * r * paidShare;
+    return 0;
+  };
+  let soldAll = 0;
+  let soldTaxed = 0;
+  for (let g = 0; g < GOOD_COUNT; g++) {
+    soldAll += soldOf(g);
+    if (rateOf(g) > 0) soldTaxed += soldOf(g);
+  }
+  let taxIn = 0;
+  let paidOut = 0;
+  for (let g = 0; g < GOOD_COUNT; g++) {
+    const v = revenue(g);
+    if (v >= 0) taxIn += v;
+    else paidOut -= v;
+  }
+  const total = taxIn - paidOut;
   const commit = (g: number, v: number) => {
     void store.order({ kind: "setGoodTax", polityId: s.polityId, good: g, rate: v }, v < 0 ? "coins" : "tick").then(() =>
       setDraft((d) => {
@@ -495,19 +520,60 @@ function Taxes({ store, s }: { store: EconStore; s: EconSnapshot }) {
   return (
     <div className={styles.taxGrid}>
       <div>
-        <div className={styles.toolbar}>
-          <b>Taxa por bem</b>
-          <span className={styles.muted}>−500% (subsídio pago pelo Tesouro) a +500%. Previsão mensal sobre a produção ao preço da Feira.</span>
-          <span className={total >= 0 ? styles.good : styles.bad}>Previsão: {total >= 0 ? "+" : ""}{fmtMoney(total)}/mês</span>
+        <div className={styles.taxExplain}>
+          <div className={styles.taxSide} data-kind="tax">
+            <b>Alíquota positiva · imposto sobre a venda</b>
+            <span>Quem compra o bem dentro do reino paga o preço mais a alíquota; a diferença vai para o Tesouro. O bem fica mais caro e a cesta do povo encolhe.</span>
+          </div>
+          <div className={styles.taxSide} data-kind="sub">
+            <b>Alíquota negativa · incentivo ao produtor</b>
+            <span>O Tesouro paga essa parte do valor vendido a quem produz o bem: mais oficinas e lotes se abrem para ele.{broke ? " O Tesouro está no vermelho: os incentivos estão cortados." : " Se o Tesouro ficar no vermelho, o incentivo é cortado."}</span>
+          </div>
+        </div>
+        <div className={styles.taxPreview}>
+          <span>Previsão do mês</span>
+          <span className={styles.good}>Impostos +{fmtMoney(taxIn)}</span>
+          <span className={paidOut > 0 ? styles.bad : styles.muted}>Incentivos −{fmtMoney(paidOut)}</span>
+          <b className={total >= 0 ? styles.good : styles.bad}>
+            Saldo {total >= 0 ? "+" : "−"}
+            {fmtMoney(Math.abs(total))}/mês
+          </b>
+        </div>
+        <p className={styles.taxBase}>
+          Vendido no reino no último mês (cestas do povo, insumos das oficinas, obras e exército): <b>{fmtMoney(soldAll)}</b>. Só{" "}
+          <b>{fmtMoney(soldTaxed)}</b> são de bens com alíquota positiva{soldAll > 0 ? ` (${Math.round((soldTaxed / soldAll) * 100)}%)` : ""}: os bens crus (grão, peixe, madeira…) saem a 0% por padrão.
+          {paidShare < 0.999 && paidShare > 0.01 ? ` Incentivos pagos em ${Math.round(paidShare * 100)}%: o Tesouro não cobriu tudo.` : ""}
+        </p>
+        <div className={styles.taxHead} aria-hidden>
+          <span />
+          <span>Bem</span>
+          <span>
+            <i>incentivo</i>
+            <i>0</i>
+            <i>imposto</i>
+          </span>
+          <span>Alíquota</span>
+          <span>Efeito/mês</span>
         </div>
         <div className={styles.scrollBox}>
           {GOODS_UI.map((g) => {
             const r = rateOf(g.id);
             const rev = revenue(g.id);
+            const basis =
+              r > 0
+                ? `Imposto: ${r}% sobre ${fmtMoney(soldOf(g.id))} vendidos no reino por mês`
+                : r < 0
+                  ? broke
+                    ? "Incentivo cortado: Tesouro no vermelho"
+                    : `Incentivo: o Tesouro paga ${-r}% de ${fmtMoney(s.produced[g.id] * price(g.id))} produzidos por mês`
+                  : "Sem imposto nem incentivo";
             return (
-              <div key={g.id} className={styles.taxRow} data-sub={r < 0}>
+              <div key={g.id} className={styles.taxRow} data-sub={r < 0} data-cut={r < 0 && broke} title={basis}>
                 <GoodIcon good={g.id} size={20} />
-                <span className={styles.taxName}>{g.name}</span>
+                <span className={styles.taxName}>
+                  {g.name}
+                  <small>{soldOf(g.id) >= 0.05 ? `${fmtMoney(soldOf(g.id))} vendidos` : "nada vendido"}</small>
+                </span>
                 <input
                   type="range"
                   min={GOOD_TAX_MIN}
@@ -521,7 +587,9 @@ function Taxes({ store, s }: { store: EconStore; s: EconSnapshot }) {
                   onKeyUp={(e) => commit(g.id, Number((e.target as HTMLInputElement).value))}
                 />
                 <b className={r < 0 ? styles.good : r > 100 ? styles.bad : undefined}>{r > 0 ? "+" : ""}{r}%</b>
-                <span className={rev >= 0 ? styles.good : styles.bad}>{rev >= 0 ? "+" : ""}{fmtMoney(rev)}</span>
+                <span className={r === 0 ? styles.muted : r > 0 ? styles.good : styles.bad}>
+                  {r === 0 ? "—" : r < 0 && broke ? "cortado" : `${r > 0 ? "+" : "−"}${fmtMoney(Math.abs(rev))}`}
+                </span>
               </div>
             );
           })}
@@ -703,10 +771,41 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
           </Card>
         </>
       )}
+      {s.taxes?.soldValue && <SalesTaxBase s={s} />}
       <Card title="Tesouro Real" wide>
         <LineChart series={h ? [{ label: "Tesouro", color: "#c99a2e", values: h.treasury.subarray(0, n) }] : []} height={140} fmt={fmtMoney} xLabel={monthLabel(store)} tail={store.range} />
       </Card>
     </div>
+  );
+}
+
+/** Where the "Impostos sobre bens" line comes from: the goods sold in the realm and their rate. */
+function SalesTaxBase({ s }: { s: EconSnapshot }) {
+  const t = s.taxes!;
+  const rows = GOODS_UI.map((g) => ({ g, sold: t.soldValue[g.id], rate: t.goodRate[g.id] }))
+    .filter((x) => x.sold >= 0.05)
+    .sort((a, b) => b.sold * Math.max(0, b.rate) - a.sold * Math.max(0, a.rate) || b.sold - a.sold)
+    .slice(0, 6);
+  return (
+    <Card title="De onde vem o imposto sobre bens" wide>
+      <table className={styles.table}>
+        <thead>
+          <tr><th>Bem</th><th>Vendido no reino/mês</th><th>Alíquota</th><th>Imposto/mês</th></tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 && <tr><td colSpan={4} className={styles.muted}>Nada vendido no reino no último mês.</td></tr>}
+          {rows.map(({ g, sold, rate }) => (
+            <tr key={g.id}>
+              <td className={styles.goodCell}><GoodIcon good={g.id} size={18} />{g.name}</td>
+              <td>{fmtMoney(sold)}</td>
+              <td className={rate > 0 ? undefined : styles.muted}>{rate > 0 ? `+${rate}%` : rate < 0 ? `${rate}% (incentivo)` : "0%"}</td>
+              <td className={rate > 0 ? styles.good : styles.muted}>{rate > 0 ? `+${fmtMoney((sold * rate) / 100)}` : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className={styles.muted}>O imposto cobra a alíquota sobre tudo o que as cidades do reino compram: cestas do povo, insumos das oficinas, obras e exército. Bens crus saem a 0% por padrão; suba a alíquota na aba Impostos para cobrar deles.</p>
+    </Card>
   );
 }
 

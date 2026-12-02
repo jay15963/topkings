@@ -12,7 +12,6 @@ import {
   MIN_ARMY_MEN,
   marchKmPerDay,
   simCellOf,
-  type ArmyInfo,
   type BattleInfo,
   type BattleSide,
   type Order,
@@ -24,7 +23,7 @@ import { kmBetween } from "../society/dmath";
 import { fnvWord } from "../world/math";
 import { readJson, writeJson } from "../save/codec";
 import { yearASOf } from "../crown/shared";
-import type { AiHost } from "./host";
+import type { AiArmy, AiHost } from "./host";
 
 const DEFEND_DAYS = 20;
 /**
@@ -45,7 +44,7 @@ const AT_KM = 12;
 const WEAK_SHARE = 0.35;
 const WEAK_MORALE = 0.35;
 
-const power = (a: ArmyInfo) => a.men * a.quality * a.morale;
+const power = (a: AiArmy) => a.men * a.quality * a.morale;
 
 export class Tactics {
   readonly host: AiHost;
@@ -66,7 +65,7 @@ export class Tactics {
   }
 
   /** Who drives this army: "ai" path, "bot" path, or nobody (the human). */
-  private controller(a: ArmyInfo): "ai" | "aiPlayer" | "bot" | null {
+  private controller(a: AiArmy): "ai" | "aiPlayer" | "bot" | null {
     const h = this.host;
     if (a.polityId !== h.playerPolity) return "ai";
     if (a.flags & ARMY_FLAG.delegated) return "aiPlayer";
@@ -108,7 +107,7 @@ export class Tactics {
     }
   }
 
-  private decide(a: ArmyInfo, enemies: readonly PolityId[], armies: readonly ArmyInfo[], speed: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
+  private decide(a: AiArmy, enemies: readonly PolityId[], armies: readonly AiArmy[], speed: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
     const h = this.host;
     const owner = h.sh.ctx.field.owner;
     const me = a.polityId;
@@ -117,9 +116,9 @@ export class Tactics {
     // the nearest own settlement, disbands there if it is a remnant, else holds in Defender.
     if (a.men < MIN_ARMY_MEN || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
     // (1) defend own land.
-    let threat: ArmyInfo | null = null;
+    let threat: AiArmy | null = null;
     let threatKm = Infinity;
-    let prey: ArmyInfo | null = null;
+    let prey: AiArmy | null = null;
     let preyKm = Infinity;
     for (const o of armies) {
       if (o.kind !== "army" || !enemies.includes(o.polityId)) continue;
@@ -205,7 +204,7 @@ export class Tactics {
   }
 
   /** Home to the nearest own settlement; disband a remnant there, else hold in Defender. */
-  private regroup(a: ArmyInfo, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
+  private regroup(a: AiArmy, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
     const h = this.host;
     const b = h.sh.bridge;
     if (!b) return false;
@@ -233,7 +232,7 @@ export class Tactics {
     return false;
   }
 
-  private moveTo(a: ArmyInfo, lon: number, lat: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
+  private moveTo(a: AiArmy, lon: number, lat: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
     // Already heading there (same destination cell): nothing to do.
     if (a.etaDays >= 0 && Number.isFinite(a.destLon) && simCellOf(a.destLon, a.destLat) === simCellOf(lon, lat)) return false;
     if (a.posture !== "marcha") this.send(ctl, { kind: "setPosture", polityId: a.polityId, armyId: a.id, posture: "marcha" }, day);
@@ -241,7 +240,7 @@ export class Tactics {
   }
 
   /** Battle decisions of AI-driven sides (act 2 only). */
-  private battles(day: number, armies: readonly ArmyInfo[]): void {
+  private battles(day: number, armies: readonly AiArmy[]): void {
     const h = this.host;
     const list = h.battles();
     for (const b of list) {
@@ -251,7 +250,7 @@ export class Tactics {
     }
   }
 
-  private side(b: BattleInfo, s: BattleSide, o: BattleSide, k: number, day: number, armies: readonly ArmyInfo[]): void {
+  private side(b: BattleInfo, s: BattleSide, o: BattleSide, k: number, day: number, armies: readonly AiArmy[]): void {
     const key = b.id * 2 + k;
     const pol = s.polityIds[0];
     if (!pol) return;
