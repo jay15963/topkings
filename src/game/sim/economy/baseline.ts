@@ -32,6 +32,14 @@ const X_BIG = G + 7;
 const X_N = G + 8;
 export const BASE_D = G + 9;
 
+/** Grão per 1000 peasants per month at fertility 0.75 (tuned so grão clears near its base price). */
+const GRAIN_YIELD = 3.9;
+/** Share of the harvest kept back as next year's seed. */
+const SEED_SHARE = 0.1;
+/** Grão eaten per unit of gado / cavalos raised (fodder). */
+const FODDER_GADO = 0.5;
+const FODDER_CAVALOS = 2;
+
 const SPOIL = new Float32Array([0.06, 0.25, 0.15, 0.3, 0, 0.01, 0, 0, 0.02, 0.02, 0, 0, 0, 0, 0.02, 0, 0, 0.01, 0.01, 0.01, 0.01, 0, 0.3, 0.04, 0.01, 0, 0, 0, 0, 0.01]);
 const HEAD_TAX = [0, 0.05, 0.1, 0.2, 0.35];
 const WAGE_FLOOR = [1, 1.6, 3];
@@ -98,10 +106,10 @@ export function slotContribution(grid: EconomyDeps["grid"], cell: number, pop: n
   const slope = grid.slope[cell] / 255;
   const temp = grid.tempC[cell];
   const farm = k * shC;
-  out[GOOD.grao] = farm * 4.4 * (0.25 + fert);
+  out[GOOD.grao] = farm * GRAIN_YIELD * (0.25 + fert);
   out[GOOD.peixe] = coast ? farm * 0.9 : river >= 4 ? farm * 0.45 : 0;
   out[GOOD.gado] = farm * 0.35 * (0.4 + (1 - slope) * (1 - fert));
-  out[GOOD.frutas] = temp > 12 ? farm * 0.3 * moist : 0;
+  out[GOOD.frutas] = temp > 12 ? farm * 0.2 * moist : 0;
   out[GOOD.sal] = coast ? k * 0.14 : k * 0.04 * (1 - moist);
   out[GOOD.madeira] = k * 0.4 * moist;
   out[GOOD.pedra] = k * 0.2 * (0.2 + slope);
@@ -114,6 +122,12 @@ export function slotContribution(grid: EconomyDeps["grid"], cell: number, pop: n
   out[GOOD.ferro] = k * 0.06 * rough;
   out[GOOD.cobre] = k * 0.04 * rough;
   out[GOOD.estanho] = k * 0.008 * rough * (temp < 15 ? 1 : 0.3);
+  // Precious metal (hill veins + river placers) and the luxury raws of their climates.
+  out[GOOD.ouro] = k * 0.005 * rough + (river >= 4 ? k * 0.0015 : 0);
+  out[GOOD.incenso] = temp > 19 && moist < 0.4 ? k * 0.008 * (1 - moist) : 0;
+  out[GOOD.especiarias] = temp > 21 && moist > 0.45 ? k * 0.008 * moist : coast && temp > 17 ? k * 0.0015 : 0;
+  out[GOOD.seda] = temp > 11 && temp < 25 && moist > 0.4 ? farm * 0.003 * fert : 0;
+  out[GOOD.tinturas] = coast ? k * 0.004 : moist > 0.5 ? k * 0.0015 : 0;
   out[X_DESERT] = temp > 18 && moist < 0.2 ? farm : 0;
   out[X_K] = k;
   out[X_KA] = k * shA;
@@ -135,6 +149,9 @@ export interface EconBaseline {
   drainEvents(): EconEvent[];
   /** View/debug: realm aggregate (k, towns) or null. */
   realmInfo(p: PolityId): { k: number; towns: number; sol: number[]; instr: number } | null;
+  /** Aggregated store of a tier-0 realm (Feira trade / treaties move goods in and out). */
+  stockOf(p: PolityId, g: GoodId): number;
+  addStock(p: PolityId, g: GoodId, dq: number): void;
   /** Wall ms of the last daily+realm months (view only). */
   readonly stats: { refreshes: number; realmMonths: number };
 }
@@ -275,9 +292,32 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
       PROD[g] = drv[g] > 0 ? drv[g] : 0;
       CONS[g] = 0;
     }
-    PROD[GOOD.grao] = (PROD[GOOD.grao] + desert * 4.4 * green) * ideaMul;
+    // Harvest luck: a deterministic good/bad year per realm (no RNG stream touched).
+    const hv = fnv(fnv(0x51ed27, r.id), Math.floor(day / 360)) >>> 0;
+    const harvest = 0.78 + 0.44 * ((hv % 1024) / 1023);
+    PROD[GOOD.grao] = (PROD[GOOD.grao] + desert * GRAIN_YIELD * green) * ideaMul * harvest;
+    PROD[GOOD.frutas] *= 0.7 + 0.3 * harvest;
     PROD[GOOD.gado] += desert * 0.35 * green;
     PROD[GOOD.ferro] *= ideaMul;
+    // Tool wear: every trade blunts its tools; without ferramentas raw output drops up to 15 %.
+    const toolWant = K * 0.012;
+    const toolGot = Math.min(toolWant, avail(stock, GOOD.ferramentas));
+    CONS[GOOD.ferramentas] += toolGot;
+    r.demCur[GOOD.ferramentas] += toolWant;
+    const toolSat = toolWant > 0 ? toolGot / toolWant : 1;
+    const rawMul = 0.85 + 0.15 * toolSat;
+    for (let g = 0; g <= GOOD.cavalos; g++) PROD[g] *= rawMul;
+    // Seed grain and fodder: herds and studs eat grão; short fodder thins them.
+    CONS[GOOD.grao] += PROD[GOOD.grao] * SEED_SHARE;
+    r.demCur[GOOD.grao] += PROD[GOOD.grao] * SEED_SHARE;
+    const fodder = PROD[GOOD.gado] * FODDER_GADO + PROD[GOOD.cavalos] * FODDER_CAVALOS;
+    if (fodder > 0) {
+      const fs = Math.min(1, avail(stock, GOOD.grao) / fodder);
+      CONS[GOOD.grao] += fodder * fs;
+      r.demCur[GOOD.grao] += fodder;
+      PROD[GOOD.gado] *= 0.6 + 0.4 * fs;
+      PROD[GOOD.cavalos] *= 0.5 + 0.5 * fs;
+    }
     const kA = Math.max(0, drv[X_KA]);
     const kL = Math.max(0, drv[X_KL]);
     const shA = kA / K;
@@ -287,12 +327,28 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
     const art = kA * (1 + 0.5 * a.instr) * ideaMul;
     craft(stock, art, GOOD.tecidos, 0.5, PROD[GOOD.la] >= PROD[GOOD.linho] ? GOOD.la : GOOD.linho, 1.5);
     craft(stock, art, GOOD.ceramica, 0.6, GOOD.argila, 1);
-    craft(stock, art, GOOD.ferramentas, 0.15, GOOD.ferro, 0.8);
-    craft(stock, art, GOOD.armas, 0.12, GOOD.ferro, 1);
+    // Charcoal and pitch from wood; bronze from copper + tin (the forge feeds on both).
+    make(stock, GOOD.piche, art * 0.035, GOOD.madeira, 2, -1, 0);
+    const tinBronze = make(stock, GOOD.bronze, art * 0.1, GOOD.cobre, 0.8, GOOD.estanho, 0.2);
+    make(stock, GOOD.bronze, (art * 0.1 - tinBronze) * 0.5, GOOD.cobre, 1.4, -1, 0); // arsenical, no tin
+    // Tools and weapons: half the smiths work bronze, half iron; then copper, then stone and wood.
+    let w = art * 0.15;
+    w -= make(stock, GOOD.ferramentas, w * 0.5, GOOD.bronze, 0.5, GOOD.madeira, 0.5);
+    w -= make(stock, GOOD.ferramentas, w, GOOD.ferro, 0.8, GOOD.piche, 0.3);
+    w -= make(stock, GOOD.ferramentas, w, GOOD.bronze, 0.5, GOOD.madeira, 0.5);
+    w -= make(stock, GOOD.ferramentas, w, GOOD.cobre, 1, GOOD.madeira, 0.5);
+    make(stock, GOOD.ferramentas, w * 0.5, GOOD.pedra, 2, GOOD.madeira, 1);
+    // Armourers follow the war: a host in the field orders its ration of arms (+10 %).
+    w = art * 0.06 + r.armyPerKPop * K * 0.165;
+    w -= make(stock, GOOD.armas, w, GOOD.ferro, 1, GOOD.madeira, 0.5);
+    w -= make(stock, GOOD.armas, w, GOOD.bronze, 0.6, GOOD.madeira, 0.5);
+    make(stock, GOOD.armas, w * 0.4, GOOD.pedra, 1.5, GOOD.madeira, 1.5);
     craft(stock, art, GOOD.moveis, 0.08, GOOD.madeira, 2);
     craft(stock, art, GOOD.pao, 0.4, GOOD.grao, 0.8);
-    craft(stock, art, GOOD.vinho, 0.2, GOOD.frutas, 1.2);
-    if (shL > 0.02) craft(stock, art, GOOD.papel, 0.05, GOOD.linho, 1);
+    craft(stock, art, GOOD.vinho, 0.3, GOOD.frutas, 1.2);
+    // Jewellers work the realm's gold; paper from flax where letrados read.
+    make(stock, GOOD.joias, art * 0.02, GOOD.ouro, 0.8, -1, 0);
+    if (shL > 0.01) craft(stock, art, GOOD.papel, 0.05, GOOD.linho, 1);
     for (let g = 0; g < G; g++) stock[g] += PROD[g] - CONS[g];
     // Army draw (§8).
     const armyK = r.armyPerKPop * K;
@@ -311,9 +367,14 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
     const sat = survival(stock, K, r);
     const upper = shA + shL;
     const comfort = (take(stock, GOOD.ceramica, K * (0.1 + upper * 0.3), r) + take(stock, GOOD.vinho, K * (0.2 + upper * 0.3), r) + take(stock, GOOD.gado, K * 0.3, r) + (upper > 0.05 ? take(stock, GOOD.papel, K * upper * 0.1, r) : 1) + take(stock, GOOD.moveis, K * upper * 0.05, r)) / 5;
-    const kLux = K * (shA * 0.3 + shL);
-    const lux = upper > 0.05 && kLux > 0 ? (take(stock, GOOD.joias, kLux * 0.02, r) + take(stock, GOOD.especiarias, kLux * 0.03, r) + take(stock, GOOD.seda, kLux * 0.01, r) + take(stock, GOOD.incenso, kLux * 0.02, r) + take(stock, GOOD.cavalos, kLux * 0.01, r)) / 5 : 0;
-    const sol = 4 * sat + 4 * comfort + 2 * lux;
+    const kLux = K * (shC * 0.03 + shA * 0.3 + shL);
+    const lux = kLux > 0 ? (take(stock, GOOD.joias, kLux * 0.02, r) + take(stock, GOOD.especiarias, kLux * 0.03, r) + take(stock, GOOD.seda, kLux * 0.01, r) + take(stock, GOOD.incenso, kLux * 0.02, r) + take(stock, GOOD.cavalos, kLux * 0.01, r) + take(stock, GOOD.tinturas, kLux * 0.015, r)) / 6 : 0;
+    // Public works and order: houses, walls and roads wear out (madeira, pedra, argila, piche for roofs
+    // and hulls), carts need cavalos, the militia keeps its
+    // arms; temples burn incenso and keep joias. Shortage lowers SoL (and so loyalty).
+    const works = 0.3 * take(stock, GOOD.madeira, K * 0.15, r) + 0.2 * take(stock, GOOD.pedra, K * 0.025, r) + 0.15 * take(stock, GOOD.argila, K * 0.03, r) + 0.1 * take(stock, GOOD.cavalos, K * 0.003, r) + 0.1 * toolSat + 0.1 * take(stock, GOOD.armas, K * 0.002, r) + 0.05 * take(stock, GOOD.piche, K * 0.002, r);
+    const devo = (take(stock, GOOD.incenso, K * 0.006, r) * 2 + take(stock, GOOD.joias, K * 0.0005, r) + take(stock, GOOD.bronze, K * 0.0005, r)) / 4;
+    const sol = 4 * sat + 3.2 * comfort + 0.5 * works + 0.3 * devo + 2 * lux;
     const wageBase = 3.05 * r.price[GOOD.grao] + 0.1 * r.price[GOOD.sal] + 0.1 * r.price[GOOD.tecidos];
     for (let c = 0; c < 3; c++) {
       const target = c === 0 ? sol : Math.min(10, sol + c * 0.8);
@@ -381,6 +442,21 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
     PROD[out] += made;
     CONS[inp] += made * per;
   }
+  function avail(stock: Float64Array, g: number): number {
+    const v = stock[g] + PROD[g] - CONS[g];
+    return v > 0 ? v : 0;
+  }
+  /** Craft `want` units of `out` from up to two inputs (per-unit qty); returns the units made. */
+  function make(stock: Float64Array, out: GoodId, want: number, a: GoodId, pa: number, b: number, pb: number): number {
+    if (want <= 0) return 0;
+    let made = Math.min(want, avail(stock, a) / pa);
+    if (b >= 0) made = Math.min(made, avail(stock, b) / pb);
+    if (made <= 0) return 0;
+    PROD[out] += made;
+    CONS[a] += made * pa;
+    if (b >= 0) CONS[b] += made * pb;
+    return made;
+  }
   function take(stock: Float64Array, g: number, q: number, r: BaseRealm): number {
     r.demCur[g] += q;
     if (q <= 0) return 1;
@@ -392,7 +468,7 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
   function eat(stock: Float64Array, g: number, factor: number, left: number, r: BaseRealm): number {
     if (left <= 0) return 0;
     const want = left / factor;
-    r.demCur[g] += want * 0.25;
+    r.demCur[g] += g === GOOD.grao ? want : want * 0.25;
     const got = Math.min(want, Math.max(0, stock[g]));
     stock[g] -= got;
     CONS[g] += got;
@@ -491,6 +567,16 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
       const e = events;
       events = [];
       return e;
+    },
+    stockOf(p, g) {
+      const a = aggs.get(p);
+      return a ? a.stock[g] : 0;
+    },
+    addStock(p, g, dq) {
+      const a = aggs.get(p);
+      if (!a) return;
+      const v = a.stock[g] + dq;
+      a.stock[g] = v > 0 ? v : 0;
     },
     realmInfo(p) {
       const a = aggs.get(p);

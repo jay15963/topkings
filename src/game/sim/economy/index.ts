@@ -47,6 +47,7 @@ import {
   type TreatyView,
 } from "./types";
 import type { EconBaseline } from "./baseline";
+import { createFeiraNet } from "./market";
 
 export * from "./types";
 
@@ -148,6 +149,10 @@ interface Realm {
   lodMonths: number;
   /** Bit g = price of g currently spiking (hysteresis: on at 3×, re-armed below 2.4×). */
   spikeMask: number;
+  /** Feira (market region of neighbouring realms, market.ts createFeiraNet) — 0 = none; derived. */
+  feira: number;
+  /** Trade tariffs since the last realm month (market.ts routes; booked into budget.income.comercio). */
+  comCur: number;
 }
 
 function newRealm(id: PolityId): Realm {
@@ -155,6 +160,8 @@ function newRealm(id: PolityId): Realm {
   const r: Realm = {
     id,
     price: new Float32Array(BASE_PRICE),
+    feira: 0,
+    comCur: 0,
     supCur: g(),
     demCur: g(),
     sup: g(),
@@ -409,6 +416,38 @@ export function createEconomy(parts: EconParts = {}) {
     }
     return r;
   };
+
+  // ---- Feiras: market regions of neighbouring realms + organic trade (market.ts) ----
+  /** A realm's store: the aggregated ledger for far realms, else the capital's celeiro. */
+  function storeAvail(p: PolityId, g: GoodId): number {
+    const r = realms.get(p);
+    if (r && r.tier === 0 && baseHook) return baseHook.stockOf(p, g);
+    const slot = deps ? capitalSlot(p) : -1;
+    return slot >= 0 ? Math.max(0, st.stock[slot * GOOD_COUNT + g]) : 0;
+  }
+  function storeMove(p: PolityId, g: GoodId, dq: number): void {
+    const r = realms.get(p);
+    if (r && r.tier === 0 && baseHook) return baseHook.addStock(p, g, dq);
+    const slot = deps ? capitalSlot(p) : -1;
+    if (slot < 0) return;
+    const i = slot * GOOD_COUNT + g;
+    const v = st.stock[i] + dq;
+    st.stock[i] = v > 0 ? v : 0;
+  }
+  const net = createFeiraNet(
+    {
+      realms: () => realmList,
+      capital(p) {
+        const s = deps!.settlement(deps!.capitalOf(p));
+        return s ? { id: s.id, lon: s.lon, lat: s.lat } : null;
+      },
+      settlementName: (id) => (deps && deps.settlementName ? deps.settlementName(id) : "capital"),
+      atWar: (a, b) => a !== b && deps!.atWar(a, b),
+      available: storeAvail,
+      move: storeMove,
+    },
+    { push: (e: EconEvent) => events.push(e) },
+  );
 
   // ---- slots ----
   function slotFor(id: SettlementId): number {
@@ -756,7 +795,8 @@ export function createEconomy(parts: EconParts = {}) {
       if (mul < PRICE_MIN_MUL) mul = PRICE_MIN_MUL;
       else if (mul > PRICE_MAX_MUL) mul = PRICE_MAX_MUL;
       const target = BASE_PRICE[g] * mul;
-      r.price[g] += 0.35 * (target - r.price[g]);
+      // In a Feira the price is the region's (market.ts feiraMonth writes it to every member).
+      if (r.feira === 0) r.price[g] += 0.35 * (target - r.price[g]);
       // Goods the realm holds or makes itself never "arrive" (goodArrived fires on imports only).
       if (r.stock[g] > 0.05 || r.prod[g] > 0) r.seen |= 1 << g;
       const bit = 1 << g;
@@ -809,14 +849,16 @@ export function createEconomy(parts: EconParts = {}) {
     b.expense.subsidios = subs;
     // The war module already credited the full land income: take back the (1 − weight) share.
     const mo = r.lodMonths;
-    const delta = (r.headCur + r.goodsCur + r.prodTaxCur - subs - land * (1 - TERRA_WEIGHT)) * mo + b.income.comercio + b.income.tratados - b.expense.tratados;
+    // Tariffs of the organic trade (market.ts) since the last realm month, shown per month.
+    b.income.comercio = r.comCur / mo;
+    const delta = (r.headCur + r.goodsCur + r.prodTaxCur - subs - land * (1 - TERRA_WEIGHT)) * mo + r.comCur; // treaty payments already moved Tesouro → Tesouro (treatyMonth)
+    r.comCur = 0;
     d.addTreasury(r.id, delta);
     b.treasury = d.treasury(r.id);
     const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
     const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
     b.net = inc - exp;
     r.headCur = r.goodsCur = r.prodTaxCur = r.subsCur = 0;
-    b.income.comercio = 0;
     b.income.tratados = 0;
     b.expense.tratados = 0;
     // Head tax ≥ "Pesado" upsets the towns (§4): applied to the capital as a realm-wide proxy.
@@ -883,11 +925,13 @@ export function createEconomy(parts: EconParts = {}) {
     if (a < 0 || b < 0) return endTreaty(t, "broken", day);
     const g = t.terms.good;
     const G = GOOD_COUNT;
-    const q = Math.min(t.terms.qty, st.stock[a * G + g]);
+    void G;
+    // Ships from the exporter's store (its Feira's capital celeiro or aggregated ledger) to the importer's.
+    const q = Math.min(t.terms.qty, storeAvail(exp, g));
     const pay = Math.min(q * t.terms.price, Math.max(0, d.treasury(imp)));
     const shipped = t.terms.price > 0 ? Math.min(q, pay / t.terms.price) : q;
-    st.stock[a * G + g] -= shipped;
-    st.stock[b * G + g] += shipped;
+    storeMove(exp, g, -shipped);
+    storeMove(imp, g, shipped);
     const ri = realmOf(imp);
     if (shipped > 0.05 && !(ri.seen & (1 << g))) {
       ri.seen |= 1 << g;
@@ -1103,21 +1147,31 @@ export function createEconomy(parts: EconParts = {}) {
     const feiras: FeiraView[] = [];
     const flows: EconSnapshot["flows"] = [];
     if (r) {
-      const capId = d.capitalOf(viewer);
-      const cap = d.settlement(capId);
-      feiras.push({
-        id: 1,
-        name: `Feira de ${d.settlementName ? d.settlementName(capId) : "capital"}`,
-        hubSettlementId: capId,
-        lon: cap ? cap.lon : 0,
-        lat: cap ? cap.lat : 0,
-        polityId: viewer,
-        members: 0,
-        color: 0xc9a14a,
-        price: new Float32Array(r.price),
-        supply: new Float32Array(r.sup),
-        demand: new Float32Array(r.dem),
-      });
+      // The viewer's Feira first, then the Feiras its routes reach.
+      const own = r.feira;
+      const fv = net.view(own);
+      if (fv) feiras.push(fv);
+      for (const f of net.neighbours(own, [])) {
+        const v = net.view(f);
+        if (v) feiras.push(v);
+      }
+      if (!fv) {
+        const capId = d.capitalOf(viewer);
+        const cap = d.settlement(capId);
+        feiras.unshift({
+          id: 0,
+          name: `Feira de ${d.settlementName ? d.settlementName(capId) : "capital"}`,
+          hubSettlementId: capId,
+          lon: cap ? cap.lon : 0,
+          lat: cap ? cap.lat : 0,
+          polityId: viewer,
+          members: 1,
+          color: 0xc9a14a,
+          price: new Float32Array(r.price),
+          supply: new Float32Array(r.sup),
+          demand: new Float32Array(r.dem),
+        });
+      }
       // Treaty flows (golden dotted lines on the map).
       for (const t of treaties) {
         if (t.state !== "active" || (t.fromId !== viewer && t.toId !== viewer)) continue;
@@ -1126,6 +1180,8 @@ export function createEconomy(parts: EconParts = {}) {
         if (a && b) flows.push({ fromLon: a.lon, fromLat: a.lat, toLon: b.lon, toLat: b.lat, good: t.terms.good, qty: t.lastShipped, kind: "tratado", blocked: false });
       }
     }
+    // Organic trade between Feiras (real flows of the last route months, strongest first).
+    for (const f of net.flows()) if (flows.length < 200) flows.push(f);
     let cities: CityEconView[] | null = null;
     if (r && day - citiesSentDay >= 10) {
       citiesSentDay = day;
@@ -1287,9 +1343,11 @@ export function createEconomy(parts: EconParts = {}) {
       const o = s * 3;
       sol[j] = st.sol[o] * st.strataShare[o] + st.sol[o + 1] * st.strataShare[o + 1] + st.sol[o + 2] * st.strataShare[o + 2];
       instr[j] = st.instrucao[s];
-      feira[j] = st.feira[s];
+      feira[j] = realms.get(st.pol[s])?.feira ?? 0;
     }
-    return { ids, sol, instrucao: instr, feira, feiraColor: new Uint32Array([0, 0xc9a14a]) };
+    const feiraColor = new Uint32Array(net.count + 1);
+    for (let f = 1; f <= net.count; f++) feiraColor[f] = net.color(f);
+    return { ids, sol, instrucao: instr, feira, feiraColor };
   }
 
   // ---- checksum / codec ----
@@ -1319,6 +1377,7 @@ export function createEconomy(parts: EconParts = {}) {
     for (const t of treaties) h = fnv(fnv(h, t.id), t.monthsDone + (t.state === "active" ? 1000 : 0));
     if (coreHook) h = fnv(h, coreHook.checksum());
     if (baseHook) h = fnv(h, baseHook.checksum());
+    h = net.checksum(h);
     return h >>> 0;
   }
 
@@ -1326,7 +1385,7 @@ export function createEconomy(parts: EconParts = {}) {
     [s.sid, s.pol, s.stock, s.produced, s.consumed, new Uint8Array(s.lotBuilding.buffer, s.lotBuilding.byteOffset, s.lotBuilding.length), s.lotLevel, s.lotMethod, s.lotDeposit, s.lotStaff, s.lotEff, s.lotProfit, s.lotBuild, s.lotOwner, s.strataShare, s.sol, s.wage, s.savings, s.employed, s.instrucao, s.obraCap, s.feira, s.famine, s.mark] as const;
 
   const codec: StateCodec = {
-    version: 2,
+    version: 3,
     save(w: StateWriter) {
       w.i32(st.cap);
       w.i32(st.n);
@@ -1365,6 +1424,7 @@ export function createEconomy(parts: EconParts = {}) {
         w.i32(r.winStart);
         w.i32(r.lodMonths);
         w.i32(r.spikeMask);
+        w.f64(r.comCur);
         w.str(JSON.stringify(r.budget));
       }
       w.str(JSON.stringify(treaties));
@@ -1376,6 +1436,7 @@ export function createEconomy(parts: EconParts = {}) {
       if (coreHook) coreHook.codec.save(w);
       w.u8(baseHook ? 1 : 0);
       if (baseHook) baseHook.codec.save(w);
+      net.save(w);
     },
     load(rd: StateReader) {
       const cap = rd.i32();
@@ -1423,6 +1484,7 @@ export function createEconomy(parts: EconParts = {}) {
         r.winStart = rd.i32();
         r.lodMonths = rd.i32();
         r.spikeMask = rd.i32();
+        r.comCur = rd.f64();
         r.budget = JSON.parse(rd.str()) as BudgetView;
       }
       treaties = JSON.parse(rd.str()) as Treaty[];
@@ -1433,6 +1495,7 @@ export function createEconomy(parts: EconParts = {}) {
       for (const a of [hist.day, hist.treasury, hist.income, hist.expense, hist.strataPop, hist.sol, hist.instrucao, hist.armySupply, hist.price, hist.produced, hist.consumed, hist.stock]) rd.arrayInto(a);
       if (rd.u8() === 1 && coreHook) coreHook.codec.load(rd);
       if (rd.u8() === 1 && baseHook) baseHook.codec.load(rd);
+      net.load(rd, realmList);
       events = [];
       freeHint = 0;
       histDirty = mapDirty = true;
@@ -1489,6 +1552,8 @@ export function createEconomy(parts: EconParts = {}) {
         realmMonth(r, day);
       }
       for (let k = 0; k < treaties.length; k++) if (treaties[k].id % ECON_CYCLE_DAYS === slot) treatyMonth(treaties[k], day);
+      // Feiras (regional prices) and organic trade between neighbouring Feiras.
+      net.daily(day);
       const ms = now() - t0;
       perfMs = perfMs ? perfMs * 0.995 + ms * 0.005 : ms;
       coreMs = coreMs ? coreMs * 0.995 + coreMsAcc * 0.005 : coreMsAcc;
@@ -1497,6 +1562,7 @@ export function createEconomy(parts: EconParts = {}) {
     yearly(_yearAS: number, _day: number) {
       if (!deps) return;
       recomputeTiers();
+      net.yearly();
       // Drop dead realms and old closed treaties (compaction, deterministic order kept).
       const live = new Set<number>();
       for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0) live.add(st.pol[i]);
@@ -1556,6 +1622,8 @@ export function createEconomy(parts: EconParts = {}) {
     },
     /** View/debug: aggregated far-realm info (baseline.ts). */
     baselineInfo: (p: PolityId) => (baseHook ? baseHook.realmInfo(p) : null),
+    /** Feiras + organic trade of the last full month (harness / dev). */
+    marketStats: () => ({ feiras: net.count, ...net.lastMonth() }),
     realmPrice: (p: PolityId, g: GoodId) => realms.get(p)?.price[g] ?? BASE_PRICE[g],
     realmTotals(p: PolityId) {
       const r = realms.get(p);

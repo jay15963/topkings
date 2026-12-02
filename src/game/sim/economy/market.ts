@@ -25,6 +25,7 @@ import {
   type EconOrder,
   type EconomyDeps,
   type FeiraView,
+  type TradeFlowView,
 } from "./types";
 
 const G = GOOD_COUNT;
@@ -888,3 +889,497 @@ export function marketHostFromCore(
     rascunhoNear: hooks?.rascunhoNear,
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Feira network over the realm ledgers (M4 wave C, market wiring).
+//
+// The per-settlement layer above needs econ-core slots for every town; far realms run aggregated
+// (baseline.ts), so the live game builds its Feiras on the realm ledgers instead: a Feira is a market
+// region of neighbouring realms (greedy hubs by population: every realm whose capital lies within
+// NET_HUB_KM of a bigger hub's capital joins it). One price per good per Feira from the summed supply
+// and demand of all member realms (full-detail towns and aggregated realms alike). Routes join Feiras
+// whose hubs are within NET_ROUTE_KM; every month each route moves goods down the price gradient
+// (capacity by population, friction by distance + importer tariff), closed by war between the hubs'
+// realms. Cost: Feira and route months on their 30-day slot; rebuild yearly or when marked dirty.
+// ---------------------------------------------------------------------------------------------
+
+export interface NetRealm {
+  readonly id: PolityId;
+  price: Float32Array;
+  sup: Float32Array;
+  dem: Float32Array;
+  cons: Float32Array;
+  tariff: number;
+  pop: number;
+  /** Feira id of the realm (0 = none), written by the net. */
+  feira: number;
+  /** Trade tariffs collected since the realm's last month (index.ts books them). */
+  comCur: number;
+}
+
+export interface FeiraNetHost {
+  /** Live realm ledgers in a deterministic order. */
+  realms(): readonly NetRealm[];
+  capital(p: PolityId): { id: SettlementId; lon: number; lat: number } | null;
+  settlementName(id: SettlementId): string;
+  atWar(a: PolityId, b: PolityId): boolean;
+  /** Goods a realm can ship now (its store). */
+  available(p: PolityId, g: number): number;
+  /** Move goods in (+) or out (−) of a realm's store. */
+  move(p: PolityId, g: number, dq: number): void;
+}
+
+const NET_HUB_KM = 850;
+const NET_ROUTE_KM = 1500;
+const NET_LAND_KM = 900;
+const NET_MAX_ROUTES = 5;
+const NET_SHARE = 0.35;
+const NET_KEEP_MONTHS = 2;
+const NET_PICKS = 3;
+const NET_MAX_VIEWS = 200;
+
+export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent): unknown }) {
+  let count = 0;
+  let hubP = new Int32Array(1);
+  let hubSid = new Int32Array(1);
+  let fLon = new Float32Array(1);
+  let fLat = new Float32Array(1);
+  let fPop = new Float64Array(1);
+  let names: string[] = [""];
+  let memStart = new Int32Array(2);
+  let mem = new Int32Array(0);
+  let price = new Float32Array(G);
+  let supV = new Float32Array(G);
+  let demV = new Float32Array(G);
+  let impCur = new Float32Array(G);
+  let expCur = new Float32Array(G);
+  let nRoutes = 0;
+  let rA = new Int32Array(0);
+  let rB = new Int32Array(0);
+  let rKm = new Float32Array(0);
+  let rGood = new Int32Array(0);
+  let rQty = new Float32Array(0);
+  let rDir = new Int32Array(0);
+  let rBlocked = new Uint8Array(0);
+  let rFlows = new Uint8Array(0);
+  let dirty = true;
+  const byId = new Map<number, NetRealm>();
+  const gap = new Float32Array(G);
+  const stats = { flowsMonth: 0, volumeMonth: 0, tariffMonth: 0, routes: 0, blocked: 0 };
+
+  function realmsById(): Map<number, NetRealm> {
+    byId.clear();
+    for (const r of host.realms()) byId.set(r.id, r);
+    return byId;
+  }
+
+  function rebuild(): void {
+    const list: { r: NetRealm; lon: number; lat: number; sid: number }[] = [];
+    for (const r of host.realms()) {
+      const c = r.pop > 0 ? host.capital(r.id) : null;
+      if (c) list.push({ r, lon: c.lon, lat: c.lat, sid: c.id });
+      else r.feira = 0;
+    }
+    list.sort((a, b) => b.r.pop - a.r.pop || a.r.id - b.r.id);
+    const m = list.length;
+    const owner = new Int32Array(m).fill(-1);
+    const hubs: number[] = [];
+    for (let i = 0; i < m; i++) {
+      if (owner[i] >= 0) continue;
+      owner[i] = hubs.length;
+      for (let j = i + 1; j < m; j++)
+        if (owner[j] < 0 && Math.abs(list[j].lat - list[i].lat) * 110.57 <= NET_HUB_KM && kmBetween(list[i].lon, list[i].lat, list[j].lon, list[j].lat) <= NET_HUB_KM) owner[j] = hubs.length;
+      hubs.push(i);
+    }
+    const n = hubs.length;
+    const oldPrice = price;
+    const oldHub = new Map<number, number>();
+    for (let f = 1; f <= count; f++) oldHub.set(hubP[f], f);
+    hubP = new Int32Array(n + 1);
+    hubSid = new Int32Array(n + 1);
+    fLon = new Float32Array(n + 1);
+    fLat = new Float32Array(n + 1);
+    fPop = new Float64Array(n + 1);
+    names = new Array<string>(n + 1).fill("");
+    price = new Float32Array((n + 1) * G);
+    supV = new Float32Array((n + 1) * G);
+    demV = new Float32Array((n + 1) * G);
+    impCur = new Float32Array((n + 1) * G);
+    expCur = new Float32Array((n + 1) * G);
+    memStart = new Int32Array(n + 2);
+    mem = new Int32Array(m);
+    let w = 0;
+    for (let k = 0; k < n; k++) {
+      const f = k + 1;
+      const h = list[hubs[k]];
+      hubP[f] = h.r.id;
+      hubSid[f] = h.sid;
+      fLon[f] = h.lon;
+      fLat[f] = h.lat;
+      names[f] = `Feira de ${host.settlementName(h.sid)}`;
+      memStart[f] = w;
+      const o = f * G;
+      const src = oldHub.get(h.r.id) ?? 0;
+      let popSum = 0;
+      for (let i = 0; i < m; i++) {
+        if (owner[i] !== k) continue;
+        const r = list[i].r;
+        mem[w++] = r.id;
+        r.feira = f;
+        popSum += r.pop;
+        if (src === 0) for (let g = 0; g < G; g++) price[o + g] += r.price[g] * r.pop;
+      }
+      fPop[f] = popSum;
+      if (src > 0) for (let g = 0; g < G; g++) price[o + g] = oldPrice[src * G + g];
+      else for (let g = 0; g < G; g++) price[o + g] = popSum > 0 ? price[o + g] / popSum : BASE_PRICE[g];
+      memStart[f + 1] = w;
+    }
+    count = n;
+    // Routes: nearest hubs within NET_ROUTE_KM (≤ NET_MAX_ROUTES per Feira, union of both sides).
+    const pairs = new Set<number>();
+    const ra: number[] = [];
+    const rb: number[] = [];
+    const rk: number[] = [];
+    for (let a = 1; a <= n; a++) {
+      const near: { b: number; d: number }[] = [];
+      for (let b = 1; b <= n; b++) {
+        if (b === a) continue;
+        const d = kmBetween(fLon[a], fLat[a], fLon[b], fLat[b]);
+        if (d <= NET_ROUTE_KM) near.push({ b, d });
+      }
+      near.sort((x, y) => x.d - y.d || x.b - y.b);
+      for (let i = 0; i < near.length && i < NET_MAX_ROUTES; i++) {
+        const lo = a < near[i].b ? a : near[i].b;
+        const hi = a < near[i].b ? near[i].b : a;
+        const key = lo * 65536 + hi;
+        if (pairs.has(key)) continue;
+        pairs.add(key);
+        ra.push(lo);
+        rb.push(hi);
+        rk.push(near[i].d);
+      }
+    }
+    nRoutes = ra.length;
+    rA = Int32Array.from(ra);
+    rB = Int32Array.from(rb);
+    rKm = Float32Array.from(rk);
+    rGood = new Int32Array(nRoutes).fill(-1);
+    rQty = new Float32Array(nRoutes);
+    rDir = new Int32Array(nRoutes);
+    rBlocked = new Uint8Array(nRoutes);
+    rFlows = new Uint8Array(nRoutes);
+    dirty = false;
+    realmsById();
+  }
+
+  function feiraMonth(f: number, rs: Map<number, NetRealm>): void {
+    const o = f * G;
+    let pop = 0;
+    for (let g = 0; g < G; g++) {
+      supV[o + g] = impCur[o + g];
+      demV[o + g] = expCur[o + g];
+      impCur[o + g] = 0;
+      expCur[o + g] = 0;
+    }
+    for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+      const r = rs.get(mem[k]);
+      if (!r || r.feira !== f) continue;
+      pop += r.pop;
+      for (let g = 0; g < G; g++) {
+        supV[o + g] += r.sup[g];
+        demV[o + g] += r.dem[g];
+      }
+    }
+    fPop[f] = pop;
+    for (let g = 0; g < G; g++) {
+      let ratio = (demV[o + g] + 1) / (supV[o + g] + 1);
+      if (ratio < 1e-3) ratio = 1e-3;
+      let mul = pow075(ratio);
+      if (mul < PRICE_MIN_MUL) mul = PRICE_MIN_MUL;
+      else if (mul > PRICE_MAX_MUL) mul = PRICE_MAX_MUL;
+      price[o + g] += PRICE_SMOOTH * (BASE_PRICE[g] * mul - price[o + g]);
+    }
+    for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+      const r = rs.get(mem[k]);
+      if (r && r.feira === f) r.price.set(price.subarray(o, o + G));
+    }
+  }
+
+  /** Goods Feira `e` can export (members' store above NET_KEEP_MONTHS of their own use). */
+  function surplus(e: number, g: number, rs: Map<number, NetRealm>): number {
+    let s = 0;
+    for (let k = memStart[e]; k < memStart[e + 1]; k++) {
+      const r = rs.get(mem[k]);
+      if (!r || r.feira !== e) continue;
+      const v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
+      if (v > 0) s += v;
+    }
+    return s;
+  }
+
+  function ship(e: number, i: number, g: number, q: number, rs: Map<number, NetRealm>): number {
+    let left = q;
+    for (let k = memStart[e]; k < memStart[e + 1] && left > 1e-6; k++) {
+      const r = rs.get(mem[k]);
+      if (!r || r.feira !== e) continue;
+      const v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
+      if (v <= 0) continue;
+      const t = v < left ? v : left;
+      host.move(r.id, g, -t);
+      left -= t;
+    }
+    const sent = q - left;
+    if (sent <= 0) return 0;
+    // Spread over the importing Feira by population (hub gets the rest).
+    let given = 0;
+    const tot = fPop[i];
+    for (let k = memStart[i]; k < memStart[i + 1]; k++) {
+      const r = rs.get(mem[k]);
+      if (!r || r.feira !== i || r.id === hubP[i] || tot <= 0) continue;
+      const share = (sent * r.pop) / tot;
+      host.move(r.id, g, share);
+      given += share;
+    }
+    host.move(hubP[i], g, sent - given);
+    return sent;
+  }
+
+  function routeMonth(k: number, day: number, rs: Map<number, NetRealm>): void {
+    const a = rA[k];
+    const b = rB[k];
+    rQty[k] = 0;
+    rGood[k] = -1;
+    rFlows[k] = 0;
+    const war = host.atWar(hubP[a], hubP[b]);
+    if (war) {
+      if (!rBlocked[k]) {
+        rBlocked[k] = 1;
+        events.push({ type: "routeClosed", a: hubP[a], b: hubP[b], day, lon: (fLon[a] + fLon[b]) * 0.5, lat: (fLat[a] + fLat[b]) * 0.5 });
+      }
+      return;
+    }
+    rBlocked[k] = 0;
+    const popMin = fPop[a] < fPop[b] ? fPop[a] : fPop[b];
+    let capLeft = 15 + popMin * 0.003;
+    const fr0 = 0.1 + rKm[k] / 3000;
+    let best = 0;
+    for (let dir = 0; dir < 2; dir++) {
+      const e = dir === 0 ? a : b;
+      const i = dir === 0 ? b : a;
+      const imp = rs.get(hubP[i]);
+      const cross = hubP[e] !== hubP[i];
+      const tariff = cross && imp ? imp.tariff / 100 : 0;
+      const eo = e * G;
+      const io = i * G;
+      for (let g = 0; g < G; g++) {
+        const pe = price[eo + g];
+        gap[g] = pe > 0 ? (price[io + g] - pe * (1 + fr0 + tariff)) / pe : 0;
+      }
+      for (let pass = 0; pass < NET_PICKS && capLeft > 0.05; pass++) {
+        let g = -1;
+        let gv = 0;
+        for (let x = 0; x < G; x++)
+          if (gap[x] > gv) {
+            gv = gap[x];
+            g = x;
+          }
+        if (g < 0) break;
+        gap[g] = 0;
+        let q = capLeft * (gv < 0.6 ? gv / 0.6 : 1) * NET_SHARE;
+        const s = surplus(e, g, rs);
+        if (q > s) q = s;
+        if (q < 0.05) continue;
+        const sent = ship(e, i, g, q, rs);
+        if (sent <= 0) continue;
+        capLeft -= sent;
+        impCur[io + g] += sent;
+        expCur[eo + g] += sent;
+        stats.flowsMonth++;
+        stats.volumeMonth += sent;
+        rFlows[k]++;
+        rQty[k] += sent;
+        if (sent > best) {
+          best = sent;
+          rGood[k] = g;
+          rDir[k] = dir === 0 ? 1 : -1;
+        }
+        if (tariff > 0 && imp) {
+          const t = sent * price[eo + g] * tariff;
+          imp.comCur += t;
+          stats.tariffMonth += t;
+        }
+      }
+    }
+  }
+
+  let accFlows = 0;
+  let accVol = 0;
+  let accTar = 0;
+  const api = {
+    stats,
+    get count() {
+      return count;
+    },
+    markDirty() {
+      dirty = true;
+    },
+    yearly() {
+      dirty = true;
+    },
+    daily(day: number) {
+      const slot = day % ECON_CYCLE_DAYS;
+      if (dirty && slot === 0) rebuild();
+      if (count === 0) return;
+      const rs = byId;
+      for (let f = 1 + ((slot + ECON_CYCLE_DAYS - 1) % ECON_CYCLE_DAYS); f <= count; f += ECON_CYCLE_DAYS) feiraMonth(f, rs);
+      for (let k = slot; k < nRoutes; k += ECON_CYCLE_DAYS) routeMonth(k, day, rs);
+      if (slot === ECON_CYCLE_DAYS - 1) {
+        let fl = 0;
+        let bl = 0;
+        for (let k = 0; k < nRoutes; k++) {
+          fl += rFlows[k];
+          bl += rBlocked[k];
+        }
+        accFlows = fl;
+        accVol = stats.volumeMonth;
+        accTar = stats.tariffMonth;
+        stats.volumeMonth = 0;
+        stats.tariffMonth = 0;
+        stats.flowsMonth = 0;
+        stats.routes = nRoutes;
+        stats.blocked = bl;
+      }
+    },
+    /** Last full month: flows, volume (units), tariffs collected. */
+    lastMonth: () => ({ flows: accFlows, volume: accVol, tariffs: accTar, routes: nRoutes, blocked: stats.blocked }),
+    feiraOfRealm: (r: NetRealm) => r.feira,
+    hubOf: (f: number) => hubP[f],
+    color: (f: number) => FEIRA_PALETTE[fnvWord(FNV_OFFSET, hubSid[f] >>> 0) % FEIRA_PALETTE.length],
+    view(f: number): FeiraView | null {
+      if (f <= 0 || f > count) return null;
+      const o = f * G;
+      return {
+        id: f,
+        name: names[f],
+        hubSettlementId: hubSid[f],
+        lon: fLon[f],
+        lat: fLat[f],
+        polityId: hubP[f],
+        members: memStart[f + 1] - memStart[f],
+        color: FEIRA_PALETTE[fnvWord(FNV_OFFSET, hubSid[f] >>> 0) % FEIRA_PALETTE.length],
+        price: price.slice(o, o + G),
+        supply: supV.slice(o, o + G),
+        demand: demV.slice(o, o + G),
+      };
+    },
+    /** Feiras whose hubs are joined by a route to `f`. */
+    neighbours(f: number, out: number[]): number[] {
+      out.length = 0;
+      for (let k = 0; k < nRoutes; k++) {
+        if (rA[k] === f) out.push(rB[k]);
+        else if (rB[k] === f) out.push(rA[k]);
+      }
+      return out;
+    },
+    flows(): TradeFlowView[] {
+      const idx: number[] = [];
+      for (let k = 0; k < nRoutes; k++) if (rQty[k] > 0 || rBlocked[k]) idx.push(k);
+      idx.sort((x, y) => rQty[y] - rQty[x] || x - y);
+      const out: TradeFlowView[] = [];
+      for (let j = 0; j < idx.length && out.length < NET_MAX_VIEWS; j++) {
+        const k = idx[j];
+        const fwd = rDir[k] >= 0;
+        const e = fwd ? rA[k] : rB[k];
+        const i = fwd ? rB[k] : rA[k];
+        out.push({ fromLon: fLon[e], fromLat: fLat[e], toLon: fLon[i], toLat: fLat[i], good: rGood[k] < 0 ? 0 : rGood[k], qty: rQty[k], kind: rKm[k] > NET_LAND_KM ? "mar" : "terra", blocked: rBlocked[k] === 1 });
+      }
+      return out;
+    },
+    save(w: StateWriter): void {
+      w.i32(count);
+      w.u8(dirty ? 1 : 0);
+      w.array(hubP);
+      w.array(hubSid);
+      w.array(fLon);
+      w.array(fLat);
+      w.array(fPop);
+      for (let f = 1; f <= count; f++) w.str(names[f]);
+      w.array(memStart);
+      w.i32(mem.length);
+      w.array(mem);
+      for (const a of [price, supV, demV, impCur, expCur]) w.array(a);
+      w.i32(nRoutes);
+      for (const a of [rA, rB, rKm, rGood, rQty, rDir, rBlocked, rFlows]) w.array(a);
+      w.i32(accFlows);
+      w.f64(accVol);
+      w.f64(accTar);
+      w.f64(stats.volumeMonth);
+      w.f64(stats.tariffMonth);
+      w.i32(stats.blocked);
+    },
+    load(r: StateReader, realms: readonly NetRealm[]): void {
+      count = r.i32();
+      dirty = r.u8() === 1;
+      const n1 = count + 1;
+      hubP = new Int32Array(n1);
+      hubSid = new Int32Array(n1);
+      fLon = new Float32Array(n1);
+      fLat = new Float32Array(n1);
+      fPop = new Float64Array(n1);
+      for (const a of [hubP, hubSid, fLon, fLat, fPop]) r.arrayInto(a);
+      names = [""];
+      for (let f = 1; f <= count; f++) names.push(r.str());
+      memStart = new Int32Array(count + 2);
+      r.arrayInto(memStart);
+      mem = new Int32Array(r.i32());
+      r.arrayInto(mem);
+      price = new Float32Array(n1 * G);
+      supV = new Float32Array(n1 * G);
+      demV = new Float32Array(n1 * G);
+      impCur = new Float32Array(n1 * G);
+      expCur = new Float32Array(n1 * G);
+      for (const a of [price, supV, demV, impCur, expCur]) r.arrayInto(a);
+      nRoutes = r.i32();
+      rA = new Int32Array(nRoutes);
+      rB = new Int32Array(nRoutes);
+      rKm = new Float32Array(nRoutes);
+      rGood = new Int32Array(nRoutes);
+      rQty = new Float32Array(nRoutes);
+      rDir = new Int32Array(nRoutes);
+      rBlocked = new Uint8Array(nRoutes);
+      rFlows = new Uint8Array(nRoutes);
+      for (const a of [rA, rB, rKm, rGood, rQty, rDir, rBlocked, rFlows]) r.arrayInto(a);
+      accFlows = r.i32();
+      accVol = r.f64();
+      accTar = r.f64();
+      stats.volumeMonth = r.f64();
+      stats.tariffMonth = r.f64();
+      stats.blocked = r.i32();
+      stats.routes = nRoutes;
+      // Realm → Feira links are derived from the member lists.
+      for (const x of realms) x.feira = 0;
+      byId.clear();
+      for (const x of realms) byId.set(x.id, x);
+      const rs = byId;
+      for (let f = 1; f <= count; f++)
+        for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+          const x = rs.get(mem[k]);
+          if (x) x.feira = f;
+        }
+    },
+    checksum(h: number): number {
+      h = fnvWord(h, count);
+      h = fnvWord(h, nRoutes);
+      for (let f = 1; f <= count; f++) {
+        let s = 0;
+        for (let g = 0; g < G; g++) s += price[f * G + g] * (g + 1);
+        h = fnvWord(h, Math.round(s * 64) >>> 0);
+        h = fnvWord(h, hubP[f] >>> 0);
+      }
+      for (let k = 0; k < nRoutes; k++) h = fnvWord(h, (Math.round(rQty[k] * 16) + rBlocked[k] * 7919) >>> 0);
+      return h >>> 0;
+    },
+  };
+  return api;
+}
+export type FeiraNet = ReturnType<typeof createFeiraNet>;

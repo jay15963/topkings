@@ -47,7 +47,7 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     if (r.aiCooldown === year + 1 || !r.tier) return;
     let need = -1;
     for (const g of WANTED)
-      if (r.dem[g] > 0.5 && r.stock[g] < r.dem[g] * 0.5 && r.price[g] > 1.4 * econ.realmPrice(0, g)) {
+      if (r.dem[g] > 0.5 && r.stock[g] < r.dem[g] * 0.5 && r.price[g] > 1.15 * econ.realmPrice(0, g)) {
         need = g;
         break;
       }
@@ -101,7 +101,18 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     if (short(r, GOOD.tecidos)) pick.push("tecelaria", "linhal", "pastagem");
     if (short(r, GOOD.ceramica)) pick.push("olaria", "barreiro");
     if (short(r, GOOD.pao)) pick.push("moinho");
-    pick.push("fazenda", "pastagem", "lenhadores", "pedreira", "armazem");
+    if (short(r, GOOD.madeira)) pick.push("lenhadores");
+    if (short(r, GOOD.pedra)) pick.push("pedreira");
+    if (short(r, GOOD.bronze) || short(r, GOOD.cobre) || short(r, GOOD.estanho)) pick.push("mina", "fundicao");
+    if (short(r, GOOD.piche)) pick.push("carvoaria");
+    if (short(r, GOOD.incenso)) pick.push("templo", "incensal");
+    if (short(r, GOOD.papel)) pick.push("papelaria", "linhal");
+    if (short(r, GOOD.joias)) pick.push("ourivesaria", "mina");
+    if (short(r, GOOD.tinturas)) pick.push("corantes");
+    if (short(r, GOOD.especiarias)) pick.push("especiaria");
+    if (short(r, GOOD.seda)) pick.push("sericultura");
+    // A balanced crown: food, materials, a forge, then a temple and the granary.
+    pick.push("fazenda", "pastagem", "lenhadores", "pedreira", "ferraria", "mina", "templo", "armazem");
     for (const key of pick) if (econ.applyOrder({ kind: "buildInLot", polityId: p, settlementId: capId, lot, buildingKey: key }, day, "ai") === null) return;
   }
   econ.setAi(tick);

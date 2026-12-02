@@ -386,7 +386,7 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
 export function runSlotMonth(st: EconCore, slot: number, s: EconSettlementView, ctx: EconCoreCtx, day: number): void {
   if (s.polity !== st.polity[slot]) st.polity[slot] = s.polity;
   const ideas = ctx.deps.ideasMask(s.polity);
-  loadPrices(st, slot, ctx.market);
+  loadPrices(st, slot, ctx.market, ctx.fiscal, s.polity);
   produceSlot(st, slot, s, ideas, ctx, day);
   popsSlot(st, slot, s, ctx, day);
   constructSlot(st, slot, s, ctx, day);

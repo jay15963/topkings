@@ -672,10 +672,16 @@ const SCR_TAKEN = new Float64Array(G);
 const SCR_TAKEN_IN = new Int8Array(G);
 const SCR_INSAT = new Float64Array(8);
 
-/** Fill SCR_PRICE for a slot. */
-export function loadPrices(st: EconCore, slot: number, market: EconMarketPort): void {
+/** Producer's share of the sale value per good after the realm's goods tax (subsidy > 1). */
+export const SCR_NETMUL = new Float64Array(G).fill(1);
+/** Fill SCR_PRICE for a slot (and SCR_NETMUL from the realm's per-good tax when `fiscal` is given). */
+export function loadPrices(st: EconCore, slot: number, market: EconMarketPort, fiscal?: EconFiscalPort, polity?: number): void {
   const f = st.feira[slot];
   for (let g = 0; g < G; g++) SCR_PRICE[g] = market.price(slot, f, g);
+  for (let g = 0; g < G; g++) {
+    const m = fiscal && polity !== undefined ? 1 - fiscal.goodRate(polity, g) : 1;
+    SCR_NETMUL[g] = m > 0 ? m : 0;
+  }
 }
 
 /** Cost (moedas) of the survival basket of 1000 people of stratum k at the given prices. */
@@ -765,7 +771,8 @@ export function methodMargin(st: EconCore, slot: number, b: number, m: number, d
   let revenue = 0;
   for (const o of md.outputs) {
     const g = o.good < 0 ? (depositId >= 0 ? st.deposits[depositId].good : -1) : o.good;
-    if (g >= 0) revenue += o.qty * eff * SCR_PRICE[g];
+    // Net of the goods tax / plus the subsidy: taxes steer investment and method choice.
+    if (g >= 0) revenue += o.qty * eff * SCR_PRICE[g] * SCR_NETMUL[g];
   }
   let cost = 0;
   for (const i of md.inputs) {
@@ -982,8 +989,10 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
       const v = q * SCR_PRICE[g];
       revenue += v;
       const r = fiscal.goodRate(polity, g);
-      if (r > 0) fiscal.collect(polity, "bens", v * r);
-      else if (r < 0) subsidy += fiscal.pay(polity, "subsidios", -v * r);
+      if (r > 0) {
+        fiscal.collect(polity, "bens", v * r);
+        subsidy -= v * r; // the goods tax comes out of the producer's takings
+      } else if (r < 0) subsidy += fiscal.pay(polity, "subsidios", -v * r);
     }
 
     // Institutions: effects scale with work.

@@ -208,6 +208,13 @@ async function run(o: RunOpts): Promise<RunResult> {
     const r = sim.submitOrder({ seq: 1, order: { kind: "foundDynasty", polityId: dynastyPolity } });
     if (verbose) console.log(`   dynasty: foundDynasty ${dynastyPolity} → ${r.ok ? "ok" : `rejected (${r.reason})`}`);
     sim.setFollow(dynastyPolity);
+    // M4 experiment: "--econ-tax 12:-300" sets the player's per-good tax (logged order, replay-safe).
+    const et = arg("econ-tax", "");
+    if (et) {
+      const [g, rate] = et.split(":").map(Number);
+      const rr = sim.submitOrder({ seq: 2, order: { kind: "setGoodTax", polityId: dynastyPolity, good: g, rate } });
+      console.log(`   econ-tax: setGoodTax good ${g} rate ${rate} → ${rr.ok ? "ok" : `rejected (${rr.reason})`}`);
+    }
   }
 
   const endDay = Math.min(SILENCE_DAY, years * 365);
@@ -267,10 +274,19 @@ async function run(o: RunOpts): Promise<RunResult> {
     for (const o of snap.peaceOffers ?? []) if (o.to === snap.dynasty?.polityId) letters.add(o.id);
     pool.release(snap);
   };
+  const econTaxRaw = arg("econ-tax", "");
+  const econTax = econTaxRaw ? econTaxRaw.split(":").map(Number) : null;
+  let econTaxSeq = 100;
   while (sim.day < endDay && !sim.ended) {
     let to = Math.min(endDay, sim.day + sliceDays);
     if (o.saveAtDay !== undefined && !checkpoint && !checkpointError && sim.day < o.saveAtDay) to = Math.min(to, o.saveAtDay);
     sim.advance(to, 1e9, now);
+    // M4 experiment: keep "--econ-tax G:RATE" on the current player realm (heirs move the dynasty).
+    if (econTax) {
+      const pp = sim.crown.playerPolity;
+      const rv = pp ? sim.economy.realmView(pp) : null;
+      if (rv && rv.goodTax[econTax[0]] !== econTax[1]) sim.submitOrder({ seq: ++econTaxSeq, order: { kind: "setGoodTax", polityId: pp, good: econTax[0], rate: econTax[1] } });
+    }
     // Exact halts (breakpoints, player battles, decisions): the harness acknowledges at once.
     if (sim.halted) {
       halts++;
@@ -543,6 +559,15 @@ function economyLines(sim: Simulation): string[] {
   }
   out.push(`   M4 goods (produced/consumed per month, mean price, ${realms} realms, ${st.n} slots): ${cells.join(" · ")}`);
   out.push(`   M4 goods without a working sink/source: ${dead.length ? dead.join(", ") : "none"}`);
+  // Balance table: every good, world produced / consumed per month and mean price; none may be zero.
+  const zero: string[] = [];
+  const rows: string[] = [];
+  for (let g = 0; g < 30; g++) {
+    rows.push(`${names[g]} ${fmt(prod[g], 1)}/${fmt(cons[g], 1)}@${fmt(realms ? priceSum[g] / realms : 0, 2)}`);
+    if (!(prod[g] > 0) || !(cons[g] > 0)) zero.push(names[g]);
+  }
+  out.push(`   M4 balance (world prod/cons per month @ mean price): ${rows.join(" | ")}`);
+  out.push(`   M4 balance assert: ${zero.length ? `ASSERT FAILED (zero prod or cons: ${zero.join(", ")})` : "OK (all 30 goods produced and consumed)"}`);
   // Army consumption (§8) and LOD tiers (§9).
   let armed = 0;
   let supSum = 0;
@@ -568,8 +593,14 @@ function economyLines(sim: Simulation): string[] {
     for (let l = 0; l < 12; l++) if (st.lotBuilding[i * 12 + l] >= 0) aiLots++;
   }
   out.push(`   M4 army supply: ${armed} realms with hosts · mean supply ${fmt(armed ? supSum / armed : 1, 2)} · min ${fmt(supMin, 2)} (quality ×${fmt(0.7 + 0.3 * supMin, 2)}) · ${starved} under 0.7 · LOD tiers 0/1/2 = ${tiers[0]}/${tiers[1]}/${tiers[2]} · AI neighbour lots built ${aiLots}`);
+  {
+    const m = e.marketStats();
+    out.push(`   M4 market: ${m.feiras} Feiras over ${realms} realms · ${m.routes} routes (${m.blocked} closed by war) · last month ${m.flows} organic flows, ${fmt(m.volume, 1)} units, tariffs ${fmt(m.tariffs, 2)}`);
+  }
   const p = sim.crown.playerPolity;
   if (p) {
+    const pt = e.realmTotals(p);
+    if (pt) out.push(`   M4 player output: ferro ${fmt(pt.prod[12], 2)} · armas ${fmt(pt.prod[18], 2)} · ferramentas ${fmt(pt.prod[17], 2)} · grão ${fmt(pt.prod[0], 1)} · comércio (tarifas) ${fmt(pt.budget.income.comercio, 2)}`);
     const t = e.realmTotals(p);
     if (t) {
       const b = t.budget;
