@@ -57,6 +57,7 @@ function run(subsidy: number, startTreasury: number, days: number, tariffPool = 
   const defaults = Array.from(r.goodTax);
   if (subsidy) check(econ.applyOrder({ kind: "setGoodTax", polityId: 1, good: GOOD.ferro, rate: subsidy }, 0, "player") === null, `ordem setGoodTax ferro ${subsidy}% aceita`);
   let subsBooked = 0;
+  let courtBooked = 0;
   const comLines: number[] = [];
   let lastMonth = r.lastMonth;
   for (let day = 1; day <= days; day++) {
@@ -65,20 +66,23 @@ function run(subsidy: number, startTreasury: number, days: number, tariffPool = 
     if (r.lastMonth !== lastMonth) {
       lastMonth = r.lastMonth;
       subsBooked += r.budget.expense.subsidios;
+      courtBooked += r.budget.expense.corte;
       comLines.push(r.budget.income.comercio);
     }
   }
-  return { treasury, subsBooked, defaults, comLines, pool: r.comCur, ferroProd: r.prod[GOOD.ferro] };
+  return { treasury, subsBooked, courtBooked, defaults, comLines, pool: r.comCur, ferroProd: r.prod[GOOD.ferro] };
 }
 
 console.log("selftest-fiscal");
 const base = run(0, 5000, 360);
 check(base.defaults[GOOD.joias] > 0 && base.defaults[GOOD.especiarias] > 0 && base.defaults[GOOD.seda] > 0, "luxo nasce com imposto leve (joias/especiarias/seda > 0)");
-check(base.defaults[GOOD.ferro] === 0 && base.defaults[GOOD.grao] === 0 && base.defaults.filter((v) => v !== 0).length === 5, "demais bens começam em 0");
+// Pass 2: bens is a sales tax; the 9 workshop goods start at +5 %, luxuries at +10 %, raw goods at 0.
+check(base.defaults[GOOD.ferro] === 0 && base.defaults[GOOD.grao] === 0, `bens brutos começam em 0 (${base.defaults.filter((v) => v !== 0).length} bens com taxa)`);
 check(base.ferroProd > 0, `as cidades do morro produzem ferro (${base.ferroProd.toFixed(3)}/mês)`);
 const sub = run(-300, 5000, 360);
 check(sub.subsBooked > 0, `subsídio do ferro lançado em "subsídios" (${sub.subsBooked.toFixed(3)} no ano)`);
-const drop = base.treasury - sub.treasury;
+// Court pomp spends a share of the surplus, so a poorer Tesouro also spends less on the court.
+const drop = base.treasury - sub.treasury - (sub.courtBooked - base.courtBooked);
 check(Math.abs(drop - sub.subsBooked) < 1e-6 * Math.max(1, sub.subsBooked) + 1e-9, `o Tesouro paga exatamente o lançado (Δ ${drop.toFixed(4)} = ${sub.subsBooked.toFixed(4)})`);
 const broke = run(-300, -1e6, 360);
 check(broke.subsBooked === 0, "Tesouro em dívida: o subsídio é cortado");

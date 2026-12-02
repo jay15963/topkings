@@ -457,6 +457,9 @@ export interface HostRealm {
   goodsCur: number;
   prodTaxCur: number;
   subsCur: number;
+  /** View-only month totals of crown upkeep (obras) and court costs (corte) paid here. */
+  obrasCur?: number;
+  corteCur?: number;
   armyNeed: Float32Array;
   armyGot: Float32Array;
   armyPerKPop: number;
@@ -489,6 +492,11 @@ export interface CoreParts {
  * fills the 7 area potentials of a slot (econ-data areaPotentials) when a slot gets a new settlement.
  * `army` = ARMY_NEED rows of index.ts ([good, qty per 1000 men]).
  */
+/** Stable identity of a deposit across builds: good × 2^20 + cell. */
+function depKey(d: import("./types").Deposit): number {
+  return d.good * 1048576 + d.cell;
+}
+
 export function createCoreParts(opts: {
   getDeps: () => EconomyDeps | null;
   deposits: () => import("./types").Deposit[];
@@ -504,6 +512,8 @@ export function createCoreParts(opts: {
   let host: HostSlots | null = null;
   const events: import("./types").EconEvent[] = [];
   let deps: EconomyDeps | null = null;
+  /** Old → new deposit index after loading a save with another deposit list (applied on next bind). */
+  let pendingRemap: Int32Array | null = null;
 
   const market: EconMarketPort = {
     price: (_slot, _f, g) => (realm ? realm.price[g] : coreTables().basePrice[g]),
@@ -533,13 +543,21 @@ export function createCoreParts(opts: {
     pay(p, line, v) {
       if (v <= 0) return 0;
       if (line === "subsidios" && realm) {
-        realm.subsCur += v;
-        return v;
+        // Booked now, charged at the realm month (index.ts): only what the Tesouro still covers after
+        // this month's earlier subsidies is paid, so a broke realm pays (and producers get) nothing.
+        const room = deps ? deps.treasury(p) - realm.subsCur : 0;
+        const paid = room > 0 ? (v < room ? v : room) : 0;
+        realm.subsCur += paid;
+        return paid;
       }
       if (!deps) return 0;
       const t = deps.treasury(p);
       const paid = t > 0 ? Math.min(t, v) : 0;
       if (paid > 0) deps.addTreasury(p, -paid);
+      if (realm && paid > 0) {
+        if (line === "obras") realm.obrasCur = (realm.obrasCur ?? 0) + paid;
+        else if (line === "corte") realm.corteCur = (realm.corteCur ?? 0) + paid;
+      }
       return paid;
     },
   };
@@ -610,6 +628,33 @@ export function createCoreParts(opts: {
     core.obraCap = h.obraCap;
     core.feira = h.feira;
     core.famine = h.famine;
+    if (pendingRemap) remapDeposits(h, pendingRemap);
+  }
+
+  /** After loading a save whose deposit list differs: remap / relink every lot's deposit (no crash). */
+  function remapDeposits(h: HostSlots, map: Int32Array): void {
+    pendingRemap = null;
+    const dp = deps ?? opts.getDeps();
+    for (let slot = 0; slot < h.n; slot++) {
+      const o = slot * SLOT_DEPOSITS;
+      for (let k = 0; k < SLOT_DEPOSITS; k++) {
+        const v = core.slotDeps[o + k];
+        core.slotDeps[o + k] = v >= 0 && v < map.length ? map[v] : -1;
+      }
+      const id = boundId[slot];
+      const s = id >= 0 && dp ? dp.settlement(id) : null;
+      if (s) cacheDeposits(core, slot, s.lon, s.lat);
+      for (let l = 0; l < L; l++) {
+        const li = slot * L + l;
+        const v = core.lotDeposit[li];
+        if (v < 0) continue;
+        let nv = v < map.length ? map[v] : -1;
+        if (nv >= 0 && core.depLot[nv] >= 0) nv = -1;
+        if (nv < 0 && s && dp && core.lotBuilding[li] >= 0) nv = pickDeposit(core, slot, core.lotBuilding[li], dp.ideasMask(s.polity), dp.saharaGreen(), -1);
+        core.lotDeposit[li] = nv;
+        if (nv >= 0) core.depLot[nv] = li;
+      }
+    }
   }
 
   /** New occupant of a slot: reset the extras, area potentials, nearby deposits, starting farm. */
@@ -709,7 +754,13 @@ export function createCoreParts(opts: {
         w.array(core.lastSlotDay);
         w.array(core.months);
         w.array(core.slotDeps);
-        w.i32(core.depReserve.length);
+        // Deposit block: −(n + 1) marks the keyed layout (good × 2^20 + cell per deposit), so a build
+        // whose deposit list changed can map reserves and lot links by (good, cell) on load.
+        const ndw = core.depReserve.length;
+        w.i32(-ndw - 1);
+        const keys = new Int32Array(ndw);
+        for (let i = 0; i < ndw && i < core.deposits.length; i++) keys[i] = depKey(core.deposits[i]);
+        w.array(keys);
         w.array(core.depReserve);
         w.array(core.depLot);
         w.i32(core.feiraBestSlot.length);
@@ -735,13 +786,44 @@ export function createCoreParts(opts: {
         r.arrayInto(core.lastSlotDay);
         r.arrayInto(core.months);
         r.arrayInto(core.slotDeps);
-        const nd = r.i32();
-        core.depReserve = new Float64Array(nd);
-        core.depLot = new Int32Array(nd);
-        r.arrayInto(core.depReserve);
-        r.arrayInto(core.depLot);
+        const ndRaw = r.i32();
+        const nd = ndRaw < 0 ? -ndRaw - 1 : ndRaw;
+        let keys: Int32Array | null = null;
+        if (ndRaw < 0) {
+          keys = new Int32Array(nd);
+          r.arrayInto(keys);
+        }
+        const savedRes = new Float64Array(nd);
+        const savedLot = new Int32Array(nd);
+        r.arrayInto(savedRes);
+        r.arrayInto(savedLot);
         const d = opts.deposits();
-        attachedDeposits = d.length === nd ? d : null;
+        let same = d.length === nd;
+        if (same && keys) for (let i = 0; i < nd && same; i++) if (keys[i] !== depKey(d[i])) same = false;
+        pendingRemap = null;
+        if (same) {
+          core.depReserve = savedRes;
+          core.depLot = savedLot;
+          attachedDeposits = d;
+        } else {
+          // Save from a build with another deposit list (e.g. 798 → 799): keep the fresh deposits,
+          // carry reserves over by (good, cell) when the save has keys, relink lots on the next bind.
+          core.depReserve = Float64Array.from(d, (x) => x.reserve);
+          core.depLot = new Int32Array(d.length).fill(-1);
+          const map = new Int32Array(nd).fill(-1);
+          if (keys) {
+            const byKey = new Map<number, number>();
+            for (let i = 0; i < d.length; i++) if (!byKey.has(depKey(d[i]))) byKey.set(depKey(d[i]), i);
+            for (let i = 0; i < nd; i++) {
+              const j = byKey.get(keys[i]);
+              if (j === undefined) continue;
+              map[i] = j;
+              if (d[j].reserve >= 0 && savedRes[i] >= 0) core.depReserve[j] = Math.min(d[j].reserve, savedRes[i]);
+            }
+          }
+          pendingRemap = map;
+          attachedDeposits = d;
+        }
         core.deposits = d;
         const nf = r.i32();
         core.feiraBestSlot = new Int32Array(nf);
@@ -754,7 +836,7 @@ export function createCoreParts(opts: {
     },
     checksum() {
       let h = FNV_OFFSET;
-      const n = host ? host.n : 0;
+      const n = core.cap; // host binds lazily; cap-length arrays are saved whole, so restore matches
       for (let i = 0; i < n; i++) h = fnvWord(h, boundId[i]);
       for (let i = 0; i < n * 7; i++) h = fnvWord(h, core.area[i]);
       for (let i = 0; i < n * L; i++) h = fnvWord(h, core.lotLoss[i]);

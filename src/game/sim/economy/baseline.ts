@@ -405,7 +405,8 @@ export function createBaseline(getDeps: () => EconomyDeps | null): EconBaseline 
       r.supCur[g] += PROD[g];
       const sold = PROD[g] * 0.5 * r.price[g];
       const tg = r.goodTax[g];
-      if (tg > 0) r.goodsCur += (sold * tg) / 100;
+      // Positive rate: sales tax on the realm's purchases/use (GDD §6b); negative: producer subsidy.
+      if (tg > 0) r.goodsCur += (CONS[g] * r.price[g] * tg) / 100;
       else if (tg < 0) r.subsCur += (sold * -tg) / 100;
       r.prodTaxCur += sold * 0.2 * tp;
     }

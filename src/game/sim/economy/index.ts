@@ -131,6 +131,9 @@ interface Realm {
   goodsCur: number;
   prodTaxCur: number;
   subsCur: number;
+  /** Crown building upkeep / court costs paid this month by econ-core (view only: budget lines, not saved). */
+  obrasCur: number;
+  corteCur: number;
   /** Last event year per type (rate limit). */
   evtYear: Int16Array;
   /** Bit g = good ever present in the realm (goodArrived). */
@@ -153,6 +156,12 @@ interface Realm {
   feira: number;
   /** Trade tariffs since the last realm month (market.ts routes; booked into budget.income.comercio). */
   comCur: number;
+}
+
+/** Default per-good rate % of a new realm (ai/economy.ts returns to it when a war subsidy ends). */
+export function defaultGoodRate(g: GoodId): number {
+  for (const [k, rate] of DEFAULT_GOOD_TAX) if (k === g) return rate;
+  return 0;
 }
 
 function defaultGoodTax(): Int16Array {
@@ -198,6 +207,8 @@ function newRealm(id: PolityId): Realm {
     goodsCur: 0,
     prodTaxCur: 0,
     subsCur: 0,
+    obrasCur: 0,
+    corteCur: 0,
     evtYear: new Int16Array(EVT_TYPES).fill(-32768),
     seen: 0,
     tier: 0,
@@ -391,8 +402,26 @@ function allocState(cap: number, prev: EconState | null): EconState {
 
 /** Share of the pooled trade tariffs the Tesouro draws each realm month (smooths the Comércio line). */
 const COM_PAYOUT = 0.4;
-/** Default per-good tax of a new realm (GDD §6b): a light duty on the luxury goods, everything else 0. */
+/** Corte e pompa: the court spends this share of the Tesouro above the reserve each month. */
+const COURT_RATE = 0.03;
+/** …reserve = this many months of upkeep (army + administration), the same yardstick as the AI's. */
+const COURT_RESERVE_MONTHS = 24;
+/**
+ * Default per-good tax of a new realm (GDD §6b). A positive rate is a sales tax on what the realm's
+ * towns buy (consumption: baskets, army, crafts), so it shows real income wherever the good is used:
+ * +5 % on the finished goods of the Oficina group, +10 % on the luxuries, 0 on raw goods. A negative
+ * rate stays a subsidy to the producers.
+ */
 const DEFAULT_GOOD_TAX: readonly (readonly [GoodId, number])[] = [
+  [GOOD.bronze, 5],
+  [GOOD.ferramentas, 5],
+  [GOOD.armas, 5],
+  [GOOD.moveis, 5],
+  [GOOD.tecidos, 5],
+  [GOOD.ceramica, 5],
+  [GOOD.pao, 5],
+  [GOOD.vinho, 5],
+  [GOOD.papel, 5],
   [GOOD.incenso, 10],
   [GOOD.seda, 10],
   [GOOD.tinturas, 10],
@@ -426,12 +455,28 @@ export function createEconomy(parts: EconParts = {}) {
   // Scratch (module-level, no per-day allocation).
   const need = new Float32Array(GOOD_COUNT);
 
+  /** Dense polity → tier byte (0xff = no realm): the daily settlement loop skips tier-0 towns without a Map lookup. */
+  let polTier = new Uint8Array(1024).fill(0xff);
+  const setPolTier = (p: PolityId, t: number): void => {
+    if (p < 0) return;
+    if (p >= polTier.length) {
+      const nb = new Uint8Array(Math.max(p + 1, polTier.length * 2)).fill(0xff);
+      nb.set(polTier);
+      polTier = nb;
+    }
+    polTier[p] = t;
+  };
+  const syncPolTiers = (): void => {
+    polTier.fill(0xff);
+    for (const r of realmList) setPolTier(r.id, r.tier);
+  };
   const realmOf = (p: PolityId): Realm => {
     let r = realms.get(p);
     if (!r) {
       r = newRealm(p);
       realms.set(p, r);
       realmList.push(r);
+      setPolTier(p, r.tier);
     }
     return r;
   };
@@ -698,7 +743,8 @@ export function createEconomy(parts: EconParts = {}) {
       r.supCur[g] += prod[o + g];
       const tg = r.goodTax[g];
       const sold = prod[o + g] * 0.5 * r.price[g];
-      if (tg > 0) r.goodsCur += (sold * tg) / 100;
+      // Positive rate: sales tax on what the town bought/used; negative: subsidy on the producers' sales.
+      if (tg > 0) r.goodsCur += (cons[o + g] * r.price[g] * tg) / 100;
       else if (tg < 0) r.subsCur += (sold * -tg) / 100;
       r.prodTaxCur += sold * 0.2 * (r.prodTax / 100);
     }
@@ -866,10 +912,12 @@ export function createEconomy(parts: EconParts = {}) {
     b.income.terra = land * TERRA_WEIGHT;
     b.expense.subsidios = r.subsCur;
     b.expense.exercito = d.armyUpkeep ? d.armyUpkeep(r.id) : 0;
-    // Subsidies without a Tesouro are cut (§4).
+    // Subsidies without a Tesouro are cut (§4). Full-detail realms (econ-core) already paid their
+    // producers against the Tesouro (construction.ts fiscal.pay caps by it), so their booked line is
+    // always charged — cutting it here would leave the producers' money coming from nowhere.
     const treasury = d.treasury(r.id);
     let subs = r.subsCur;
-    if (treasury <= 0) subs = 0;
+    if (treasury <= 0 && !(coreHook && r.tier >= 1)) subs = 0;
     b.expense.subsidios = subs;
     // The war module already credited the full land income: take back the (1 − weight) share.
     const mo = r.lodMonths;
@@ -882,6 +930,20 @@ export function createEconomy(parts: EconParts = {}) {
     r.comCur -= comPay;
     if (r.comCur < 1e-6) r.comCur = 0;
     d.addTreasury(r.id, delta);
+    // Corte e pompa (GDD §6b money sink): above a reserve of COURT_RESERVE_MONTHS of upkeep the court,
+    // feasts, gifts and monuments spend COURT_RATE of the surplus each month (compounded over a sampled
+    // far realm's LOD period). The Tesouro of a rich realm settles at reserve + income / COURT_RATE.
+    const upkeep = Math.max(1, b.expense.exercito) + (r.pop / 1000) * 0.2;
+    const reserve = COURT_RESERVE_MONTHS * upkeep;
+    const tNow = d.treasury(r.id);
+    let pomp = 0;
+    if (tNow > reserve) {
+      pomp = (tNow - reserve) * (mo > 1 ? 1 - Math.pow(1 - COURT_RATE, mo) : COURT_RATE);
+      d.addTreasury(r.id, -pomp);
+    }
+    b.expense.obras = r.obrasCur;
+    b.expense.corte = r.corteCur + pomp / mo;
+    r.obrasCur = r.corteCur = 0;
     b.treasury = d.treasury(r.id);
     const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
     const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte;
@@ -1172,6 +1234,7 @@ export function createEconomy(parts: EconParts = {}) {
         r.lodWait = 0;
         r.lodMonths = 1;
       }
+    syncPolTiers();
   }
   const tierScratch = new Set<number>();
 
@@ -1526,6 +1589,7 @@ export function createEconomy(parts: EconParts = {}) {
         r.budget = JSON.parse(rd.str()) as BudgetView;
       }
       treaties = JSON.parse(rd.str()) as Treaty[];
+      syncPolTiers();
       hist = newHistory();
       hist.owner = rd.i32();
       hist.n = rd.i32();
@@ -1574,8 +1638,8 @@ export function createEconomy(parts: EconParts = {}) {
         if (id < 0) continue;
         // Far (tier-0) realms run aggregated (baseline.ts realmMonth), not town by town.
         if (baseHook) {
-          const rb = realms.get(st.pol[i]);
-          if (rb && rb.tier === 0) continue;
+          const pp = st.pol[i];
+          if (pp >= 0 && pp < polTier.length && polTier[pp] === 0) continue;
         }
         const s = d.settlement(id);
         if (!s) continue;
@@ -1633,6 +1697,7 @@ export function createEconomy(parts: EconParts = {}) {
         else realms.delete(r.id);
       }
       realmList = keep;
+      syncPolTiers();
       treaties = treaties.filter((t) => t.state === "active" || t.state === "proposed" || lastDay - t.startDay < 360 * 5);
     },
     onSettlementFounded(id: SettlementId) {

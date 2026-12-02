@@ -476,9 +476,15 @@ export function saveDepositState(st: DepositState, w: StateWriter): void {
 /** Deposits themselves are regenerated from (grid, seed); only the reserves are stored. */
 export function loadDepositState(st: DepositState, r: StateReader): void {
   const n = r.i32();
-  if (n !== st.reserve.length) throw new Error(`economy: deposit count mismatch ${n} ≠ ${st.reserve.length}`);
-  r.arrayInto(st.reserve);
-  r.arrayInto(st.exhausted);
+  if (n === st.reserve.length) {
+    r.arrayInto(st.reserve);
+    r.arrayInto(st.exhausted);
+    return;
+  }
+  // A save from a build with another deposit list: read it aside and keep the fresh deposits (their
+  // reserves stay full; no crash). Indices are not stable across lists, so nothing is carried over.
+  r.arrayInto(new Float32Array(n));
+  r.arrayInto(new Uint8Array(n));
 }
 
 // ---------------------------------------------------------------------------------------------

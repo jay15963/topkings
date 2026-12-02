@@ -527,10 +527,25 @@
   stroke: rgba(138, 100, 33, 0.22);
   stroke-dasharray: 3 4;
 }
-.gridText {
-  font-size: 22px;
-  fill: rgba(107, 82, 53, 0.8);
-  transform: scaleY(1);
+.axisLabels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.axisLabels span {
+  position: absolute;
+  left: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #5a3f1c;
+  background: rgba(250, 238, 206, 0.86);
+  box-shadow: 0 0 0 1px rgba(138, 100, 33, 0.18), 0 1px 3px rgba(60, 37, 8, 0.18);
+  white-space: nowrap;
 }
 .zeroLine {
   stroke: rgba(60, 37, 8, 0.6) !important;
@@ -2028,4 +2043,19 @@
 }
 .proposeDialog .propose {
   margin: 10px 18px 0;
+}
+
+/* Phone landscape: a detail window (Bem, Prédio, Feira) uses the whole short screen instead of a
+   255-px strip under the HUD; the stack offset shrinks so stacked folios still read as a pile. */
+@media (max-height: 520px) {
+  .folio {
+    top: calc(var(--safe-top) + 6px + var(--stack) * -6px);
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 12px);
+    transform: translateX(calc(-50% + var(--stack) * -12px)) scale(calc(1 - var(--stack) * 0.02));
+  }
+  .folioHead {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
 }

@@ -70,8 +70,21 @@ export class CrownShared {
       this.polMap.clear();
       for (const p of this.polList) this.polMap.set(p.id, p);
       this.polDay = day;
+      this.listDay = day;
     }
     return this.polList;
+  }
+
+  /** Day of the last real refresh (survives dirtyPolities). */
+  private listDay = -1;
+
+  /**
+   * Today's list even if dirtied since (perf: a declaration dirties the cache, and the next scan
+   * would pay a full society.polities() again). Membership is as of today's first refresh; entries
+   * are the society's live info objects. Callers must re-check liveness/war state themselves.
+   */
+  politiesToday(day: number): PolityInfo[] {
+    return this.listDay === day ? this.polList : this.polities(day);
   }
 
   /** Invalidate the polity cache (after a transfer / death within the same day). */

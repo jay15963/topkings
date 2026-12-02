@@ -74,13 +74,15 @@ export function Sparkline({ values, color = "#8a5a1c", w = 72, h = 18 }: { value
 interface HoverProps {
   n: number;
   height: number;
+  /** y-axis labels, drawn as HTML over the plot (on a parchment backdrop) so fills never cover them */
+  axis?: { lo: number; hi: number; fmt: Fmt };
   xLabel?: (i: number) => string;
   rows: (i: number) => { label: string; color: string; value: string }[];
   children: (hover: number) => ReactNode;
 }
 
 /** Shared hover layer: crosshair + tooltip; children draw the chart (hover index or −1). */
-function Hover({ n, height, xLabel, rows, children }: HoverProps) {
+function Hover({ n, height, axis, xLabel, rows, children }: HoverProps) {
   const [hover, setHover] = useState(-1);
   const [px, setPx] = useState(0);
   return (
@@ -96,6 +98,7 @@ function Hover({ n, height, xLabel, rows, children }: HoverProps) {
       onPointerLeave={() => setHover(-1)}
     >
       {children(hover)}
+      {axis && <AxisLabels {...axis} />}
       {hover >= 0 && n > 1 && (
         <>
           <div className={styles.crosshair} style={{ left: `${(hover / (n - 1)) * 100}%` }} />
@@ -132,10 +135,10 @@ export function LineChart({ series: all, height = 180, fmt = defFmt, xLabel: xl,
   const [lo, hi] = useMemo(() => extent(series, false, zero), [series, zero]);
   const gid = useId();
   return (
-    <Hover n={n} height={height} xLabel={xLabel} rows={(i) => series.map((s) => ({ label: s.label, color: s.color, value: fmt(s.values[i] ?? 0) }))}>
+    <Hover n={n} height={height} axis={{ lo, hi, fmt }} xLabel={xLabel} rows={(i) => series.map((s) => ({ label: s.label, color: s.color, value: fmt(s.values[i] ?? 0) }))}>
       {(hover) => (
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className={styles.chartSvg}>
-          <Grid W={W} H={H} lo={lo} hi={hi} fmt={fmt} />
+          <Grid W={W} H={H} lo={lo} hi={hi} />
           {series.map((s, k) => {
             const d = linePath(s.values, n, W, H, lo, hi);
             return (
@@ -182,6 +185,7 @@ export function StackedArea({ series: all, height = 200, fmt = defFmt, xLabel: x
     <Hover
       n={n}
       height={height}
+      axis={{ lo, hi, fmt }}
       xLabel={xLabel}
       rows={(i) => {
         const rows = series.map((s) => ({ label: s.label, color: s.color, value: fmt(s.values[i] ?? 0) }));
@@ -191,7 +195,7 @@ export function StackedArea({ series: all, height = 200, fmt = defFmt, xLabel: x
     >
       {() => (
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className={styles.chartSvg}>
-          <Grid W={W} H={H} lo={lo} hi={hi} fmt={fmt} />
+          <Grid W={W} H={H} lo={lo} hi={hi} />
           {paths.map((d, k) => (
             <path key={series[k].label} d={d} fill={series[k].color} fillOpacity={0.82} stroke="#2a1a08" strokeOpacity={0.35} strokeWidth={1} vectorEffect="non-scaling-stroke" className={`${styles.rise} ${styles.ease}`} style={{ animationDelay: `${k * 60}ms` }} />
           ))}
@@ -201,20 +205,36 @@ export function StackedArea({ series: all, height = 200, fmt = defFmt, xLabel: x
   );
 }
 
-function Grid({ W, H, lo, hi, fmt }: { W: number; H: number; lo: number; hi: number; fmt: Fmt }) {
+function Grid({ W, H, lo, hi }: { W: number; H: number; lo: number; hi: number }) {
   const lines = [0, 0.25, 0.5, 0.75, 1];
   return (
     <g className={styles.grid}>
       {lines.map((f) => (
-        <g key={f}>
-          <line x1={0} x2={W} y1={H * f} y2={H * f} vectorEffect="non-scaling-stroke" />
-          <text x={6} y={H * f - 6} className={styles.gridText}>
-            {fmt(hi - (hi - lo) * f)}
-          </text>
-        </g>
+        <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} vectorEffect="non-scaling-stroke" />
       ))}
       {lo < 0 && hi > 0 && <line x1={0} x2={W} y1={H - ((0 - lo) / (hi - lo)) * H} y2={H - ((0 - lo) / (hi - lo)) * H} className={styles.zeroLine} vectorEffect="non-scaling-stroke" />}
     </g>
+  );
+}
+
+/**
+ * y-axis values as HTML chips over the plot: top, middle and bottom grid lines (plus 0 when the range
+ * crosses it). Outside the stretched SVG so text never distorts, and above the fills so it stays legible.
+ */
+function AxisLabels({ lo, hi, fmt }: { lo: number; hi: number; fmt: Fmt }) {
+  const marks: { f: number; v: number }[] = [0, 0.5, 1].map((f) => ({ f, v: hi - (hi - lo) * f }));
+  if (lo < 0 && hi > 0) {
+    const f = hi / (hi - lo);
+    if (Math.abs(f - 0.5) > 0.12 && f > 0.12 && f < 0.88) marks.push({ f, v: 0 });
+  }
+  return (
+    <div className={styles.axisLabels} aria-hidden>
+      {marks.map(({ f, v }) => (
+        <span key={f} style={{ top: `${f * 100}%`, transform: f < 0.05 ? "translateY(2px)" : "translateY(calc(-100% - 2px))" }}>
+          {fmt(v)}
+        </span>
+      ))}
+    </div>
   );
 }
 

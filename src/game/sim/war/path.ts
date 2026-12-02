@@ -58,6 +58,8 @@ const CY = SIM_H / CL;
 const NCL = CX * CY;
 const LCELLS = CL * CL;
 const LRU_MAX = 512;
+/** Cells kept in the entrance-edge memo (a few hundred bytes each). */
+const EDGE_MEMO_MAX = 8192;
 /** Max cells per string-pulled segment (keeps the spline detailed and LOS checks bounded). */
 const MAX_SEG_CELLS = 20;
 export const MAX_WAYPOINTS = 64;
@@ -175,6 +177,15 @@ export class PathPlanner {
   private sEdgeCost: number[] = [];
   /** Abstract path cache: key → interior node cells (LRU by Map insertion order). */
   cache = new Map<number, Int32Array>();
+  /**
+   * Perf memo of the start/goal cluster Dijkstras of abstractSearch: cell → its cluster's entrance
+   * nodes reached and their in-cluster costs (the cost grid is static, costs are symmetric, so the
+   * same entry serves a start or a goal). The entry keeps the work count of the search it replaces
+   * and charges it again on a hit: the AI budget, hence the history, is unchanged (pure perf, never
+   * saved). LRU by Map insertion order.
+   */
+  private edgeMemo = new Map<number, { nodes: Int32Array; costs: Float64Array; work: number }>();
+  edgeMemoHits = 0;
   /** Work counter of the current query. */
   private work = 0;
   /** Totals (harness). */
@@ -609,6 +620,38 @@ export class PathPlanner {
     return { cells, rest: pending.slice(i), work: this.work };
   }
 
+  /** Entrance nodes of cluster `cl` reachable from `cell` inside it, with their costs (memoised; see edgeMemo). */
+  private entranceEdges(cell: number, cl: number): { nodes: Int32Array; costs: Float64Array; work: number } {
+    const memo = this.edgeMemo;
+    const hit = memo.get(cell);
+    if (hit) {
+      memo.delete(cell);
+      memo.set(cell, hit);
+      this.work += hit.work;
+      this.edgeMemoHits++;
+      return hit;
+    }
+    const s0 = this.clStart[cl];
+    const s1 = this.clStart[cl + 1];
+    const nodes: number[] = [];
+    const costs: number[] = [];
+    const w0 = this.work;
+    if (s1 > s0) {
+      this.clusterSearch(cell, cl, -1, s1 - s0);
+      for (let j = s0; j < s1; j++) {
+        const v = this.clNodes[j];
+        const d = this.nodeCell[v] === cell ? 0 : this.localDist(this.nodeCell[v]);
+        if (d < 0) continue;
+        nodes.push(v);
+        costs.push(d);
+      }
+    }
+    const e = { nodes: Int32Array.from(nodes), costs: Float64Array.from(costs), work: this.work - w0 };
+    memo.set(cell, e);
+    if (memo.size > EDGE_MEMO_MAX) memo.delete(memo.keys().next().value as number);
+    return e;
+  }
+
   /** Abstract A*: returns [from, entrance cells…, to] or null. */
   private abstractSearch(from: number, to: number, cs: number, cg: number): number[] | null {
     const N = this.nodes;
@@ -629,29 +672,15 @@ export class PathPlanner {
       direct = this.clusterSearch(from, cs, to, -1);
     }
     {
-      const s0 = this.clStart[cs];
-      const s1 = this.clStart[cs + 1];
-      if (s1 > s0) {
-        this.clusterSearch(from, cs, -1, s1 - s0);
-        for (let j = s0; j < s1; j++) {
-          const v = this.clNodes[j];
-          const d = this.nodeCell[v] === from ? 0 : this.localDist(this.nodeCell[v]);
-          if (d < 0) continue;
-          this.sEdgeNode.push(v);
-          this.sEdgeCost.push(d);
-        }
+      const se = this.entranceEdges(from, cs);
+      for (let j = 0; j < se.nodes.length; j++) {
+        this.sEdgeNode.push(se.nodes[j]);
+        this.sEdgeCost.push(se.costs[j]);
       }
-      const g0 = this.clStart[cg];
-      const g1 = this.clStart[cg + 1];
-      if (g1 > g0) {
-        this.clusterSearch(to, cg, -1, g1 - g0);
-        for (let j = g0; j < g1; j++) {
-          const v = this.clNodes[j];
-          const d = this.nodeCell[v] === to ? 0 : this.localDist(this.nodeCell[v]);
-          if (d < 0) continue;
-          goalCost[v] = d;
-          goalStamp[v] = gen;
-        }
+      const ge = this.entranceEdges(to, cg);
+      for (let j = 0; j < ge.nodes.length; j++) {
+        goalCost[ge.nodes[j]] = ge.costs[j];
+        goalStamp[ge.nodes[j]] = gen;
       }
     }
     const heap = this.aHeap;

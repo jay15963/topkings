@@ -132,6 +132,8 @@ class PoliticalLayer implements RenderLayer {
   private occSrc: Uint16Array | null = null;
   private occFakeStamp = "";
   private sinceOccFake = 1e9;
+  /** M4: how far the realm paint has receded for the Recursos / Feiras modes (eased). */
+  private econW = 0;
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -226,6 +228,7 @@ class PoliticalLayer implements RenderLayer {
     const r = f.renderer;
     const t = u.uAnimTime.value;
     const sim = this.ctx.sim;
+    this.passes.warm(r);
 
     let input: PoliticalInput | null = null;
     if (this.fake) input = this.fake.step(this.hasData ? f.animDt : 0.4);
@@ -311,7 +314,11 @@ class PoliticalLayer implements RenderLayer {
     if (Math.abs(this.vis - (this.hasData ? 1 : 0)) < 0.002) this.vis = this.hasData ? 1 : 0;
     // M3 Fé mode: the faith wash (render/faith) takes over; the realms fade to a faint underlay
     this.feW += ((sim.mapMode === "fe" ? 1 : 0) - this.feW) * (1 - Math.exp(-f.dt * 3.2));
-    u.uPolitical.value = this.vis * (1 - 0.6 * this.feW);
+    // M4 Recursos / Feiras: the realms recede the same way everywhere (not only where the wash happens to
+    // cover them), so deposit icons, Feira fields and trade ribbons read over dense Europe as over the Nile
+    const econT = sim.mapMode === "recursos" ? 0.62 : sim.mapMode === "feiras" ? 0.5 : 0;
+    this.econW += (econT - this.econW) * (1 - Math.exp(-f.dt * 3.2));
+    u.uPolitical.value = this.vis * (1 - 0.6 * this.feW) * (1 - this.econW);
     u.uMapMode.value += (mode - u.uMapMode.value) * (1 - Math.exp(-f.dt * 3.5));
     if (sim.selectedPolity) this.selId = sim.selectedPolity;
     const selT = sim.selectedPolity ? 1 : 0;

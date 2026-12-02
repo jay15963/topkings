@@ -3565,6 +3565,11 @@ export class SocietyEngine {
     return this.pol.get(id)?.lineage ?? id;
   }
 
+  /** out[p.id] = 1 for every living polity of `lineage` (fog / seen masks; no PolityInfo refresh). */
+  markLineage(lineage: number, out: Uint8Array): void {
+    for (const p of this.alive) if (!p.died && p.lineage === lineage && p.id < out.length) out[p.id] = 1;
+  }
+
   staticInfo(): Pick<SimStatic, "bands" | "cultures" | "ermos" | "rascunhos" | "followCandidates"> {
     return {
       bands: this.seededBands,

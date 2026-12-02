@@ -10,7 +10,7 @@
  */
 import type { PolityId } from "../types";
 import { GOOD, LOTS_BY_STAGE, MAX_LOTS, type GoodId } from "../economy/types";
-import type { EconomyDepsExt, EconomyImpl, EconRealm } from "../economy/index";
+import { defaultGoodRate, type EconomyDepsExt, type EconomyImpl, type EconRealm } from "../economy/index";
 
 type EconRealmView = EconRealm;
 
@@ -34,14 +34,15 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     const atWar = r.armyPerKPop > 0.02;
     for (const g of AT_WAR_SUBSIDY) {
       const short = r.cons[g] + 0.1 > r.prod[g] * 1.05 || r.armySupply < 0.7;
-      const want = atWar && short && treasury > 3 * upkeep ? -50 : 0;
+      const want = atWar && short && treasury > 3 * upkeep ? -50 : defaultGoodRate(g);
       if (r.goodTax[g] !== want) econ.applyOrder({ kind: "setGoodTax", polityId: p, good: g, rate: want }, day, "ai");
     }
     // 3. Crown works (full-detail neighbours only, LOD §9): one building a year in the capital's first
     //    free lot when the Tesouro holds a year of upkeep. Shortages pick the building; econ-core's
     //    investSlot keeps choosing the methods of AI lots every month.
     const year = Math.floor(day / 360);
-    if (r.tier >= 1 && day % 360 < 30 && treasury > 12 * upkeep) crownBuild(p, r, day, atWar);
+    //    A rich crown (≥ 48 months of upkeep) invests its surplus every month instead of hoarding it.
+    if (r.tier >= 1 && ((day % 360 < 30 && treasury > 12 * upkeep) || treasury > 48 * upkeep)) crownBuild(p, r, day, atWar);
     // 4. One treaty proposal a year when a wanted good is short.
     // Year of the last proposal lives in the realm ledger (saved by the economy codec).
     if (r.aiCooldown === year + 1 || !r.tier) return;

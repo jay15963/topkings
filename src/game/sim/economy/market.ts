@@ -1113,23 +1113,33 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   }
 
   /** Goods Feira `e` can export (members' store above NET_KEEP_MONTHS of their own use). */
+  /** Per-member exportable amount of the last surplus(e, g) call (ship reuses it: same e, g, no move between). */
+  let surV = new Float64Array(64);
   function surplus(e: number, g: number, rs: Map<number, NetRealm>): number {
     let s = 0;
-    for (let k = memStart[e]; k < memStart[e + 1]; k++) {
+    const k0 = memStart[e];
+    const k1 = memStart[e + 1];
+    if (k1 - k0 > surV.length) surV = new Float64Array(Math.max(k1 - k0, surV.length * 2));
+    for (let k = k0; k < k1; k++) {
       const r = memR[k];
-      if (!r || r.feira !== e) continue;
-      const v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
-      if (v > 0) s += v;
+      let v = 0;
+      if (r && r.feira === e) {
+        v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
+        if (v > 0) s += v;
+      }
+      surV[k - k0] = v;
     }
     return s;
   }
 
   function ship(e: number, i: number, g: number, q: number, rs: Map<number, NetRealm>): number {
     let left = q;
-    for (let k = memStart[e]; k < memStart[e + 1] && left > 1e-6; k++) {
+    const k0 = memStart[e];
+    for (let k = k0; k < memStart[e + 1] && left > 1e-6; k++) {
       const r = memR[k];
       if (!r || r.feira !== e) continue;
-      const v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
+      // Members' stores do not change between surplus() and here (exports leave Feira e, imports land in i ≠ e).
+      const v = surV[k - k0];
       if (v <= 0) continue;
       const t = v < left ? v : left;
       host.move(r.id, g, -t);

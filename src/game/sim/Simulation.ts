@@ -747,7 +747,9 @@ export class Simulation {
     if (fold || changed) {
       const lin = this.isLineage;
       lin.fill(0);
-      for (const p of this.society.polities()) if (this.society.lineageOf(p.id) === lineage) lin[p.id] = 1;
+      const mark = (this.society as { markLineage?: (l: number, out: Uint8Array) => void }).markLineage;
+      if (mark) mark(lineage, lin);
+      else for (const p of this.society.polities()) if (this.society.lineageOf(p.id) === lineage) lin[p.id] = 1;
       const n = this.collectOwnerChanges();
       if (full ? this.fog.update(this.field.owner, lin) : this.fog.update(this.field.owner, lin, this.ownerChanges, n)) changed = true;
     }

@@ -380,7 +380,8 @@ export class Strategy {
     let best = 0;
     let bestScore = 0;
     let neighbours = 0;
-    for (const p of sh.polities(day, POLITY_LIST_MAX_AGE)) {
+    for (const p of sh.politiesToday(day)) {
+      if (!sh.isAlive(p.id)) continue;
       if (p.id === q.id || !p.capitalId || p.stage === "band") continue;
       const touch = borders.has(pairKey(q.id, p.id));
       // Option (b) (§12): a realm within WAR_REACH_DAYS of march counts as a neighbour.
@@ -432,7 +433,8 @@ export class Strategy {
     const borders = h.borders(day);
     let best = 0;
     let bestScore = 0;
-    for (const p of sh.polities(day, POLITY_LIST_MAX_AGE)) {
+    for (const p of sh.politiesToday(day)) {
+      if (!sh.isAlive(p.id)) continue;
       if (p.id === q.id || !p.capitalId || p.stage === "band" || p.settlements > T.CONQUEST_MAX_SETTLEMENTS) continue;
       // Opportunism: a neighbour already fighting someone else is fair game at a lower ratio.
       const weakened = dip.warsOf(p.id) > 0;

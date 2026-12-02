@@ -8,9 +8,9 @@
  * paths; erasable TS; seeded RNG only; no Math.sin/cos/exp/log/pow/atan2 in state-affecting code.
  */
 import type { WarApi, WarContext } from "../types";
-import { WarEngine, type WarStats } from "./engine";
+import { WarEngine, type ArmyLite, type WarStats } from "./engine";
 
-export type { WarStats, WarLumeHooks } from "./engine";
+export type { WarStats, WarLumeHooks, ArmyLite } from "./engine";
 
 /**
  * `warStats` (war score inputs per camp: battles, won, men lost, held settlements/people, occupied
@@ -20,6 +20,8 @@ export function createWar(ctx: WarContext): WarApi & {
   engine: WarEngine;
   warStats: (war: number, attackers: readonly number[], defenders: readonly number[]) => WarStats;
   warBattles: (war: number) => number;
+  /** Light AI view of every host (pooled rows; see WarEngine.armiesLite). */
+  armiesLite: (viewer: number) => ReadonlyArray<ArmyLite>;
   spendRiqueza(polity: number, amount: number): boolean;
   addRiqueza(polity: number, amount: number): void;
   spendAutoridade(polity: number, amount: number): boolean;
@@ -42,6 +44,7 @@ export function createWar(ctx: WarContext): WarApi & {
     warStats: (war, attackers, defenders) => e.warStats(war, attackers, defenders),
     warBattles: (war: number) => e.warBattles(war),
     armies: (viewer) => e.armies(viewer),
+    armiesLite: (viewer: number) => e.armiesLite(viewer),
     drainRoutes: (all) => e.drainRoutes(all),
     battles: () => e.battles(),
     sieges: () => e.sieges(),

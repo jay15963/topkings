@@ -251,6 +251,16 @@ interface WarTally {
 }
 
 /** War score inputs of one war, per camp ([attackers, defenders]); see WarEngine.warStats. */
+/** One row of WarEngine.armiesLite (AI view: no supply/route/seen). busy = in battle, retreating or besieging. */
+export interface ArmyLite {
+  id: number;
+  polity: number;
+  lon: number;
+  lat: number;
+  men: number;
+  busy: boolean;
+}
+
 export interface WarStats {
   battles: number;
   won: [number, number];
@@ -3666,13 +3676,24 @@ export class WarEngine {
     if (!viewer || !this.bridge) return;
     const vp = this.viewerPol;
     vp.fill(0);
-    for (const p of this.ctx.society.polities()) if (p.lineageId === viewer) vp[p.id] = 1;
+    const mark = (this.ctx.society as { markLineage?: (l: number, out: Uint8Array) => void }).markLineage;
+    if (mark) mark(viewer, vp);
+    else for (const p of this.ctx.society.polities()) if (p.lineageId === viewer) vp[p.id] = 1;
     const owner = this.ctx.field.owner;
-    for (let y = 0, c = 0; y < SIM_H; y++) {
+    // Block by block: a block already marked (by an earlier row of its block row) is skipped.
+    for (let y = 0; y < SIM_H; y++) {
       const row = ((y / VB) | 0) * VW;
-      for (let x = 0; x < SIM_W; x++, c++) {
-        const o = owner[c];
-        if (o && vp[o]) mask[row + ((x / VB) | 0)] = 1;
+      const base = y * SIM_W;
+      for (let bx = 0, x0 = 0; x0 < SIM_W; bx++, x0 += VB) {
+        if (mask[row + bx]) continue;
+        const x1 = Math.min(SIM_W, x0 + VB);
+        for (let c = base + x0, ce = base + x1; c < ce; c++) {
+          const o = owner[c];
+          if (o && vp[o]) {
+            mask[row + bx] = 1;
+            break;
+          }
+        }
       }
     }
   }
@@ -3699,6 +3720,35 @@ export class WarEngine {
     }
     return false;
   }
+
+  /**
+   * Light army list for the AI (no supply/route/seen fields, no view-delta side effects: unlike
+   * armies(), it never touches the sent-name bookkeeping). `viewer` is accepted for symmetry and
+   * ignored (the AI sees every host). Rows are pooled: valid until the next call.
+   */
+  armiesLite(viewer: number): ReadonlyArray<ArmyLite> {
+    void viewer;
+    const S = this.S;
+    const rows = this.liteRows;
+    const n = S.order.length;
+    while (rows.length < n) rows.push({ id: 0, polity: 0, lon: 0, lat: 0, men: 0, busy: false });
+    rows.length = n;
+    const day = this.lastDay;
+    let besieging: Set<number> | null = null;
+    for (const sg of S.sieges) if (!sg.ended) for (const a of sg.armies) (besieging ??= new Set()).add(a);
+    for (let i = 0; i < n; i++) {
+      const s = S.order[i];
+      const r = rows[i];
+      r.id = S.id[s];
+      r.polity = S.polity[s];
+      r.lon = S.lon[s];
+      r.lat = S.lat[s];
+      r.men = Math.round(S.men[s]);
+      r.busy = S.battle[s] !== 0 || S.retreatUntil[s] > day || (besieging !== null && besieging.has(S.id[s]));
+    }
+    return rows;
+  }
+  private liteRows: ArmyLite[] = [];
 
   armies(viewer: LineageId): ArmyInfo[] {
     const S = this.S;

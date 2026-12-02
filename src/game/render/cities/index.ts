@@ -37,6 +37,10 @@ const LOD1_PX = 26;
 const LOD2_PX = 110;
 /** Per-frame time (ms) for building town plans inside a rebuild, and for pre-building on spare frames. */
 const PLAN_BUDGET_MS = 6;
+/** Minimum real seconds between instance rebuilds caused only by sim changes (see simDirty). */
+const SIM_REBUILD_S = 0.6;
+/** While deferred plans are still being built, rebuild the instances at most this often (s). */
+const PENDING_REBUILD_S = 0.3;
 const PLAN_WARM_MS = 2.5;
 /** Night-light budget: neighbourhood radius (km) over which lit towns share their glow. */
 const LIGHT_R_KM = 90;
@@ -203,6 +207,15 @@ class CitiesLayer implements RenderLayer {
   private syncNo = 0;
   private dirty = true;
   private rebuildAt = NEVER;
+  /**
+   * Sim-driven changes of visible towns (stage, fill, style, faith): a full instance rebuild costs
+   * 10-20 ms with ~1 000 towns on screen, and the sim streams snapshots several times a second, so
+   * these coalesce to at most one rebuild per SIM_REBUILD_S (real time; growth animations are keyed
+   * to their own timestamps, so a short delay only starts them a little advanced). View changes
+   * (visibility, LOD) and removals still rebuild at once.
+   */
+  private simDirty = false;
+  private simBuiltAt = -1e9;
   /**
    * Town plans are built lazily and cost ~1-10 ms each. Zooming across the threshold where hundreds of
    * towns become visible used to build them all in one frame (a multi-second hitch). Now a rebuild
@@ -589,22 +602,22 @@ class CitiesLayer implements RenderLayer {
         // a town that arrives having just grown plays its last stage-up
         if (!this.primed && block.flags[i] & SETTLEMENT_FLAG.grew && stage > 0) t.prevStage = stage - 1;
         this.towns.set(id, t);
-        this.dirty = true;
+        // not drawn until the view pass marks it visible (which sets dirty itself)
       } else {
         if (stage !== t.stage) {
           t.prevStage = t.stage;
           t.stage = stage;
           t.growAt = now;
-          this.dirty = true;
+          if (t.visible) this.simDirty = true;
         }
         if (block.style[i] !== t.style) {
           t.style = block.style[i];
           t.plan = null;
-          this.dirty = true;
+          if (t.visible) this.simDirty = true;
         }
         if ((block.flags[i] ^ t.flags) & SETTLEMENT_FLAG.capital) {
           t.plan = null;
-          this.dirty = true;
+          if (t.visible) this.simDirty = true;
         }
         const fill = fillOf(stage, block.pop[i]);
         if (fill !== t.fill) {
@@ -613,7 +626,7 @@ class CitiesLayer implements RenderLayer {
           t.prevFill = stageUp ? fill : t.fill;
           t.fill = fill;
           t.fillAt = stageUp ? LONG_AGO : now;
-          this.dirty = true;
+          if (t.visible) this.simDirty = true;
         }
         t.flags = block.flags[i];
         t.polity = block.polityId[i];
@@ -621,7 +634,7 @@ class CitiesLayer implements RenderLayer {
         const nume = this.numeFor(t.polity);
         if (nume !== t.nume && t.stage >= 3) {
           t.plan = null;
-          this.dirty = true;
+          if (t.visible) this.simDirty = true;
         }
         t.nume = nume;
         t.tcol = colors(t.polity);
@@ -646,7 +659,7 @@ class CitiesLayer implements RenderLayer {
         this.writeSlot(t, false);
         this.freeSlots.push(t.slot);
         this.towns.delete(id);
-        this.dirty = true;
+        if (t.visible) this.dirty = true;
       }
     }
     this.primed = true;
@@ -1174,7 +1187,11 @@ class CitiesLayer implements RenderLayer {
       this.declutter(cands, f, now);
     }
     if (now >= this.marksEndAt) this.marksDirty = true;
+    const wall = performance.now() / 1000;
+    if (this.simDirty && wall - this.simBuiltAt >= SIM_REBUILD_S) this.dirty = true;
     if (this.dirty || now >= this.rebuildAt) {
+      this.simDirty = false;
+      this.simBuiltAt = wall;
       this.marksDirty = this.marksDirty || this.dirty;
       this.dirty = false;
       this.rebuild(now);
@@ -1185,9 +1202,23 @@ class CitiesLayer implements RenderLayer {
       this.rebuildMarks(now);
     }
     if (this.planPending) {
-      // plans left over by the budget: the next frame's rebuild picks them up
-      this.planPending = false;
-      this.dirty = true;
+      // plans left over by the budget: build them here on their own budget (no instance rebuild per
+      // frame, which costs 10-20 ms with many towns on screen); one rebuild once they are all ready,
+      // or every PENDING_REBUILD_S so the closest ones still pop in while a big batch is pending
+      const end = performance.now() + PLAN_BUDGET_MS;
+      let left = false;
+      for (const t of this.towns.values()) {
+        if (!t.visible || t.plan) continue;
+        if (performance.now() > end) {
+          left = true;
+          break;
+        }
+        this.planOf(t);
+      }
+      if (!left || wall - this.simBuiltAt >= PENDING_REBUILD_S) {
+        this.planPending = false;
+        this.dirty = true;
+      }
     } else if (warm.length > 0) {
       warm.sort((a, b) => b.px - a.px);
       const end = performance.now() + PLAN_WARM_MS;

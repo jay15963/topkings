@@ -424,7 +424,9 @@ export class Realms {
     if (m !== 2 && m !== 4 && m !== 5 && m !== 7 && m !== 8 && m !== 10) return;
     // The society's list (≤ 90 days old: the crown cache); already in ascending id order is not part
     // of the contract, so sort once per phase (no per-month allocation otherwise).
-    const list = sh.polities(day, 90).slice().sort((a, b) => a.id - b.id);
+    // Perf: today's list even when a declaration dirtied it since (the strategy refreshed it this
+    // morning); the dead are filtered, realms born today wait for the next phase.
+    const list = sh.politiesToday(day).filter((p) => sh.isAlive(p.id)).sort((a, b) => a.id - b.id);
     const aiOf = (p: PolityId) => p !== player || aiPlaysPlayer;
     if (m === 2) {
       // AI civil wars (one a year).

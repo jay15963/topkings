@@ -16,7 +16,7 @@ import { createSocietyBridge, type WarBridge } from "./bridge";
 import { createSocietyCodec } from "./codec";
 import { SocietyEngine } from "./engine";
 
-export function createSociety(world: SimWorldApi): SocietyApi & { engine: SocietyEngine; bridge: WarBridge; codec: StateCodec } {
+export function createSociety(world: SimWorldApi): SocietyApi & { engine: SocietyEngine; bridge: WarBridge; codec: StateCodec; markLineage(lineage: number, out: Uint8Array): void } {
   const e = new SocietyEngine(world);
   return {
     engine: e,
@@ -48,6 +48,7 @@ export function createSociety(world: SimWorldApi): SocietyApi & { engine: Societ
     drainTransfers: () => e.drainTransfers(),
     arrivals: () => e.arrivalInfos(),
     lineageOf: (p) => e.lineageOf(p),
+    markLineage: (lineage: number, out: Uint8Array) => e.markLineage(lineage, out),
     staticInfo: () => e.staticInfo(),
     polityDetail: (id) => e.polityDetail(id),
     lineageDetail: (id) => e.lineageDetail(id),

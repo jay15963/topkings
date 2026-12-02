@@ -287,6 +287,30 @@ export class PoliticalPasses {
     this.scene.add(this.mesh);
   }
 
+  private warmed = false;
+
+  /**
+   * Compile the four off-screen programs (capture, seed, JFA, info) in the background (compileAsync uses
+   * KHR_parallel_shader_compile where available) as soon as the layer exists, so the first sim snapshot
+   * does not pay a 0.7-1.2 s synchronous compile on the main thread. Safe to call every frame.
+   */
+  warm(r: THREE.WebGLRenderer): void {
+    if (this.warmed) return;
+    this.warmed = true;
+    const s = new THREE.Scene();
+    for (const m of [this.capture, this.seed, this.jfaMat, this.info]) {
+      const mesh = new THREE.Mesh(this.geo, m);
+      mesh.frustumCulled = false;
+      s.add(mesh);
+    }
+    // bound to a render target so the program key (output colour space, tone mapping) matches the real
+    // off-screen draws; compileAsync does its getProgram() synchronously before awaiting the link
+    const prev = r.getRenderTarget();
+    r.setRenderTarget(this.jfa[0]);
+    void r.compileAsync(s, this.cam).catch(() => null);
+    r.setRenderTarget(prev);
+  }
+
   get bTexture(): THREE.Texture {
     return this.bTargets[this.bCur].texture;
   }

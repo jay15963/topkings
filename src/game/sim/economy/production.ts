@@ -662,6 +662,8 @@ export function buildingIndex(key: string): number {
 const SCR_DIST = new Float64Array(SLOT_DEPOSITS);
 /** Prices of the current slot (filled once per cycle). */
 export const SCR_PRICE = new Float64Array(G);
+/** Monthly money upkeep of a crown building: share of its build cost per level. */
+const CROWN_UPKEEP = 0.01;
 const SCR_ORDER = new Int32Array(L);
 const SCR_LABOR = new Float64Array(S);
 const SCR_USED = new Float64Array(S);
@@ -679,8 +681,9 @@ export function loadPrices(st: EconCore, slot: number, market: EconMarketPort, f
   const f = st.feira[slot];
   for (let g = 0; g < G; g++) SCR_PRICE[g] = market.price(slot, f, g);
   for (let g = 0; g < G; g++) {
-    const m = fiscal && polity !== undefined ? 1 - fiscal.goodRate(polity, g) : 1;
-    SCR_NETMUL[g] = m > 0 ? m : 0;
+    // Only subsidies change the producer's take (the positive rate is a sales tax on the buyers).
+    const rate = fiscal && polity !== undefined ? fiscal.goodRate(polity, g) : 0;
+    SCR_NETMUL[g] = rate < 0 ? 1 - rate : 1;
   }
 }
 
@@ -988,11 +991,10 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
       market.offer(slot, feira, g, q);
       const v = q * SCR_PRICE[g];
       revenue += v;
+      // A positive goods rate is a sales tax paid by the buyers (pops.ts buyNeed); a negative one is a
+      // subsidy on the producer's sales, paid only while the Tesouro covers it.
       const r = fiscal.goodRate(polity, g);
-      if (r > 0) {
-        fiscal.collect(polity, "bens", v * r);
-        subsidy -= v * r; // the goods tax comes out of the producer's takings
-      } else if (r < 0) subsidy += fiscal.pay(polity, "subsidios", -v * r);
+      if (r < 0) subsidy += fiscal.pay(polity, "subsidios", -v * r);
     }
 
     // Institutions: effects scale with work.
@@ -1018,6 +1020,14 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
     if (owner === LOT_OWNER_CROWN) {
       if (profit >= 0) fiscal.collect(polity, "coroa", profit);
       else fiscal.pay(polity, kind === 2 ? "corte" : "subsidios", -profit);
+      // Upkeep of the crown's buildings (GDD §6b sink): CROWN_UPKEEP of the build cost per level per
+      // month, paid in money from the Tesouro (roofs, walls, wardens), whether the lot earns or not.
+      if (level > 0 && st.lotBuild[li] <= 0) {
+        let costM = 0;
+        const cg = def.cost.goods;
+        for (let ci = 0; ci < cg.length; ci++) costM += cg[ci].qty * SCR_PRICE[cg[ci].good];
+        if (costM > 0) fiscal.pay(polity, "obras", costM * level * CROWN_UPKEEP);
+      }
     } else {
       const sv = so + owner;
       st.savings[sv] = Math.max(0, st.savings[sv] + profit);

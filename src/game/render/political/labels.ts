@@ -152,6 +152,8 @@ const LABEL_GAP_PX = 9;
 const NUDGES = [0, 1, -1, 2, -2];
 /** Re-read the HUD's on-screen rects this often (s). */
 const HUD_POLL_S = 0.5;
+/** Minimum real seconds between label layouts caused only by data (not view) changes. */
+const LAYOUT_DATA_S = 0.4;
 /**
  * Smallest cap height a world-anchored name is written at, px. A small realm whose name would be smaller
  * is lettered at this size if the name still lies inside the realm (tight tracking), else it waits for a
@@ -420,6 +422,7 @@ export class Labels {
   private hud: Box[] = [];
   private hudKey = "";
   private hudT = 1e9;
+  private sinceLayout = 1e9;
   /** Obstacles of the current layout. */
   private obstacles: Obstacle[] = [];
   /** Debug: realm names hidden by the last layout, with the reason. */
@@ -679,6 +682,7 @@ export class Labels {
       this.pollHud(f.renderer.domElement);
     }
     const lv = this.lastView;
+    let viewMoved = false;
     if (
       Math.abs(kmpp / Math.max(lv.kmpp, 1e-9) - 1) > 0.03 ||
       Math.hypot(v.centerX - lv.cx, v.centerZ - lv.cz) > 0.025 * v.widthKm ||
@@ -686,8 +690,14 @@ export class Labels {
       selected !== lv.selected
     ) {
       this.dirty = true;
+      viewMoved = true;
     }
-    if (this.dirty) {
+    // A layout costs 5-30 ms with a full world of realms. View changes lay out at once; data changes
+    // (palette retints, polity lists, fog) arrive with every sim snapshot and coalesce to at most one
+    // layout per LAYOUT_DATA_S of real time, so a running clock no longer pays it nearly every frame.
+    this.sinceLayout += f.dt;
+    if (this.dirty && (viewMoved || this.sinceLayout >= LAYOUT_DATA_S)) {
+      this.sinceLayout = 0;
       this.lastView = { kmpp, cx: v.centerX, cz: v.centerZ, widthKm: v.widthKm, heightKm: v.heightKm, follow, selected };
       this.layout(this.lastView);
     }
