@@ -25,7 +25,8 @@ import { fakeOccupation, OccupationPlane } from "./occupation";
 import { Palette } from "./palette";
 import { CRACK_SECONDS, PoliticalPasses, SLOTS, SLOT_TAIL, STAMP_SECONDS, WET_SECONDS, type SlotState } from "./passes";
 
-const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2 };
+// M3: the Fé mode (render/faith) washes over the "reinos" look
+const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2, fe: 0 };
 /** Minimum real time between two jump-flood rebuilds when only frontier ownership drifts (s). */
 const JFA_MIN_INTERVAL = 0.25;
 /** Minimum real time between two neighbour scans for the palette's contrast pass (s). */
@@ -99,6 +100,7 @@ class PoliticalLayer implements RenderLayer {
   private selId: PolityId = 0;
   private selStr = 0;
   private mode = 0;
+  private feW = 0;
   private originals: Pick<SharedUniforms, "tSimField" | "tSimPalette" | "tPoliticalA" | "tPoliticalB">;
   private lastInfo: Record<string, unknown> = {};
   /** Per field buffer: region changed since its GPU copy was last written (null = in sync). */
@@ -306,7 +308,9 @@ class PoliticalLayer implements RenderLayer {
     const kv = 1 - Math.exp(-f.dt * 2.2);
     this.vis += ((this.hasData ? 1 : 0) - this.vis) * kv;
     if (Math.abs(this.vis - (this.hasData ? 1 : 0)) < 0.002) this.vis = this.hasData ? 1 : 0;
-    u.uPolitical.value = this.vis;
+    // M3 Fé mode: the faith wash (render/faith) takes over; the realms fade to a faint underlay
+    this.feW += ((sim.mapMode === "fe" ? 1 : 0) - this.feW) * (1 - Math.exp(-f.dt * 3.2));
+    u.uPolitical.value = this.vis * (1 - 0.6 * this.feW);
     u.uMapMode.value += (mode - u.uMapMode.value) * (1 - Math.exp(-f.dt * 3.5));
     if (sim.selectedPolity) this.selId = sim.selectedPolity;
     const selT = sim.selectedPolity ? 1 : 0;

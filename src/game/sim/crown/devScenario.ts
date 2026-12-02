@@ -30,6 +30,7 @@ import type { Diplomacy } from "./diplomacy";
 import type { Dynasty } from "./dynasty";
 import type { Divine } from "./divine";
 import type { CrownLumeView } from "./index";
+import type { Realms } from "./realm";
 
 export type DevScenarioKind =
   | "rulerDeath"
@@ -50,7 +51,13 @@ export type DevScenarioKind =
   | "hunt"
   | "tame"
   | "reliquary"
-  | "oath";
+  | "oath"
+  // ---- M3 (sim-crown, crown/realm.ts) ----
+  | "civilWar"
+  | "marriage"
+  | "union"
+  | "federation"
+  | "independence";
 
 /** M2b hooks the crown passes to the dev scenarios (Rei-Nume/Mandato/oath + the lume module). */
 export interface DevM2b {
@@ -58,6 +65,8 @@ export interface DevM2b {
   lume: CrownLumeView | null;
   /** Today's armies through the crown's cached list (keeps the snapshot's one-shot names intact). */
   armies(day: number): readonly { id: number; kind: string; polityId: number; men: number; lon: number; lat: number }[];
+  /** M3: marriages, leagues, civil wars, independence. */
+  realms?: Realms;
 }
 
 /** The logged record's order (not in the public Order union: dev only, replayed by the crown). */
@@ -119,6 +128,12 @@ export function runDevScenario(o: DevScenarioOrder, day: number, sh: CrownShared
     case "reliquary":
     case "oath":
       return m2b ? lumeScenario(o.scenario, day, sh, dyn, player, m2b) : { ok: false, reason: "notImplemented" };
+    case "civilWar":
+    case "marriage":
+    case "union":
+    case "federation":
+    case "independence":
+      return m2b?.realms ? realmScenario(o, day, sh, dyn, player, m2b.realms) : { ok: false, reason: "notImplemented" };
   }
   return { ok: false, reason: "invalid" };
 }
@@ -483,6 +498,67 @@ function lumeScenario(kind: DevScenarioKind, day: number, sh: CrownShared, dyn: 
         if (best) sh.ctx.war.applyOrder({ kind: "move", polityId: p, armyId: army, toLon: best.lon, toLat: best.lat }, day, "player");
       }
       return { ok: true, createdId: army };
+    }
+  }
+  return { ok: false, reason: "invalid" };
+}
+
+/**
+ * M3 scenarios (crown/realm.ts):
+ * - civilWar: a pretender takes the far half of the player's realm and declares war (a second village is
+ *   founded first if needed, like realmSplit).
+ * - marriage: the player's house marries the nearest realm of another lineage (or targetId).
+ * - union: the same marriage, then the partner's line dies → the player inherits its realm.
+ * - federation: the player leagues the realms of its culture against the largest realm (its own culture is
+ *   relaxed: the threat is made the nearest kingdom, members the nearest small realms).
+ * - independence: the player's farthest settlements break away (any distance; a rising).
+ */
+function realmScenario(o: DevScenarioOrder, day: number, sh: CrownShared, dyn: Dynasty, player: PolityId, realms: Realms): DevResult {
+  const me = sh.polity(player, day);
+  if (!me) return { ok: false, reason: "invalid" };
+  const nearest = (pred: (q: { id: number; lineageId: number; stage: string; pop: number }) => boolean) => {
+    let best = 0;
+    let km = Infinity;
+    for (const q of sh.polities(day)) {
+      if (q.id === player || q.stage === "band" || !pred(q)) continue;
+      const k = kmBetween(me.capitalLon, me.capitalLat, q.capitalLon, q.capitalLat);
+      if (k < km || (k === km && q.id < best)) {
+        km = k;
+        best = q.id;
+      }
+    }
+    return best;
+  };
+  switch (o.scenario) {
+    case "civilWar": {
+      if (me.settlements < 3) {
+        const r = realmSplit(day, sh, dyn, player);
+        void r;
+      }
+      return { ok: realms.civilWar(player, day, player, true) };
+    }
+    case "marriage":
+    case "union": {
+      const t = o.targetId && sh.isAlive(o.targetId) ? o.targetId : nearest((q) => q.lineageId !== me.lineageId && !realms.married(player, q.id));
+      if (!t) return { ok: false, reason: "invalid" };
+      if (!realms.married(player, t)) {
+        // Dev: the answer is forced (the seeded roll may refuse).
+        realms.marriages.push({ a: player, b: t, day });
+        realms.marriages.sort((x, y) => x.a - y.a || x.b - y.b);
+        realms.stats.marriages++;
+        sh.emit(day, "marriage", 3, "succession", [player, t], sh.placeOf(t, day), [{ kind: "treaty", text: "pela aliança das casas", weight: 1 }], `Casamento entre ${me.shortName} e ${sh.shortName(t, day)}`, `As casas de ${sh.fullName(player, day)} e de ${sh.fullName(t, day)} se uniram em casamento.`);
+      }
+      if (o.scenario === "union") return { ok: realms.forceUnion(player, t, day, player), createdId: t };
+      return { ok: true, createdId: t };
+    }
+    case "federation": {
+      const threat = o.targetId && sh.isAlive(o.targetId) ? o.targetId : nearest((q) => q.pop > me.pop * 2.5);
+      if (!threat) return { ok: false, reason: "invalid" };
+      return { ok: realms.forceFederation(player, threat, day), createdId: threat };
+    }
+    case "independence": {
+      const neo = realms.forceIndependence(player, day, player);
+      return neo ? { ok: true, createdId: neo } : { ok: false, reason: "invalid" };
     }
   }
   return { ok: false, reason: "invalid" };

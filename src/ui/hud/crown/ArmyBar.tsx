@@ -19,6 +19,7 @@ import { type CrownStore, useCrownData, useCrownView } from "./crownStore";
 import { etaText, fmtK } from "./format";
 import CampBar from "./CampBar";
 import styles from "./ArmyBar.module.css";
+import { SupplyLine } from "./m3/DepthBits";
 
 export interface ArmyBarProps {
   bus: Bus;
@@ -347,6 +348,7 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
             <span className={styles.nameShort}>{shortHostName(a.name)}</span>
           </span>
           <span className={styles.state}>{stateText(a)}</span>
+          <SupplyLine bus={bus} armyId={a.id} />
         </div>
         <span className={styles.plate} key={Math.round(a.men / 50)}>
           {fmtK(a.men)}

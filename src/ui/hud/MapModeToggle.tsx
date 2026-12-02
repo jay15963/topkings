@@ -20,6 +20,7 @@ const HINT: Record<MapMode, string> = {
   reinos: "fronteiras e bandeiras",
   culturas: "povos e línguas",
   lume: "Nascentes e ouro vivo",
+  fe: "Numes e seus fiéis",
 };
 
 function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
@@ -46,6 +47,13 @@ function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
         <g fill="currentColor">
           <path d="M0 -9.6 C3 -4.8 6 -1.4 6 2.4 C6 6 3.2 8.6 0 8.6 C-3.2 8.6 -6 6 -6 2.4 C-6 -1.4 -3 -4.8 0 -9.6 Z" opacity={0.9} />
           <circle cx={-1.8} cy={2.6} r={1.4} fill="#fff6d8" />
+        </g>
+      );
+    case "fe":
+      return (
+        <g fill="none" stroke="currentColor" strokeLinecap="round">
+          <circle r={3.4} strokeWidth={1.6} />
+          <path d="M0 -6.2 L0 -9.6 M0 6.2 L0 9.6 M-6.2 0 L-9.6 0 M6.2 0 L9.6 0 M-4.4 -4.4 L-6.6 -6.6 M4.4 4.4 L6.6 6.6 M4.4 -4.4 L6.6 -6.6 M-4.4 4.4 L-6.6 6.6" strokeWidth={1.2} />
         </g>
       );
   }

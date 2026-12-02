@@ -38,6 +38,7 @@ import { Envoy } from "./PeaceAnswer";
 import { MAX_LISTED, marchNeighbours, marchText, reachDays } from "./marchNeighbours";
 import { ReliquaryChip } from "./LumeSheets";
 import styles from "./RealmSection.module.css";
+import { FaithRow } from "./m3/DepthBits";
 
 export interface RealmSectionProps {
   bus: Bus;
@@ -130,6 +131,7 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
             <dt>Cansaço</dt>
             <dd data-warn={r.weariness > 0.5 || undefined}>{Math.round(r.weariness * 100)}%</dd>
           </div>
+          <FaithRow bus={bus} cultureId={polity.cultureId} />
         </dl>
       )}
 

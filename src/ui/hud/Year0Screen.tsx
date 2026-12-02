@@ -17,6 +17,8 @@ import { prefersReducedMotion } from "./hudStore";
 import { attachSimHud, fmtInt, fmtYear, useSimState } from "./simHud";
 import { attachCrown, useCrownData } from "./crown/crownStore";
 import { OathScreen } from "./crown/LumeSheets";
+import SilenceCinematic, { sacredRealms, type SacredRealm } from "./silence/SilenceCinematic";
+import SilenceBook from "./silence/SilenceBook";
 import styles from "./Year0Screen.module.css";
 
 export interface Year0ScreenProps {
@@ -133,6 +135,21 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
   const extinctRef = useRef(false);
   /** M2b Juramento do Silêncio: a ruling dynasty swears before the Legado unrolls. */
   const [oath, setOath] = useState(false);
+  /** M3 ui-silence: cinematic beats (Lacuna, Desmandato, Juízo) → Legado folio / Livro do Silêncio. */
+  const [stage, setStage] = useState<"cine" | "folio" | "book">("folio");
+  const [realms, setRealms] = useState<SacredRealm[]>([]);
+
+  // Dev: `?silence=1` jumps to Year 0's ending once the sim answered (the sweep itself: ?day=1460000).
+  useEffect(() => {
+    if (process.env.NODE_ENV === "production") return;
+    if (new URLSearchParams(window.location.search).get("silence") !== "1") return;
+    const t = window.setInterval(() => {
+      if (!sim.latest) return;
+      window.clearInterval(t);
+      bus.emit("silence", { phase: "end", t: 1 });
+    }, 500);
+    return () => window.clearInterval(t);
+  }, [bus, sim]);
 
   const loadLegacy = (lineageId: number, polityId: number) => {
     if (lineageId) {
@@ -187,6 +204,8 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
             if (r.kind === "polity" && r.detail?.nume) setNume(r.detail.nume.fullName);
           });
         setOpen(true);
+        setStage("cine");
+        setRealms(sacredRealms(sim, crown.data.dynasty?.polityId ?? polityId, !!crown.data.dynasty?.divine));
         const dy = crown.data.dynasty;
         if (dy && dy.status === "ruling" && !dy.oath) setOath(true);
         else bus.emit("sfx", { name: "open" });
@@ -240,6 +259,25 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
         }}
       />
     );
+
+  if (stage === "cine")
+    return (
+      <SilenceCinematic
+        bus={bus}
+        houseName={crown.data.dynasty?.houseName ?? score?.name ?? ""}
+        realms={realms}
+        score={score}
+        oath={crown.data.dynasty?.oath}
+        onLegacy={() => {
+          bus.emit("sfx", { name: "open" });
+          setStage("folio");
+        }}
+        onBook={() => setStage("book")}
+      />
+    );
+
+  if (stage === "book")
+    return <SilenceBook bus={bus} sim={sim} houseName={crown.data.dynasty?.houseName ?? score?.name ?? ""} onClose={() => setStage("folio")} />;
 
   if (hidden) {
     return (
@@ -326,6 +364,17 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
             >
               {extinct ? "Continuar como espectador" : "Contemplar o mundo"}
             </button>
+            {!extinct && (
+              <button
+                type="button"
+                className={styles.secondary}
+                onClick={() => {
+                  setStage("book");
+                }}
+              >
+                Livro do Silêncio
+              </button>
+            )}
             <button
               type="button"
               className={styles.primary}

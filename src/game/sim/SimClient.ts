@@ -469,5 +469,7 @@ function fallbackResult(q: SimQuery): SimQueryResult {
       return { kind: "realm", economy: null };
     case "orderLog":
       return { kind: "orderLog", log: [] };
+    case "timelapse":
+      return { kind: "timelapse", frames: [] };
   }
 }

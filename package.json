@@ -12,7 +12,11 @@
     "start": "npx serve out",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "sim": "node --import ./scripts/sim/register.mjs scripts/sim/run.ts"
+    "sim": "node --import ./scripts/sim/register.mjs scripts/sim/run.ts",
+    "android:setup": "npm i -D @capacitor/cli@^9 @capacitor/core@^9 @capacitor/android@^9 && npx cap add android",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:open": "npx cap open android",
+    "android:build": "npm run android:sync && node -e \"require('child_process').execSync(process.platform==='win32'?'gradlew.bat assembleDebug':'./gradlew assembleDebug',{stdio:'inherit',cwd:'android',shell:true})\""
   },
   "dependencies": {
     "next": "16.4.6",

@@ -1,0 +1,357 @@
+/* ui-silence (M3): Silêncio cinematic, Desmandato, Juízo and the Livro do Silêncio. */
+.cine,
+.bookRoot {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  font-family: Georgia, "Times New Roman", serif;
+  color: #f3e2b6;
+}
+
+/* Post grading over the world: colour drains to sepia and darkens at the edges. */
+.sepia {
+  position: absolute;
+  inset: 0;
+  backdrop-filter: sepia(0.85) saturate(0.55) brightness(0.78) contrast(1.05);
+  -webkit-backdrop-filter: sepia(0.85) saturate(0.55) brightness(0.78) contrast(1.05);
+  background: radial-gradient(ellipse at center, rgba(40, 24, 8, 0) 35%, rgba(20, 10, 2, 0.7) 100%);
+  animation: drain 3.2s ease-out both;
+}
+@keyframes drain {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.lacuna {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 0.4rem;
+}
+.iris {
+  width: min(70vw, 560px);
+  height: auto;
+  overflow: visible;
+}
+.irisGlow {
+  transform-origin: center;
+  animation: irisClose 4s cubic-bezier(0.6, 0, 0.3, 1) both;
+  filter: blur(4px);
+}
+.irisRing {
+  transform-origin: center;
+  animation: irisClose 4s cubic-bezier(0.6, 0, 0.3, 1) both;
+  filter: drop-shadow(0 0 8px #f2c25a);
+}
+@keyframes irisClose {
+  0% {
+    transform: scale(1, 1);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(0.85, 0.04);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.02, 0.02);
+    opacity: 0;
+  }
+}
+
+.caption {
+  font-size: clamp(1.4rem, 3.4vw, 2.4rem);
+  letter-spacing: 0.06em;
+  margin: 0;
+  text-shadow: 0 0 18px rgba(242, 194, 90, 0.6);
+  animation: rise 1.6s ease-out 0.4s both;
+}
+.small {
+  margin: 0.2rem 0;
+  font-size: clamp(0.82rem, 1.6vw, 1rem);
+  font-style: italic;
+  opacity: 0.88;
+  animation: rise 1.4s ease-out 0.8s both;
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.panel {
+  position: relative;
+  max-width: min(92vw, 640px);
+  max-height: 92vh;
+  overflow: auto;
+  padding: 1.4rem 1.8rem;
+  text-align: center;
+  background: radial-gradient(ellipse at top, rgba(70, 46, 18, 0.92), rgba(24, 14, 5, 0.94));
+  border: 1px solid #b8893a;
+  border-radius: 6px;
+  box-shadow: 0 0 0 4px rgba(24, 14, 5, 0.6), 0 0 40px rgba(242, 194, 90, 0.25);
+  animation: rise 0.9s ease-out both;
+}
+.kicker {
+  margin: 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: #d9b05a;
+}
+.big {
+  margin: 0.2rem 0 0.4rem;
+  font-size: clamp(1.6rem, 4vw, 2.6rem);
+  font-weight: 600;
+  background: linear-gradient(180deg, #fff1c0, #d9a441 60%, #8a5a14);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.realms {
+  list-style: none;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+  text-align: left;
+}
+.realm {
+  display: grid;
+  grid-template-columns: 14px 1fr auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 4px;
+  background: rgba(242, 194, 90, 0.12);
+  border: 1px solid rgba(242, 194, 90, 0.45);
+  animation: rise 0.6s ease-out both;
+  transition: background 0.9s, border-color 0.9s, filter 0.9s;
+}
+.realmDot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgba(242, 194, 90, 0.8);
+}
+.realmName {
+  font-size: 0.98rem;
+}
+.realmTag {
+  font-size: 0.75rem;
+  font-style: italic;
+  color: #f2c25a;
+}
+.realmStruck {
+  background: rgba(30, 24, 18, 0.6);
+  border-color: rgba(120, 110, 96, 0.5);
+  filter: grayscale(1);
+}
+.realmStruck .realmName {
+  text-decoration: line-through;
+  text-decoration-color: #c9a04a;
+  opacity: 0.7;
+}
+.realmStruck .realmTag {
+  color: #a59a88;
+}
+.realmStruck .realmDot {
+  animation: ash 0.9s ease-out both;
+}
+@keyframes ash {
+  0% {
+    box-shadow: 0 0 18px 6px #f2c25a;
+  }
+  100% {
+    box-shadow: none;
+  }
+}
+
+.verdict {
+  min-width: min(88vw, 420px);
+}
+.seal {
+  width: 96px;
+  height: 96px;
+  margin: 0.4rem auto;
+  animation: stamp 0.7s cubic-bezier(0.2, 1.6, 0.4, 1) 0.3s both;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.6));
+}
+.tier3 {
+  filter: drop-shadow(0 0 16px #f6d98a);
+}
+.tier2 {
+  filter: drop-shadow(0 0 10px #f2c25a);
+}
+.tier0 {
+  filter: grayscale(0.7) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.6));
+}
+@keyframes stamp {
+  from {
+    transform: scale(2.4) rotate(-14deg);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.verdictTitle {
+  margin: 0.2rem 0;
+  font-size: clamp(1.3rem, 3vw, 1.9rem);
+  color: #f6d98a;
+  letter-spacing: 0.04em;
+  text-shadow: 0 0 14px rgba(242, 194, 90, 0.55);
+  animation: rise 1s ease-out 0.9s both;
+}
+.verdictScore {
+  margin: 0.3rem 0 0.8rem;
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+  color: #fff1c0;
+  animation: rise 1s ease-out 1.3s both;
+}
+
+.actions,
+.bookActions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.primary,
+.secondary {
+  font: inherit;
+  font-size: 0.92rem;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.2s;
+}
+.primary {
+  background: linear-gradient(180deg, #f2c25a, #b8812a);
+  color: #2a1606;
+  border: 1px solid #fff1c0;
+  box-shadow: 0 0 12px rgba(242, 194, 90, 0.4);
+}
+.secondary {
+  background: rgba(30, 18, 6, 0.7);
+  color: #f3e2b6;
+  border: 1px solid #b8893a;
+}
+.primary:hover,
+.secondary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 16px rgba(242, 194, 90, 0.55);
+}
+.primary:disabled,
+.secondary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---- Livro do Silêncio ---- */
+.book {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 2.4fr;
+  width: min(96vw, 1180px);
+  max-height: 94vh;
+  background: linear-gradient(90deg, #e9d6a8, #f3e5c0 46%, #d9c08c 50%, #f3e5c0 54%, #e9d6a8);
+  color: #3a2410;
+  border-radius: 6px;
+  box-shadow: 0 0 0 6px #5a3412, 0 0 0 8px #c9a04a, 0 20px 60px rgba(0, 0, 0, 0.7);
+  animation: bookOpen 1s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  transform-origin: left center;
+}
+@keyframes bookOpen {
+  from {
+    transform: perspective(1400px) rotateY(-70deg);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 29%;
+  width: 6px;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0));
+}
+.pageL,
+.pageR {
+  padding: 1rem 1.2rem;
+  overflow: auto;
+}
+.pageL .kicker {
+  color: #8a5a14;
+}
+.bookTitle {
+  margin: 0.2rem 0 0.6rem;
+  font-size: clamp(1.3rem, 2.6vw, 2rem);
+  color: #5a1206;
+}
+.bookText {
+  font-size: 0.9rem;
+  line-height: 1.45;
+  margin: 0 0 0.6rem;
+}
+.bookActions {
+  justify-content: flex-start;
+  margin-top: 0.8rem;
+}
+.tlCanvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 3px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.scrub {
+  width: 100%;
+  margin-top: 0.5rem;
+  accent-color: #8a5a14;
+}
+
+@media (max-height: 500px) {
+  .book {
+    grid-template-columns: 1fr 2.6fr;
+  }
+  .pageL,
+  .pageR {
+    padding: 0.5rem 0.7rem;
+  }
+  .bookText {
+    font-size: 0.78rem;
+  }
+  .panel {
+    padding: 0.7rem 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sepia,
+  .irisGlow,
+  .irisRing,
+  .panel,
+  .book,
+  .seal,
+  .realm {
+    animation-duration: 0.01s;
+  }
+}

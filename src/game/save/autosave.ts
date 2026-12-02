@@ -51,6 +51,8 @@ export interface SaveRecord {
    * past events, so a resumed game re-feeds these to the HUD instead of opening on an empty Crônica.
    */
   chronicle?: ChronicleEvent[];
+  /** M3: the player's name for a named slot (src/game/save/slots.ts); absent on autosave/manual/previous. */
+  name?: string;
 }
 
 /** Chronicle events kept in a save record. */
@@ -87,6 +89,18 @@ function openDb(): Promise<IDBDatabase | null> {
     req.onblocked = () => resolve(null);
   });
   return dbPromise;
+}
+
+/** M3: shared with the named-slot module (same database and store, keys `named:<name>`). */
+export function saveDb(): Promise<IDBDatabase | null> {
+  return openDb();
+}
+export const SAVE_STORE = STORE;
+
+/** M3: the live autosaver (named slots ask it for a fresh record; loading a slot silences it). */
+let activeAutosaver: Autosaver | null = null;
+export function currentAutosaver(): Autosaver | null {
+  return activeAutosaver;
 }
 
 function tx<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
@@ -189,7 +203,21 @@ export class Autosaver {
   /** Last summary written (Continuar on a later title screen; dev). */
   last: SaveSummary | null = null;
 
-  constructor(private readonly host: AutosaverHost) {}
+  constructor(private readonly host: AutosaverHost) {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- module-level registry of the live autosaver
+    activeAutosaver = this;
+  }
+
+  /**
+   * M3: a fresh record of the running game without writing it (named slots). Null when saving is not
+   * allowed right now (no people chosen, halt pending, game over) or the worker did not answer.
+   */
+  async snapshot(): Promise<SaveRecord | null> {
+    if (this.disposed || !this.host.canSave()) return null;
+    const cp = await this.host.checkpoint();
+    if (!cp || this.disposed) return null;
+    return makeRecord("manual", cp, this.host.houseName(), this.host.view(), this.host.chronicle?.());
+  }
 
   tick(dt: number, paused: boolean): void {
     this.paused = paused;
@@ -254,6 +282,7 @@ export class Autosaver {
 
   dispose(): void {
     this.disposed = true;
+    if (activeAutosaver === this) activeAutosaver = null;
     if (this.pauseTimer) clearTimeout(this.pauseTimer);
     this.pauseTimer = null;
   }

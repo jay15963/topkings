@@ -18,6 +18,8 @@ import { createFogLayer } from "./fog";
 import { createSkyLayer, createRascunhosLayer } from "./sky";
 // M2a (docs/M2-SPEC.md §7) — stub by the architect, render-armies replaces the body:
 import { createArmiesLayer } from "./armies";
+// M3 (render-faith): the Fé map mode
+import { createFaithLayer } from "./faith";
 
 export interface LayerEntry {
   /** Name used by ?layers=terrain,water,… (show only these). */
@@ -39,6 +41,7 @@ export const LAYER_FACTORIES: LayerEntry[] = [
   { name: "sky", factory: createSkyLayer },
   // ---- M2a ----
   { name: "armies", factory: createArmiesLayer },
+  { name: "faith", factory: createFaithLayer },
 ];
 
 /** Post-processing factory (name "post" in ?layers=). */

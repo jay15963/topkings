@@ -37,6 +37,7 @@ import { Dynasty } from "./dynasty";
 import { MarchReach } from "./reach";
 import { isDevScenarioOrder, runDevScenario, type DevScenarioOrder } from "./devScenario";
 import { Divine } from "./divine";
+import { Realms, type RealmStats } from "./realm";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
 import { deathHazard } from "./dynasty";
 import type { KnownIntent } from "../lume/types";
@@ -75,6 +76,8 @@ export interface CrownStats {
   offers?: { white: number; cede: number; toPlayer: number };
   /** Start day of the first war with the dynasty's realm as a belligerent (§12: ≤ 100 years after founding). */
   firstPlayerWarDay?: number;
+  /** M3: civil wars, marriages, unions, federations, independences. */
+  realm?: RealmStats;
 }
 
 /** The crown with the worker/harness-side extras (Simulation types it this way). */
@@ -113,7 +116,12 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   const reach = new MarchReach(sh);
   const div = new Divine(sh);
   let lumeMod: CrownLumeView | null = null;
-  dyn.onCrowned = (p, day) => div.onSuccession(p, day, true);
+  const realms = new Realms(sh, dip);
+  dyn.onCrowned = (p, day) => {
+    div.onSuccession(p, day, true);
+    // M3: a weak succession may be contested (Guerra de Sucessão).
+    if (ctx.bridge) realms.civilWar(p, day, dyn.polityId);
+  };
   let log: OrderRecord[] = [];
   let bot = false;
   /** M2a-3 "Delegar o reino": the AI runs the player's realm through the unlogged AI path (forPlayer). */
@@ -141,7 +149,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
    * snapshot blocks), so a settlement of a band realm counts as its camp too.
    */
   const isCamp = (flags: number, polity: PolityId) => (flags & SETTLEMENT_FLAG.mobile) !== 0 || ctx.bridge?.stageOf(polity) === "band";
-  const warsEnabled = () => !!dyn.rec && dyn.rec.status !== "extinct" && !!ctx.bridge;
+  // M3 (user decision 2026-12-02): the world keeps warring after the dynasty's extinction.
+  const warsEnabled = () => !!dyn.rec && !!ctx.bridge;
 
   const host: AiHost = {
     sh,
@@ -184,12 +193,26 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     reach,
   };
   const ai = createWarAi(host);
+  // M3: after extinction the war LOD stays anchored on the line's last realm (while it lives).
+  dip.lodAnchor = () => {
+    const r = dyn.rec;
+    return r && r.status === "extinct" && sh.isAlive(r.polityId) ? r.polityId : 0;
+  };
   dip.onWarStarted = (w) => {
     if (w.mode === "real") stats.warsReal++;
     else stats.warsAbstract++;
     const p = playerPolity();
     if (p && stats.firstPlayerWarDay === undefined && (w.attackers.includes(p) || w.defenders.includes(p))) stats.firstPlayerWarDay = w.startDay;
     ai.wake([...w.attackers, ...w.defenders]);
+    realms.onWar(w.attackers[0], w.defenders[0], w.startDay, playerPolity());
+  };
+  // M3: rebels and league allies go to war without the Autoridade charge (still capped worldwide).
+  realms.declare = (att, def, day) => {
+    if (!sh.isAlive(att) || !sh.isAlive(def) || dip.atWar(att, def) || dip.wars.length >= MAX_WARS_WORLD + 4) return null;
+    const p0 = playerPolity();
+    const w = dip.declare(att, def, day, dip.lodMode(att, def, p0, day), p0);
+    sh.dirtyPolities();
+    return w;
   };
   dip.onWarEnded = (_w, cause) => {
     stats.peaces[cause] = (stats.peaces[cause] ?? 0) + 1;
@@ -329,6 +352,20 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         const why = div.swearOath(order.polityId, order.oath, day);
         return why ? rej(why) : OK;
       }
+      // ---- M3 (crown/realm.ts) ----
+      case "proposeMarriage": {
+        const why = realms.proposeMarriage(order.polityId, order.targetId, day, playerPolity());
+        sh.dirtyPolities();
+        return why ? rej(why) : OK;
+      }
+      case "formFederation": {
+        const why = realms.formFederation(order.polityId, order.threatId, day);
+        return why ? rej(why) : OK;
+      }
+      case "grantIndependence": {
+        const neo = realms.independence(order.polityId, day, playerPolity(), true);
+        return neo ? { ok: true, createdId: neo } : rej("invalid");
+      }
       case "offerPeace": {
         const w = dip.war(order.warId);
         if (!w) return rej("notAtWar");
@@ -371,7 +408,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   function devScenario(order: DevScenarioOrder, day: number): Res {
     const r = dyn.rec;
     if (!r || r.status === "extinct") return rej("noDynasty");
-    const res = runDevScenario(order, day, sh, dip, dyn, playerPolity(), { div, lume: lumeMod, armies: (d) => host.armiesToday(d) });
+    const res = runDevScenario(order, day, sh, dip, dyn, playerPolity(), { div, lume: lumeMod, armies: (d) => host.armiesToday(d), realms });
     sh.dirtyPolities();
     return res.ok ? { ok: true, createdId: res.createdId } : rej(res.reason ?? "invalid");
   }
@@ -392,6 +429,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (a.stage === "band" || d.stage === "band") return rej("invalid");
     if (dip.atWar(att, def)) return rej("alreadyAtWar");
     if (dip.hasTruce(att, def, day)) return rej("cooldown");
+    if (realms.married(att, def)) return rej("cooldown");
     if (!byPlayer && dip.wars.length >= MAX_WARS_WORLD) return rej("limit");
     // Shared border: exact scan for the player (rare, the UI waits on it); the AI reads the rolling
     // adjacency (≤ 1 year old, same for every run: deterministic) to keep declarations cheap.
@@ -670,9 +708,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       if (bot) botCamp(day);
       const p = playerPolity();
       if (warsEnabled()) reach.refresh(p, day);
-      if (dyn.rec.status === "extinct" && ctx.bridge) ctx.bridge.setWarsEnabled(false);
       div.yearly(day);
       if (warsEnabled()) aiLume(day);
+      if (warsEnabled()) realms.yearly(day, playerPolity(), bot || realmDelegated, host.borders(day));
     },
 
     wars: () => dip.info(),
@@ -684,6 +722,14 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       const info = dyn.info();
       const p = playerPolity();
       if (info && realmDelegated) info.realmDelegated = true;
+      if (info && p) {
+        // View only: names from the society directly (never through the AI's polity cache).
+        const nm = (q: PolityId) => ctx.society.polityDetail(q)?.polity.shortName ?? "";
+        info.marriages = realms.spouses(p).map((q) => ({ polityId: q, name: nm(q), sinceDay: realms.marriages.find((m) => (m.a === p && m.b === q) || (m.b === p && m.a === q))?.day ?? 0 }));
+        const f = realms.federationOf(p);
+        info.federation = f ? { id: f.id, name: f.name, members: f.members.slice(), threatId: f.threat, threatName: nm(f.threat) } : null;
+        info.canGrantIndependence = realms.hasColonies(p);
+      }
       if (info && p && !div.empty) {
         const v = div.view(p);
         info.divine = v.divine;
@@ -707,6 +753,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       h = fnvWord(h, borderPart);
       if (realmDelegated) h = fnvWord(h, 0xde1e);
       h = div.checksum(h);
+      if (!realms.empty) h = realms.checksum(h);
       return ai.checksum(h);
     },
 
@@ -727,6 +774,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           lastMen: [...lastMen].sort((a, b) => a[0] - b[0]),
           reach: reach.save(),
           realmDelegated,
+          realms: realms.empty ? undefined : realms.save(),
           divine: div.empty ? undefined : { divine: div.divine, mandato: div.mandato, oath: div.oath, oathOpen: div.oathOpen, decisionPending: div.decisionPending },
         });
       },
@@ -745,6 +793,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
           lastMen?: [number, [number, number]][];
           reach?: { from: number; day: number; days: [number, number][] };
           realmDelegated?: boolean;
+          realms?: ReturnType<Realms["save"]>;
           divine?: { divine: Divine["divine"]; mandato: Divine["mandato"]; oath: Divine["oath"]; oathOpen: boolean; decisionPending: boolean };
         }>(r);
         div.divine = s.divine?.divine ?? [];
@@ -753,6 +802,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         div.oathOpen = !!s.divine?.oathOpen;
         div.decisionPending = !!s.divine?.decisionPending;
         realmDelegated = !!s.realmDelegated;
+        realms.load(s.realms);
         borderDay = s.borderDay;
         borderPart = s.borderPart;
         borderAcc = new Set(s.borderAcc);
@@ -796,7 +846,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       if (viewEnded.length) viewEnded = [];
       return out;
     },
-    stats: () => stats,
+    stats: () => ({ ...stats, realm: realms.stats }),
     reach,
     divine: div,
     knownIntents,

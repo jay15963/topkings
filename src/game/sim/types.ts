@@ -613,7 +613,29 @@ export type ChronicleEventType =
   /** The Mandato at a succession: granted, sought at the Nascente, renounced or lost. */
   | "mandato"
   /** The Juramento do Silêncio (Year 0). */
-  | "oath";
+  | "oath"
+  // ---- M3 "Profundidade" (sim-crown, crown/realm.ts) ----
+  /** A pretender split the realm on a weak succession (Guerra de Sucessão). */
+  | "civilWar"
+  /** Two houses married (no war between them while it lasts). */
+  | "marriage"
+  /** A married line died without heir: the other house inherits its realm. */
+  | "personalUnion"
+  /** Small realms of one culture leagued against a giant. */
+  | "federation"
+  /** Distant colonies broke away (or were granted freedom) into a new realm. */
+  | "independence"
+  // ---- M3 eras (sim-eras) ----
+  /** Saara Verde drying milestones. */
+  | "saara"
+  /** A world-era omen (stored Lume starts to evaporate in the Minguante). */
+  | "eraOmen"
+  /** The Elipse (~300 a.S.). */
+  | "elipse"
+  /** The Século Calado begins (100 a.S.). */
+  | "seculoCalado"
+  /** An oracle falls silent (one per decade of the Século Calado). */
+  | "oracleSilenced";
 
 export type CauseKind =
   | "overpopulation"
@@ -732,9 +754,9 @@ export const FIELD_FLAG = {
 } as const;
 
 /** Map modes (GDD §2 keyboard M; HUD toggle). */
-export type MapMode = "reinos" | "culturas" | "lume";
-export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume"];
-export const MAP_MODE_LABEL: Record<MapMode, string> = { reinos: "Reinos", culturas: "Culturas", lume: "Lume" };
+export type MapMode = "reinos" | "culturas" | "lume" | "fe";
+export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe"];
+export const MAP_MODE_LABEL: Record<MapMode, string> = { reinos: "Reinos", culturas: "Culturas", lume: "Lume", fe: "Fé" };
 
 // ---------------------------------------------------------------------------------------------
 // Political transfers (stamp / crack animations)
@@ -860,6 +882,12 @@ export interface SimSnapshot {
   lume?: import("./lume/types").LumeSnapshot | null;
   /** M2b: Lume events since the previous snapshot (vision / hunt / heroBorn / heroDied / reliquaryBuilt). */
   lumeEvents?: import("./lume").LumeEvent[];
+  /** M3 (sim-eras): the world era (label, Saara greenness, Elipse, descent cone, oracles, tint). */
+  era?: import("./eras").EraView;
+  /** M3 sim-faith: Fé field (RGBA8 128×64 texture + palette) and pantheons; null/absent = unchanged. */
+  faith?: import("./faith").FaithSnapshot | null;
+  /** M3 sim-ideas: player's adopted Ideas + glowing fronts / per-realm masks (fronts/realms null = unchanged). */
+  ideas?: import("./ideas").IdeasSnapshot | null;
 }
 
 /** Static world info sent once with "ready". */
@@ -886,6 +914,8 @@ export type SimQuery =
   | { kind: "lineage"; lineageId: LineageId }
   | { kind: "legacy"; lineageId: LineageId }
   | { kind: "stats" }
+  /** M3 ui-silence: per-century ownership frames for the Livro do Silêncio timelapse. */
+  | { kind: "timelapse" }
   // ---- M2a ----
   /** Route preview for a unit (tap destination → curve + ETA + coloured segments). Pure. */
   | ({ kind: "route" } & RouteQuery)
@@ -945,6 +975,7 @@ export type SimQueryResult =
   | { kind: "lineage"; detail: LineageDetail | null }
   | { kind: "legacy"; score: LegacyScore | null }
   | { kind: "stats"; stats: SimStats }
+  | { kind: "timelapse"; frames: import("@/ui/hud/silence/timelapse").TimelapseFrame[] }
   | { kind: "route"; plan: RoutePlan }
   | { kind: "realm"; economy: RealmEconomy | null }
   | { kind: "orderLog"; log: OrderRecord[] };

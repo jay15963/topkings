@@ -1,0 +1,56 @@
+.supply {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: #3d6b2a;
+  animation: fadeIn 0.5s ease-out both;
+}
+.supply[data-bad] {
+  color: #8e2410;
+  animation:
+    fadeIn 0.5s ease-out both,
+    warn 1.6s ease-in-out infinite alternate;
+}
+.sack {
+  width: 8px;
+  height: 9px;
+  border-radius: 3px 3px 4px 4px;
+  background: linear-gradient(180deg, #d9bf86, #8a6a2e);
+  box-shadow: 0 0 0 0.8px #4d360f;
+}
+.faith dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.flame {
+  width: 7px;
+  height: 10px;
+  border-radius: 50% 50% 50% 50% / 65% 65% 35% 35%;
+  background: radial-gradient(
+    circle at 50% 70%,
+    #fff1b8 0%,
+    #f6b84a 45%,
+    #c4471a 100%
+  );
+  box-shadow: 0 0 6px rgba(246, 184, 74, 0.8);
+  animation: flicker 1.2s ease-in-out infinite alternate;
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes warn {
+  to {
+    opacity: 0.6;
+  }
+}
+@keyframes flicker {
+  to {
+    transform: scale(0.9, 1.1) rotate(-4deg);
+  }
+}

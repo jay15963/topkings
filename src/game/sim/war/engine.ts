@@ -89,6 +89,7 @@ import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
+import { RASCUNHO_ACTS, RASCUNHO_EVENT_CHANCE, RASCUNHO_REACH_KM, seasonAt, seasonAttrition, seasonMarch, SUPPLY_EVERY_DAYS, SUPPLY_FOOD_PER_DAY, SUPPLY_KM, UNSUPPLIED_LOSS_PER_DAY } from "./depth";
 
 /** Daily loss share of a host on mountain / glacier cells outside its realm (PROPOSED). */
 const MOUNTAIN_LOSS_PER_DAY = 0.004;
@@ -352,6 +353,13 @@ interface WarState {
   prodReady: Map<number, number>;
   /** Last sim day seen by daily() (M2b; absent in older saves). */
   lastDay?: number;
+  // ---- M3 (supply, seasons, Rascunhos ATIVOS; absent in older saves) ----
+  /** Per slot: 1 = inside a friendly supply radius (cached, re-evaluated every SUPPLY_EVERY_DAYS). */
+  supplyOk?: Uint8Array;
+  /** Per slot: day the supply was last evaluated. */
+  supplyAt?: Int32Array;
+  /** Rascunho events fired so far. */
+  rascEvents?: number;
 }
 
 interface SiegeRec {
@@ -439,6 +447,9 @@ function newState(): WarState {
     guardLat: new Float64Array(MAX),
     ravaged: new Map(),
     prodReady: new Map(),
+    supplyOk: new Uint8Array(MAX),
+    supplyAt: new Int32Array(MAX).fill(-99999),
+    rascEvents: 0,
   };
 }
 
@@ -614,6 +625,10 @@ export class WarEngine {
     S.arriveDay[s] = -1;
     S.ordinal[s] = ordinal;
     S.lastPlan[s] = -99999;
+    if (S.supplyAt && S.supplyOk) {
+      S.supplyAt[s] = -99999;
+      S.supplyOk[s] = 0;
+    }
     S.names[s] = name;
     S.routes[s] = null;
     S.order.push(s);
@@ -1133,7 +1148,7 @@ export class WarEngine {
     m.arrived = false;
     const kmBefore = m.routeKm;
     const waited = m.wait > 0;
-    this.integrate(s, r, 1, day, true, null, S.polity[s], S.kind[s]);
+    this.integrate(s, r, seasonMarch(seasonAt(S.lat[s], day)), day, true, null, S.polity[s], S.kind[s]);
     r.seg = m.seg;
     r.segKm = m.segKm;
     S.routeKm[s] = m.routeKm;
@@ -1191,10 +1206,21 @@ export class WarEngine {
     }
     // Starving only once the carried food was already gone at the start of the day (the food check
     // used to be chained to the mountain-pass check below, so every host abroad starved at once).
+    // M3 supply: a host abroad within SUPPLY_KM of a friendly settlement (or on land it occupies)
+    // draws food from the supply line; cut off, it lives on carried food, then starves.
+    const supplied = !own && this.suppliedAt(s, day);
     let hungry = false;
-    if (!own) {
+    if (supplied) {
+      S.food[s] = Math.min(ARMY_FOOD_DAYS, S.food[s] + SUPPLY_FOOD_PER_DAY);
+      S.flags[s] &= ~ARMY_FLAG.starving;
+    } else if (!own) {
       if (S.food[s] > 0) S.food[s] = Math.max(0, S.food[s] - 1);
       else hungry = true;
+    }
+    // M3 seasons + attrition in the field (winter at high latitude, monsoon in the tropics).
+    if (!own && !S.battle[s]) {
+      const loss = seasonAttrition(seasonAt(S.lat[s], day), supplied) + (supplied || S.kind[s] !== 0 ? 0 : UNSUPPLIED_LOSS_PER_DAY);
+      if (loss > 0) S.men[s] -= S.men[s] * loss;
     }
     // Bare mountain / glacier passes outside the realm bleed the host a little (the red route leg).
     const tr = this.ctx.world.grid.terrain[S.cell[s]];
@@ -1226,6 +1252,36 @@ export class WarEngine {
         if (dest !== tc && this.ctx.world.grid.distKm(dest, tc) > 45) this.requestMove(s, S.lon[t], S.lat[t], day);
       }
     }
+  }
+
+  /**
+   * M3 supply (cached per slot in state, re-evaluated every SUPPLY_EVERY_DAYS or when unknown): on
+   * land the host's realm occupies, or within SUPPLY_KM of one of its live settlements.
+   */
+  private suppliedAt(s: number, day: number): boolean {
+    const S = this.S;
+    const ok = S.supplyOk!;
+    const at = S.supplyAt!;
+    if (day - at[s] < SUPPLY_EVERY_DAYS && day >= at[s]) return ok[s] === 1;
+    const was = at[s] > -99999 && ok[s] === 1;
+    at[s] = day;
+    const pol = S.polity[s];
+    let v = this.occupation[S.cell[s]] === pol;
+    const b = this.bridge;
+    if (!v && b) {
+      const lon = S.lon[s];
+      const lat = S.lat[s];
+      for (const id of b.settlementsOf(pol)) {
+        const st = b.raw(id);
+        if (st && kmBetween(lon, lat, st.lon, st.lat) <= SUPPLY_KM) {
+          v = true;
+          break;
+        }
+      }
+    }
+    ok[s] = v ? 1 : 0;
+    if (was && !v && S.kind[s] === 0) this.alertFor(s, "starving", "armyArrived", day, `${S.names[s]} perdeu o suprimento`, "A hoste marchou além das linhas de suprimento: agora vive dos víveres que carrega. Volte para perto de suas cidades ou de terra ocupada.");
+    return v;
   }
 
   private queued(s: number): boolean {
@@ -2866,6 +2922,93 @@ export class WarEngine {
     refillMonth(r);
   }
 
+  /**
+   * M3 Rascunhos ATIVOS: each living Rascunho (not slain nor tamed) has a small seeded chance per
+   * month to strike the nearest settlement within RASCUNHO_REACH_KM of its lair: the Serpe sinks a
+   * colony, the Vurme burns the crops (cells ravaged 3 years), the Colosso wakes with a Tremor, the
+   * Lobos-Tormenta raid. Hosts inside the blow's radius bleed too. Chronicle + player alert.
+   */
+  private rascunhoStep(day: number): void {
+    const S = this.S;
+    const b = this.bridge;
+    if (!b) return;
+    if (!this.rascList) this.rascList = this.ctx.society.staticInfo().rascunhos;
+    const lh = this.lumeHooks as { rascunhoBlocks?: (id: number) => boolean } | null;
+    for (const r of this.rascList) {
+      const def = RASCUNHO_ACTS[r.kind];
+      if (!def) continue;
+      if (createRng(mixSeed(this.seed, "rasc", r.id, S.month)).next() >= RASCUNHO_EVENT_CHANCE) continue;
+      if (lh && lh.rascunhoBlocks && !lh.rascunhoBlocks(r.id)) continue;
+      // Target: the nearest settlement of a realm within reach (id order breaks ties).
+      let best = 0;
+      let bestKm = RASCUNHO_REACH_KM;
+      b.forEachSettlement((st) => {
+        if (!st.polity) return;
+        const km = kmBetween(r.lon, r.lat, st.lon, st.lat);
+        if (km < bestKm || (km === bestKm && st.id < best)) {
+          bestKm = km;
+          best = st.id;
+        }
+      });
+      if (!best) continue;
+      const st = b.raw(best);
+      if (!st) continue;
+      const pol = st.polity;
+      const lon = st.lon;
+      const lat = st.lat;
+      const place = st.name;
+      const lost = Math.round(st.pop * def.popLoss);
+      if (lost > 0) b.addPop(best, -lost);
+      b.addLoyalty(best, def.loyalty);
+      for (const s of S.order) {
+        if (kmBetween(lon, lat, S.lon[s], S.lat[s]) <= def.radiusKm) S.men[s] -= S.men[s] * def.hostLoss;
+      }
+      if (def.ravage) {
+        const flags = this.ctx.field.flags;
+        const cy = Math.floor(((90 - lat) / 180) * SIM_H);
+        const cx = Math.floor((((lon + 180) % 360 + 360) % 360 / 360) * SIM_W);
+        const ry = Math.ceil((def.radiusKm / KM_PER_DEG / 180) * SIM_H) + 1;
+        const rx = Math.min(SIM_W >> 1, Math.ceil(ry / Math.max(0.2, dcosDeg(lat))));
+        for (let dy = -ry; dy <= ry; dy++) {
+          const y = cy + dy;
+          if (y < 0 || y >= SIM_H) continue;
+          for (let dx = -rx; dx <= rx; dx++) {
+            const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+            if (!this.ctx.field.owner[c]) continue;
+            if (kmBetween(lon, lat, simLonOf(c), simLatOf(c)) > def.radiusKm) continue;
+            if (!(flags[c] & FIELD_FLAG.ravaged)) {
+              flags[c] |= FIELD_FLAG.ravaged;
+              this.ctx.field.touch?.(c);
+            }
+            S.ravaged.set(c, day + 3 * DAYS_PER_YEAR);
+          }
+        }
+      }
+      S.rascEvents = (S.rascEvents ?? 0) + 1;
+      const player = this.ctx.diplomacy.playerPolity;
+      const mine = !!player && pol === player;
+      const who = r.name.charAt(0).toUpperCase() + r.name.slice(1);
+      const ev = {
+        day,
+        yearAS: yearASOf(day),
+        type: "prodigy",
+        actors: [pol],
+        actorNames: [b.shortName(pol)],
+        lineages: [b.lineageOf(pol)],
+        place: { lon, lat, name: place },
+        causes: [{ kind: "fate", text: r.name, weight: 1 }],
+        title: `${def.title} ${place}`,
+        text: `${yearPhrase(yearASOf(day))}, ${r.name} ${def.verb} ${place}${lost > 0 ? `: ${menPt(lost)} almas perdidas` : ""}.`,
+        importance: mine ? 2 : 1,
+        category: "omen",
+      } as unknown as Omit<ChronicleEvent, "id">;
+      b.emitEvent(ev);
+      if (mine) this.alerts.push({ kind: "besieged", category: "omen", day, title: `${def.title} ${place}`, body: `${who} ${def.verb} ${place}. Os Rascunhos não dormem para sempre: mantenha hostes longe dos Ermos ou vá caçá-lo.`, lon, lat, armyId: 0, battleId: 0, siegeId: 0 });
+    }
+  }
+
+  private rascList: readonly { id: number; kind: import("../types").RascunhoKind; name: string; lon: number; lat: number }[] | null = null;
+
   monthly(day: number): void {
     void day;
     if (!this.checkActive() || !this.bridge) return;
@@ -2874,6 +3017,7 @@ export class WarEngine {
     this.econStep(true);
     S.month++;
     S.econCursor = 0;
+    this.rascunhoStep(day);
     const month = S.month;
     const econ = S.econ;
     // Realms gone (or left without settlements) drop their books.
@@ -3751,6 +3895,9 @@ export class WarEngine {
     h = fnv(h, S.occCount);
     h = fnv(h, S.ravaged.size);
     h = fnv(h, S.prodReady.size);
+    // M3: supply cache + Rascunho events.
+    if (S.supplyOk) for (const s of S.order) h = fnv(h, S.supplyOk[s] | (S.supplyAt![s] & 0xffff) << 1);
+    h = fnv(h, S.rascEvents ?? 0);
     return h >>> 0;
   }
 
@@ -3780,6 +3927,10 @@ export class WarEngine {
       if (!S.guardLat) S.guardLat = new Float64Array(MAX);
       if (!S.ravaged) S.ravaged = new Map();
       if (!S.prodReady) S.prodReady = new Map();
+      // Saves from before M3 (supply cache, Rascunho events).
+      if (!S.supplyOk) S.supplyOk = new Uint8Array(MAX);
+      if (!S.supplyAt) S.supplyAt = new Int32Array(MAX).fill(-99999);
+      if (S.rascEvents === undefined) S.rascEvents = 0;
       this.occupation.fill(0);
       if (S.occ && S.occ.length === this.occupation.length) this.occupation.set(S.occ);
       S.occ = null;

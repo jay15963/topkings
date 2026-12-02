@@ -58,8 +58,12 @@ import { FNV_OFFSET } from "./world/math";
 import { createSociety } from "./society";
 import { createWar, type WarLumeHooks } from "./war";
 import { createCrown, type CrownImpl } from "./crown";
+import { createFaith, type FaithApi } from "./faith";
 import { createLume, isLumeOrder, type LumeApi, type LumeArmyView, type LumeEvent, type KnownIntent, type LumeRascunhoView } from "./lume";
+import { createEras, type ErasApi } from "./eras";
+import { createIdeas, type IdeasApi, type IdeaSettlement } from "./ideas";
 import { WAR_REACH_DAYS } from "./crown/reach";
+import { TimelapseRecorder } from "../../ui/hud/silence/timelapse";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
 import { CheckpointError, checkCheckpoint, checkpointSteps, readCheckpoint, writeCheckpoint, type CheckpointParts } from "./save/checkpoint";
 import type { DevScenarioKind, DevScenarioOrder } from "./crown/devScenario";
@@ -158,6 +162,14 @@ export class Simulation {
   readonly crown: CrownImpl;
   /** M2b "o Lume" (sim-lume): Profecia, heroes, Rascunho hunt/tame, Relicários. */
   readonly lume: LumeApi;
+  /** M3 sim-faith: pantheons, Cisma, sincretismo, Numes Apagados, campo de Fé. */
+  readonly faith: FaithApi;
+  /** M3 world eras (sim-eras): Saara Verde, Minguante, Elipse, Século Calado. */
+  readonly eras: ErasApi;
+  /** M3 sim-ideas: 24 Ideas spreading as fronts (Escolas × Engenho × Mãos Nuas). */
+  readonly ideas: IdeasApi;
+  /** M3 ui-silence: per-century ownership frames (saved, not checksummed: observation only). */
+  readonly timelapse = new TimelapseRecorder();
   /** Lume events since the last snapshot (view state). */
   private pendingLume: LumeEvent[] = [];
 
@@ -220,6 +232,15 @@ export class Simulation {
         return dayOf();
       },
     };
+    // M3: eras first (the Saara starts green before the society seeds its bands); deps are lazy.
+    this.eras = createEras({
+      grid,
+      seed: this.seed,
+      emit: () => (this.society.bridge ? (e) => this.society.bridge!.emitEvent(e) : null),
+      polities: () => this.society.polities(),
+      spendLume: (p, a) => this.society.bridge?.spendLume(p, a) ?? false,
+      placeName: (c) => this.society.bridge?.placeName(c) ?? "",
+    });
     this.society = (opts.societyFactory ?? createSociety)(world);
     const bridge = this.society.bridge ?? null;
     // The war module reads diplomacy through the crown, which is created right after it.
@@ -241,7 +262,18 @@ export class Simulation {
     this.crown = createCrown({ world, field, society: this.society, bridge, war: this.war });
     crownRef = this.crown;
     this.lume = this.createLumeModule(bridge);
+    this.faith = createFaith({ seed: world.seed, society: this.society, field, bridge });
     this.crown.attachLume(this.lume); // M2b: AI heroes + dev scenarios (sim-crown)
+    // M3 sim-ideas: the live bridge is a society WarBridge (forEachSettlement / lume).
+    const ib = bridge as unknown as { forEachSettlement?(fn: (s: IdeaSettlement) => void): void; lume?(p: PolityId): number } | null;
+    this.ideas = createIdeas({
+      seed: this.seed,
+      forEachSettlement: (fn) => ib?.forEachSettlement?.(fn),
+      stageOf: (p) => bridge?.stageOf(p) ?? null,
+      lume: (p) => ib?.lume?.(p) ?? 0,
+      addLoyalty: (id, d) => bridge?.addLoyalty(id, d),
+      addPop: (id, d) => bridge?.addPop(id, d),
+    });
     if (opts.bot) this.crown.setBot(true);
     if (opts.replay?.length) this.replay = opts.replay.slice().sort((a, b) => a.beforeDay - b.beforeDay || a.seq - b.seq);
     this.fog = createFogTracker(grid);
@@ -367,6 +399,7 @@ export class Simulation {
       this.war.monthly(d);
       const t2 = prof ? this.now() : 0;
       this.crown.monthly(d);
+      this.faith.monthly(d); // M3 sim-faith: Fé field
       if (prof) {
         const t3 = this.now();
         prof.monthly.push(t3 - t0);
@@ -376,14 +409,17 @@ export class Simulation {
     }
     if (doy === 0) {
       const t0 = prof ? this.now() : 0;
+      this.eras.yearly(d); // M3: era grid/Lume effects + omens before the society's year
       s.yearly(d);
       this.war.yearly(d);
       this.crown.yearly(d);
       this.lume.yearly(d);
+      this.ideas.yearly(d); // M3 sim-ideas
+      this.faith.yearly(d); // M3 sim-faith: pantheons + loyalty effects
       this.drainLume(d);
       // M2a modules fold after the society (the no-op stubs return h unchanged: M1 checksums hold).
       // M2b: the lume module folds nothing while it is untouched (spectator stays bit-identical).
-      const h = this.lume.checksum(this.crown.checksum(this.war.checksum(s.checksum(this.field.checksum(FNV_OFFSET))))) >>> 0;
+      const h = this.faith.checksum(this.eras.checksum(this.lume.checksum(this.crown.checksum(this.war.checksum(s.checksum(this.ideas.checksum(this.field.checksum(FNV_OFFSET)))))))) >>> 0;
       this.lastChecksum = h;
       if (prof) prof.yearly.push(this.now() - t0);
       this.yearsSinceSnapshot++;
@@ -392,6 +428,7 @@ export class Simulation {
       this.drainSociety(d);
       this.day = d;
       this.onYear?.(START_YEAR_AS - d / DAYS_PER_YEAR, h);
+      this.recordTimelapse(d);
     }
     // M2a: decisions for the player (peace offer to answer, "Seguir o herdeiro?") are a fixed pause.
     if (this.crown.takeDecisionHalt() && this.crown.playerPolity) this.halt(d, 0);
@@ -464,6 +501,15 @@ export class Simulation {
     return this.haltDay < 0 ? null : { day: this.haltDay, eventIds: this.haltEvents };
   }
 
+  /** M3 ui-silence: a century frame for the Livro do Silêncio (no effect on the sim). */
+  private recordTimelapse(d: number): void {
+    const yearAS = START_YEAR_AS - d / DAYS_PER_YEAR;
+    if (Math.round(yearAS) % 100 !== 0) return;
+    const colors = new Map<number, readonly [number, number, number]>();
+    for (const p of this.society.polities()) colors.set(p.id, p.color);
+    this.timelapse.maybeRecord(yearAS, this.field.owner, SIM_W, this.field.owner.length / SIM_W, (id) => colors.get(id) ?? null);
+  }
+
   /** The main thread handled the halt: days may run again. */
   clearHalt(): void {
     this.haltDay = -1;
@@ -479,12 +525,16 @@ export class Simulation {
       war: this.war.codec,
       crown: this.crown.codec,
       lume: this.lume.codec,
+      faith: this.faith.codec,
+      eras: this.eras.codec,
+      ideas: this.ideas.codec,
+      timelapse: this.timelapse.codec,
     };
   }
 
   /** The sim checksum right now (the yearly fold, at any day boundary): checkpoint validation. */
   stateChecksum(): number {
-    return this.lume.checksum(this.crown.checksum(this.war.checksum(this.society.checksum(this.field.checksum(FNV_OFFSET))))) >>> 0;
+    return this.faith.checksum(this.eras.checksum(this.lume.checksum(this.crown.checksum(this.war.checksum(this.society.checksum(this.ideas.checksum(this.field.checksum(FNV_OFFSET)))))))) >>> 0;
   }
 
   /** True when every stateful module can be saved (else checkpoint() throws "unsupported"). */
@@ -524,6 +574,9 @@ export class Simulation {
     const war = this.war;
     const crown = this.crown;
     const lume = this.lume;
+    const faith = this.faith;
+    const eras = this.eras;
+    const ideas = this.ideas;
     const parts = (checksum: number): CheckpointParts => ({
       seed: this.seedText,
       protocol: SIM_PROTOCOL_VERSION,
@@ -541,11 +594,11 @@ export class Simulation {
         h = field.checksumRange(h, c, c + CHECKSUM_BLOCK_CELLS);
         yield;
       }
-      h = society.checksum(h);
+      h = society.checksum(ideas.checksum(h));
       yield;
       h = war.checksum(h);
       yield;
-      const checksum = lume.checksum(crown.checksum(h)) >>> 0;
+      const checksum = faith.checksum(eras.checksum(lume.checksum(crown.checksum(h)))) >>> 0;
       yield true;
       return yield* checkpointSteps(parts(checksum), log);
     }
@@ -590,6 +643,7 @@ export class Simulation {
     const codecs = this.codecs();
     checkCheckpoint(cp, this.seedText, SIM_PROTOCOL_VERSION, codecs);
     const h = readCheckpoint(cp, codecs);
+    this.eras.sync(h.day); // M3: re-derive the era grid (fertility) for the restored year
     this.day = h.day;
     this.worldDay = Math.max(0, h.day);
     this.lastChecksum = h.lastChecksum >>> 0;
@@ -855,6 +909,9 @@ export class Simulation {
       realm: player ? this.realmView(player) : null,
       dynasty: crown.dynasty(),
       ...this.lumeSnapshot(player),
+      faith: this.faith.drainSnapshot(),
+      era: this.eras.view(this.day),
+      ideas: this.ideas.snapshot(player),
     };
   }
 
@@ -1078,6 +1135,8 @@ export class Simulation {
         return { kind: "route", plan: this.war.plan({ armyId: q.armyId, toLon: q.toLon, toLat: q.toLat }, Math.max(0, this.day)) };
       case "realm":
         return { kind: "realm", economy: this.war.economy(q.id) };
+      case "timelapse":
+        return { kind: "timelapse", frames: this.timelapse.frames };
       case "orderLog":
         return { kind: "orderLog", log: this.crown.orderLog().slice() };
     }

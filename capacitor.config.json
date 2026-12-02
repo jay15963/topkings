@@ -1,0 +1,19 @@
+{
+  "appId": "io.github.jay15963.topkings",
+  "appName": "TopKings",
+  "webDir": "out",
+  "loggingBehavior": "debug",
+  "backgroundColor": "#1b1410",
+  "android": {
+    "path": "android",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "initialFocus": true,
+    "adjustMarginsForEdgeToEdge": "disable"
+  },
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {}
+}

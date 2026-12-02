@@ -3,7 +3,7 @@
 # TopKings — regras do projeto
 
 - **Fonte da verdade:** `docs/GDD.md`. Leia a seção 0 (fases) antes de trabalhar. Não implemente nada de uma fase futura sem pedido explícito; decisões novas entram no GDD primeiro.
-- **Fase atual:** M2 — A Coroa (spec técnica em `docs/M2-SPEC.md`; M1 em `docs/M1-SPEC.md` e M0 em `docs/M0-SPEC.md` continuam valendo para o que já existe).
+- **Fase atual:** M3 — Profundidade (escopo no GDD §0 e na seção M3 de `docs/M3-SPEC.md` quando existir; M2 em `docs/M2-SPEC.md`, M1 em `docs/M1-SPEC.md` e M0 em `docs/M0-SPEC.md` continuam valendo para o que já existe).
 - **Barra de qualidade:** o jogo deve ser magnífico em beleza, efeitos, sons e animações. Nada entra na tela feio, estático ou mudo.
 - **Idioma:** textos do jogo e comunicação com o usuário em pt-BR. Código e comentários em inglês.
 - **Lore:** use apenas os nomes canônicos do GDD §8 (Iomar, Lume, Nascentes, Veios, Numes, Sem-Nome, Rascunhos, Ermos, Cicatrizes, o Silente, a.S./d.S.). Nada de nomes ou conceitos de outras franquias. Nada de nações, ideologias ou símbolos reais.

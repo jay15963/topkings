@@ -476,6 +476,12 @@ export type DynastyStatus = "choosing" | "ruling" | "exile" | "extinct";
 
 export interface DynastyInfo {
   lineageId: LineageId;
+  /** M3: houses married to the player's realm. */
+  marriages?: { polityId: PolityId; name: string; sinceDay: number }[];
+  /** M3: the league the player's realm belongs to. */
+  federation?: { id: number; name: string; members: PolityId[]; threatId: PolityId; threatName: string } | null;
+  /** M3: the realm has colonies far enough to free (grantIndependence is valid). */
+  canGrantIndependence?: boolean;
   /** Round 3: march-neighbours of the dynasty's realm (same shape as RealmEconomy.marchNeighbours). */
   marchNeighbours?: { polityId: PolityId; days: number }[];
   /** The realm the player governs now (0 while choosing/extinct). */
@@ -576,7 +582,14 @@ export type Order =
   /** Mandato crisis "Renunciar à divindade". */
   | { kind: "renounceDivine"; polityId: PolityId }
   /** Juramento do Silêncio (Year-0 sequence, before the Legado). */
-  | { kind: "swearOath"; polityId: PolityId; oath: OathChoice };
+  | { kind: "swearOath"; polityId: PolityId; oath: OathChoice }
+  // ---- M3 "Profundidade" (sim-crown, crown/realm.ts) ----
+  /** Propose a marriage between houses (answered at once; married realms cannot war on each other). */
+  | { kind: "proposeMarriage"; polityId: PolityId; targetId: PolityId }
+  /** Gather the small realms of your culture within 1500 km of `threatId` (>= 2.5x your people) into a league. */
+  | { kind: "formFederation"; polityId: PolityId; threatId: PolityId }
+  /** Grant freedom to the realm's distant colonies (>= 1600 km from the capital): a new realm + 20-year truce. */
+  | { kind: "grantIndependence"; polityId: PolityId };
 
 export type OrderKind = Order["kind"];
 

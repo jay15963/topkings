@@ -249,7 +249,11 @@ export class Diplomacy {
    * Real if the player's realm is a belligerent, or a belligerent's capital is within REAL_LOD_DAYS of
    * march (great-circle km / marchKmPerDay) of any settlement of the player's realm. Sim state only.
    */
+  /** M3: LOD anchor when there is no player realm (the extinct line's last realm; 0 = none). */
+  lodAnchor: () => PolityId = () => 0;
+
   lodMode(att: PolityId, def: PolityId, player: PolityId, day: number): WarMode {
+    if (!player) player = this.lodAnchor();
     if (!player) return "abstract";
     if (att === player || def === player) return "real";
     const b = this.sh.bridge;
@@ -396,7 +400,7 @@ export class Diplomacy {
     );
   }
 
-  private addTruce(a: PolityId, b: PolityId, until: number): void {
+  addTruce(a: PolityId, b: PolityId, until: number): void {
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
     for (const t of this.truces)
