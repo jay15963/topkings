@@ -24,6 +24,28 @@ export const RIVER_FAR = 6;
 /** Half-width (km) of the quayed canal a river becomes inside a town core (keep buildings behind it). */
 export const CANAL_CLEAR_KM = RIVER_CANAL_HALF_KM + RIVER_QUAY_KM;
 
+/** Segments sorted by distance from an anchor (see RiverClearance.local). */
+export interface LocalSegs {
+  segs: Seg[];
+  dist: Float64Array;
+  ax: number;
+  az: number;
+  /** Widest half-width of any kind in the set (km). */
+  maxR: number;
+}
+
+/** Distance (km) from (x, z) to segment s, on the wrap copy nearest the segment's start. */
+function segDist(s: Seg, x: number, z: number): number {
+  let px = x;
+  px += W * Math.round((s[0] - px) / W);
+  const dx = s[2] - s[0];
+  const dz = s[3] - s[1];
+  const l2 = dx * dx + dz * dz;
+  let t = l2 > 0 ? ((px - s[0]) * dx + (z - s[1]) * dz) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return Math.hypot(s[0] + dx * t - px, s[1] + dz * t - z);
+}
+
 export class RiverClearance {
   private grid: Map<number, Seg[]> | null = null;
   constructor(private rivers: River[]) {}
@@ -95,6 +117,58 @@ export class RiverClearance {
       }
     }
     return [...out];
+  }
+
+  /**
+   * The segments of `segs` sorted by distance from an anchor (a town), for many `clearLocal` tests
+   * around it: a town plan tests thousands of points, and scanning every segment of the ±1° buckets
+   * for each one cost seconds when a zoom revealed a few dozen towns at once.
+   */
+  static local(segs: Seg[], ax: number, az: number): LocalSegs {
+    const n = segs.length;
+    const d = new Float64Array(n);
+    const order = new Array<number>(n);
+    let maxR = 0;
+    for (let i = 0; i < n; i++) {
+      const s = segs[i];
+      d[i] = segDist(s, ax, az);
+      order[i] = i;
+      maxR = Math.max(maxR, s[4], s[5], s[6]);
+    }
+    order.sort((p, q) => d[p] - d[q]);
+    const sorted = order.map((i) => segs[i]);
+    const dist = Float64Array.from(order, (i) => d[i]);
+    return { segs: sorted, dist, ax, az, maxR };
+  }
+
+  /**
+   * Same answer as `clear(segs, …)` for the `local` set: segments are visited nearest-first and the scan
+   * stops once a segment is farther from the anchor than the query point's own distance plus the widest
+   * ribbon (triangle inequality: none beyond can reach the point).
+   */
+  static clearLocal(loc: LocalSegs, x: number, z: number, margin: number, halfKm?: number, which = RIVER_BED): boolean {
+    const segs = loc.segs;
+    const dist = loc.dist;
+    let qx = x - loc.ax;
+    qx -= W * Math.round(qx / W);
+    const q = Math.hypot(qx, z - loc.az);
+    const reach = q + (halfKm ?? loc.maxR) + margin;
+    for (let i = 0; i < segs.length; i++) {
+      if (dist[i] > reach) break;
+      const s = segs[i];
+      let px = x;
+      px += W * Math.round((s[0] - px) / W);
+      const dx = s[2] - s[0];
+      const dz = s[3] - s[1];
+      const l2 = dx * dx + dz * dz;
+      let t = l2 > 0 ? ((px - s[0]) * dx + (z - s[1]) * dz) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = s[0] + dx * t - px;
+      const ez = s[1] + dz * t - z;
+      const r = (halfKm ?? s[which]) + margin;
+      if (ex * ex + ez * ez < r * r) return false;
+    }
+    return true;
   }
 
   /**

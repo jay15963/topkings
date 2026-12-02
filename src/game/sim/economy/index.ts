@@ -155,6 +155,12 @@ interface Realm {
   comCur: number;
 }
 
+function defaultGoodTax(): Int16Array {
+  const t = new Int16Array(GOOD_COUNT);
+  for (const [g, rate] of DEFAULT_GOOD_TAX) t[g] = rate;
+  return t;
+}
+
 function newRealm(id: PolityId): Realm {
   const g = () => new Float32Array(GOOD_COUNT);
   const r: Realm = {
@@ -172,7 +178,7 @@ function newRealm(id: PolityId): Realm {
     cons: g(),
     stock: g(),
     stockCur: g(),
-    goodTax: new Int16Array(GOOD_COUNT),
+    goodTax: defaultGoodTax(),
     stratumTax: new Uint8Array([2, 2, 2]),
     tariff: 10,
     prodTax: 10,
@@ -383,6 +389,17 @@ function allocState(cap: number, prev: EconState | null): EconState {
 // createEconomy
 // ---------------------------------------------------------------------------------------------
 
+/** Share of the pooled trade tariffs the Tesouro draws each realm month (smooths the Comércio line). */
+const COM_PAYOUT = 0.4;
+/** Default per-good tax of a new realm (GDD §6b): a light duty on the luxury goods, everything else 0. */
+const DEFAULT_GOOD_TAX: readonly (readonly [GoodId, number])[] = [
+  [GOOD.incenso, 10],
+  [GOOD.seda, 10],
+  [GOOD.tinturas, 10],
+  [GOOD.joias, 10],
+  [GOOD.especiarias, 10],
+];
+
 export function createEconomy(parts: EconParts = {}) {
   let deps: EconomyDepsExt | null = null;
   let st = allocState(1024, null);
@@ -399,6 +416,8 @@ export function createEconomy(parts: EconParts = {}) {
   let scanStamp = 0;
   /** Lowest slot index that may be free (ascending free list without a list). */
   let freeHint = 0;
+  /** Bumped whenever a slot's settlement or polity changes (derived caches key on it; not saved). */
+  let slotsVer = 0;
   let lastDay = 0;
   // Perf (wall time, view only).
   let perfMs = 0;
@@ -470,6 +489,7 @@ export function createEconomy(parts: EconParts = {}) {
       if (st.n >= st.cap) st = allocState(st.cap * 2, st);
       slot = st.n++;
     }
+    slotsVer++;
     st.slotOf[s.id] = slot;
     st.sid[slot] = s.id;
     st.pol[slot] = s.polity;
@@ -501,6 +521,7 @@ export function createEconomy(parts: EconParts = {}) {
     return slot;
   }
   function freeSlot(slot: number): void {
+    slotsVer++;
     if (slot < freeHint) freeHint = slot;
     const id = st.sid[slot];
     if (id >= 0 && id < st.slotOf.length) st.slotOf[id] = -1;
@@ -532,6 +553,7 @@ export function createEconomy(parts: EconParts = {}) {
       loot += v * rTo.price[g];
     }
     st.pol[slot] = to;
+    slotsVer++;
     if (loot > 0 && from !== to && from > 0) deps!.addTreasury(to, loot * 0.25);
   }
 
@@ -789,14 +811,16 @@ export function createEconomy(parts: EconParts = {}) {
       r.dem[g] = r.demCur[g];
       r.prodCur[g] = r.consCur[g] = r.stockCur[g] = r.supCur[g] = r.demCur[g] = 0;
       // Price (§4 market): base × clamp(((D+1)/(S+1))^0.75), smoothed 0.35.
-      let ratio = (r.dem[g] + 1) / (r.sup[g] + 1);
-      if (ratio < 1e-3) ratio = 1e-3;
-      let mul = dpow(ratio, PRICE_ELASTICITY);
-      if (mul < PRICE_MIN_MUL) mul = PRICE_MIN_MUL;
-      else if (mul > PRICE_MAX_MUL) mul = PRICE_MAX_MUL;
-      const target = BASE_PRICE[g] * mul;
-      // In a Feira the price is the region's (market.ts feiraMonth writes it to every member).
-      if (r.feira === 0) r.price[g] += 0.35 * (target - r.price[g]);
+      // In a Feira the price is the region's (market.ts feiraMonth writes it to every member), so the
+      // (software, deterministic) dpow is only paid by realms outside any Feira.
+      if (r.feira === 0) {
+        let ratio = (r.dem[g] + 1) / (r.sup[g] + 1);
+        if (ratio < 1e-3) ratio = 1e-3;
+        let mul = dpow(ratio, PRICE_ELASTICITY);
+        if (mul < PRICE_MIN_MUL) mul = PRICE_MIN_MUL;
+        else if (mul > PRICE_MAX_MUL) mul = PRICE_MAX_MUL;
+        r.price[g] += 0.35 * (BASE_PRICE[g] * mul - r.price[g]);
+      }
       // Goods the realm holds or makes itself never "arrive" (goodArrived fires on imports only).
       if (r.stock[g] > 0.05 || r.prod[g] > 0) r.seen |= 1 << g;
       const bit = 1 << g;
@@ -849,10 +873,14 @@ export function createEconomy(parts: EconParts = {}) {
     b.expense.subsidios = subs;
     // The war module already credited the full land income: take back the (1 − weight) share.
     const mo = r.lodMonths;
-    // Tariffs of the organic trade (market.ts) since the last realm month, shown per month.
-    b.income.comercio = r.comCur / mo;
-    const delta = (r.headCur + r.goodsCur + r.prodTaxCur - subs - land * (1 - TERRA_WEIGHT)) * mo + r.comCur; // treaty payments already moved Tesouro → Tesouro (treatyMonth)
-    r.comCur = 0;
+    // Tariffs of the organic trade (market.ts) pool in comCur; route months land unevenly across the
+    // cycle and flows come and go with the price gaps, so the Tesouro draws COM_PAYOUT of the pool per
+    // month (a sampled far realm takes it all). Booked line and Tesouro move by the same amount.
+    const comPay = mo > 1 ? r.comCur : r.comCur * COM_PAYOUT;
+    b.income.comercio = comPay / mo;
+    const delta = (r.headCur + r.goodsCur + r.prodTaxCur - subs - land * (1 - TERRA_WEIGHT)) * mo + comPay; // treaty payments already moved Tesouro → Tesouro (treatyMonth)
+    r.comCur -= comPay;
+    if (r.comCur < 1e-6) r.comCur = 0;
     d.addTreasury(r.id, delta);
     b.treasury = d.treasury(r.id);
     const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
@@ -871,7 +899,11 @@ export function createEconomy(parts: EconParts = {}) {
     r.lastMonth = Math.floor(day / ECON_CYCLE_DAYS);
     r.ideaMul = ideaMulOf(d.ideasMask(r.id));
     // AI (every realm but the player's).
-    if (r.id !== d.playerPolity() && aiHook) aiHook(r.id, day);
+    if (r.id !== d.playerPolity() && aiHook) {
+      const ta = now();
+      aiHook(r.id, day);
+      prof[4] += now() - ta;
+    }
     if (r.id === d.playerPolity()) sampleHistory(r, day);
   }
 
@@ -1083,6 +1115,11 @@ export function createEconomy(parts: EconParts = {}) {
   let baseHook: EconBaseline | null = null;
   let tierPlayer = -1;
   let coreMsAcc = 0;
+  /** View-only wall-time totals per sub-step: baseline daily, settlements, baseline realmMonth, realm loop, AI, treaties, Feira net. */
+  const prof = new Float64Array(7);
+  const profLast = new Float64Array(7);
+  let profDays = 0;
+  let profLastDays = 0;
   let coreMs = 0;
   let lotOrder: ((st: EconState, slot: number, o: EconOrder, day: number, source: "player" | "ai") => OrderRejectReason | null) | null = null;
   /** AI economy (ai/economy.ts installs this through setAi). */
@@ -1445,6 +1482,7 @@ export function createEconomy(parts: EconParts = {}) {
       scanStamp = rd.i32();
       nextTreatyId = rd.i32();
       st = fresh;
+      slotsVer++;
       st.slotOf = new Int32Array(rd.i32());
       rd.arrayInto(st.slotOf);
       for (const a of SLOT_ARRAYS(st)) rd.arrayInto(a);
@@ -1525,7 +1563,11 @@ export function createEconomy(parts: EconParts = {}) {
         if (pl) recomputeTiers();
       }
       // econ-core baseline.ts: slot bookkeeping of the aggregated far-realm economy (O(N/30) int compares).
+      let tp = now();
       if (baseHook) baseHook.daily(st, day);
+      let tq = now();
+      prof[0] += tq - tp;
+      tp = tq;
       // Settlements on this slot.
       for (let i = slot; i < st.n; i += ECON_CYCLE_DAYS) {
         const id = st.sid[i];
@@ -1543,17 +1585,32 @@ export function createEconomy(parts: EconParts = {}) {
         if (r.tier === 0 && (day <= r.winStart || day - r.winStart > ECON_CYCLE_DAYS)) continue;
         settlementMonth(i, s, r, day);
       }
+      tq = now();
+      prof[1] += tq - tp;
+      tp = tq;
       // Realms on this slot (+ their treaties).
       for (let k = 0; k < realmList.length; k++) {
         const r = realmList[k];
         if (r.id % ECON_CYCLE_DAYS !== slot) continue;
         // A far realm whose sampled window closes now books one aggregated month (baseline.ts).
-        if (baseHook && r.tier === 0 && r.lodWait === 0) baseHook.realmMonth(st, r, day);
+        if (baseHook && r.tier === 0 && r.lodWait === 0) {
+          const tb = now();
+          baseHook.realmMonth(st, r, day);
+          prof[2] += now() - tb;
+        }
         realmMonth(r, day);
       }
+      tq = now();
+      prof[3] += tq - tp;
+      tp = tq;
       for (let k = 0; k < treaties.length; k++) if (treaties[k].id % ECON_CYCLE_DAYS === slot) treatyMonth(treaties[k], day);
+      tq = now();
+      prof[5] += tq - tp;
+      tp = tq;
       // Feiras (regional prices) and organic trade between neighbouring Feiras.
       net.daily(day);
+      prof[6] += now() - tp;
+      profDays++;
       const ms = now() - t0;
       perfMs = perfMs ? perfMs * 0.995 + ms * 0.005 : ms;
       coreMs = coreMs ? coreMs * 0.995 + coreMsAcc * 0.005 : coreMsAcc;
@@ -1561,6 +1618,10 @@ export function createEconomy(parts: EconParts = {}) {
     },
     yearly(_yearAS: number, _day: number) {
       if (!deps) return;
+      profLast.set(prof);
+      profLastDays = profDays;
+      prof.fill(0);
+      profDays = 0;
       recomputeTiers();
       net.yearly();
       // Drop dead realms and old closed treaties (compaction, deterministic order kept).
@@ -1610,6 +1671,14 @@ export function createEconomy(parts: EconParts = {}) {
     },
     checksum: () => checksum(),
     perfMsPerDay: () => perfMs,
+    /** Slot-table version (derived caches, e.g. ai/economy.ts treaty candidates). */
+    slotsVersion: () => slotsVer,
+    /** Mean ms/day per sub-step over the last full year (view/harness only; realms includes baseRealm and ai). */
+    perfBreakdown() {
+      const n = Math.max(1, profLastDays);
+      const p = profLast;
+      return { baseDaily: p[0] / n, settlements: p[1] / n, baseRealm: p[2] / n, realms: p[3] / n, ai: p[4] / n, treaties: p[5] / n, net: p[6] / n, core: coreMs };
+    },
     /** Part of perfMsPerDay spent in econ-core (full-detail settlements). */
     coreMsPerDay: () => coreMs,
     /** Install econ-core (wire.ts). Must run before a checkpoint restore. */

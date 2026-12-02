@@ -7,6 +7,7 @@
  * Node-only (imports the fs data source); never bundled.
  */
 import { fsDataSource } from "../../../../scripts/sim/fsSource";
+import { mixSeed } from "../../core/names";
 import { IDEAS } from "../ideas/catalog";
 import { loadSimGrid } from "../world";
 import {
@@ -14,7 +15,7 @@ import {
   bestMethod, buildingByKey, ideaBit, ideaBonusFor, methodsMaskFor, UNLOCKS_BY_IDEA,
 } from "./catalog";
 import {
-  areaPotentials, cellAt, createDepositState, depositActive, depositRevealed, depositStateChecksum, depositsNear,
+  areaPotentials, cellAt, createDepositState, DEPOSIT_GOODS, DEPOSIT_REGIONS, depositRegion, depositActive, depositRevealed, depositStateChecksum, depositsNear,
   extractDeposit, generateDeposits, loadDepositState, saveDepositState,
 } from "./deposits";
 import { AREA_POTENTIAL, GOOD, GOOD_COUNT } from "./types";
@@ -92,7 +93,9 @@ const metalBit = ideaBit("metalurgia");
 console.log(`  Metalurgia libera: ${UNLOCKS_BY_IDEA[metalBit].map((u) => `${BUILDINGS[u.building].name}/${BUILDINGS[u.building].methods[u.method].name}`).join(", ")}`);
 
 // ---- Deposits --------------------------------------------------------------------------------
-const seed = Number(process.argv[2] ?? 1337);
+// Numeric seed, or a world seed text ("A7F3" → same master seed as the Simulation's worldSeedOf).
+const seedArg = process.argv[2] ?? "1337";
+const seed = /^\d+$/.test(seedArg) ? Number(seedArg) : mixSeed("topkings-mundo", seedArg.trim().toUpperCase());
 console.log(`\n== Jazidas (seed ${seed})`);
 const grid = await loadSimGrid(fsDataSource());
 const t0 = performance.now();
@@ -115,6 +118,18 @@ for (const [g, list] of [...byGood].sort((a, b) => a[0] - b[0])) {
   const sample = list.slice(0, 3).map((d) => `(${d.lat.toFixed(1)},${d.lon.toFixed(1)})`).join(" ");
   console.log(`  ${GOODS[g].name.padEnd(14)} ${String(list.length).padStart(4)}  riqueza média ${meanR.toFixed(2)}  lat ${Math.min(...lats).toFixed(0)}..${Math.max(...lats).toFixed(0)}  revela: ${list[0].revealIdea ?? "—"}  ex. ${sample}`);
   check(DEP_GOODS.has(g), `${GOODS[g].name}: jazida sem construção`);
+}
+{
+  // Per-region table (rows = regions, columns = goods with deposits).
+  const cols = DEPOSIT_GOODS;
+  const tab = DEPOSIT_REGIONS.map(() => new Array<number>(cols.length + 1).fill(0));
+  for (const d of deps) {
+    const row = tab[depositRegion(d.lon, d.lat)];
+    row[cols.indexOf(d.good)]++;
+    row[cols.length]++;
+  }
+  console.log(`\n  ${"região".padEnd(19)}${cols.map((g) => GOODS[g].name.slice(0, 6).padStart(7)).join("")}  total`);
+  DEPOSIT_REGIONS.forEach((name, k) => console.log(`  ${name.padEnd(19)}${tab[k].slice(0, cols.length).map((v) => String(v).padStart(7)).join("")}  ${String(tab[k][cols.length]).padStart(5)}`));
 }
 for (const g of DEP_GOODS) check((byGood.get(g)?.length ?? 0) > 0, `${GOODS[g].name}: nenhuma jazida`);
 check(new Set(deps.map((d) => d.cell)).size === deps.length, "uma jazida por célula");

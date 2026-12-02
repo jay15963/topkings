@@ -599,8 +599,13 @@ export class Diplomacy {
     const raw = clampScore(this.sh.ctx.war.warScore(w.id, w.attackers, w.defenders));
     w.raw = raw;
     // Wars sheet battle counter (sim-war tally; deterministic, same cadence as the score).
-    const ws = (this.sh.ctx.war as { warStats?: (war: number, a: readonly PolityId[], d: readonly PolityId[]) => { battles: number } }).warStats;
-    if (ws) w.battles = ws(w.id, w.attackers, w.defenders).battles;
+    // Perf: the cheap tally read (warStats also scans held settlements and occupied cells).
+    const wr = this.sh.ctx.war as {
+      warBattles?: (war: number) => number;
+      warStats?: (war: number, a: readonly PolityId[], d: readonly PolityId[]) => { battles: number };
+    };
+    if (wr.warBattles) w.battles = wr.warBattles(w.id);
+    else if (wr.warStats) w.battles = wr.warStats(w.id, w.attackers, w.defenders).battles;
     let bal = 0;
     const st = this.strength ? this.strength(w, day) : null;
     if (st && st[0] + st[1] > 0) bal = (st[0] - st[1]) / (st[0] + st[1]);

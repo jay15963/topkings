@@ -2406,10 +2406,45 @@ export class WarEngine {
   // Occupation (docs/M2-SPEC.md §2.8, M2a-2)
   // ===========================================================================================
 
+  /**
+   * Occupied cells in ascending order (same order as a full scan of the overlay). Derived from a
+   * push-only list (perf: no 512K-cell scans per tick); rebuilt by a full scan whenever its count
+   * disagrees with occCount (fresh engine, restored checkpoint).
+   */
+  private occCells(): number[] {
+    const occ = this.occupation;
+    const want = this.S.occCount;
+    let list = this.occList;
+    if (this.occListDirty) {
+      const seen = this.occSeen;
+      const out: number[] = [];
+      for (const c of list) if (occ[c] && !seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+      seen.clear();
+      out.sort((a, b) => a - b);
+      list = this.occList = out;
+      this.occListDirty = false;
+    }
+    if (list.length !== want) {
+      list = this.occList = [];
+      for (let c = 0; c < occ.length; c++) if (occ[c]) list.push(c);
+    }
+    return list;
+  }
+  private occList: number[] = [];
+  private occListDirty = false;
+  private occSeen = new Set<number>();
+
   private occupyCell(c: number, p: number): void {
     const occ = this.occupation;
     if (occ[c] === p) return;
-    if (!occ[c]) this.S.occCount++;
+    if (!occ[c]) {
+      this.S.occCount++;
+      this.occList.push(c);
+    }
+    this.occListDirty = true;
     occ[c] = p;
     this.ctx.field.flags[c] |= FIELD_FLAG.occupied;
     this.ctx.field.touch?.(c);
@@ -2421,6 +2456,7 @@ export class WarEngine {
     if (!occ[c]) return;
     occ[c] = 0;
     this.S.occCount--;
+    this.occListDirty = true;
     this.ctx.field.flags[c] &= ~FIELD_FLAG.occupied;
     this.ctx.field.touch?.(c);
     this.S.occupationRev++;
@@ -2432,7 +2468,7 @@ export class WarEngine {
     const owner = this.ctx.field.owner;
     const occ = this.occupation;
     if (S.occCount) {
-      for (let c = 0; c < occ.length; c++) {
+      for (const c of this.occCells().slice()) {
         const o = occ[c];
         if (o && (owner[c] === o || !owner[c] || !this.hostile(o, owner[c]))) this.freeCell(c);
       }
@@ -2498,7 +2534,7 @@ export class WarEngine {
     const occ = this.occupation;
     const owner = this.ctx.field.owner;
     const dip = this.ctx.diplomacy;
-    for (let c = 0; c < occ.length; c++) {
+    for (const c of this.occCells().slice()) {
       const o = occ[c];
       if (o && (owner[c] === o || !owner[c] || dip.warBetween(o, owner[c]) === war)) this.freeCell(c);
     }
@@ -3522,7 +3558,7 @@ export class WarEngine {
    * settlements and their people, occupied cells (M2a-2 overlay), camp population, enemy capital held.
    * Pure read (no state change). Exposed to the crown as `war.warStats` (contract request).
    */
-  warStats(war: number, attackers: readonly PolityId[], defenders: readonly PolityId[], day = -1): WarStats {
+  warStats(war: number, attackers: readonly PolityId[], defenders: readonly PolityId[], day = -1, cells = true): WarStats {
     const S = this.S;
     const out: WarStats = { battles: 0, won: [0, 0], menLost: [0, 0], occSettlements: [0, 0], occPop: [0, 0], occCells: [0, 0], pop: [0, 0], capitalHeld: [false, false] };
     const camp = (p: number): number => (attackers.includes(p) ? 0 : defenders.includes(p) ? 1 : -1);
@@ -3574,17 +3610,20 @@ export class WarEngine {
         }
       }
     }
-    if (S.occupationRev) {
+    if (cells && S.occCount) {
       const occ = this.occupation;
       const owner = this.ctx.field.owner;
-      for (let i = 0; i < occ.length; i++) {
-        const o = occ[i];
-        if (!o) continue;
-        const c = camp(o);
+      for (const i of this.occCells()) {
+        const c = camp(occ[i]);
         if (c >= 0 && camp(owner[i]) === 1 - c) out.occCells[c]++;
       }
     }
     return out;
+  }
+
+  /** Battles fought in a war so far (the crown's Wars sheet counter; cheap read of the tally). */
+  warBattles(war: number): number {
+    return this.S.tally.get(war)?.battles ?? 0;
   }
 
   private heldSeen = new Set<number>();
@@ -3603,7 +3642,7 @@ export class WarEngine {
    * + 20 × casualty balance ((enemy men lost − own) / both) + 25 while the enemy capital is held.
    */
   warScore(war: number, attackers: readonly PolityId[], defenders: readonly PolityId[]): number {
-    const w = this.warStats(war, attackers, defenders);
+    const w = this.warStats(war, attackers, defenders, -1, false); // occCells is not a score input
     const occ = w.occPop[0] / Math.max(1, w.pop[1]) - w.occPop[1] / Math.max(1, w.pop[0]);
     const bat = (w.won[0] - w.won[1]) / Math.max(1, w.battles);
     const lost = w.menLost[0] + w.menLost[1];
@@ -3617,7 +3656,9 @@ export class WarEngine {
   // ===========================================================================================
 
   private refreshSeen(viewer: number, day: number): void {
-    if (viewer === this.seenViewer && day - this.seenDay < 5) return;
+    // View state only (never read by the sim): a 15-day refresh is plenty for "seen" under the fog
+    // and keeps the 512K-cell owner scan off most snapshots (perf).
+    if (viewer === this.seenViewer && day - this.seenDay < 15 && day >= this.seenDay) return;
     this.seenViewer = viewer;
     this.seenDay = day;
     const mask = this.seenMask;
@@ -3627,12 +3668,11 @@ export class WarEngine {
     vp.fill(0);
     for (const p of this.ctx.society.polities()) if (p.lineageId === viewer) vp[p.id] = 1;
     const owner = this.ctx.field.owner;
-    for (let c = 0; c < SIM_CELLS; c++) {
-      const o = owner[c];
-      if (o && vp[o]) {
-        const x = c % SIM_W;
-        const y = (c - x) / SIM_W;
-        mask[((y / VB) | 0) * VW + ((x / VB) | 0)] = 1;
+    for (let y = 0, c = 0; y < SIM_H; y++) {
+      const row = ((y / VB) | 0) * VW;
+      for (let x = 0; x < SIM_W; x++, c++) {
+        const o = owner[c];
+        if (o && vp[o]) mask[row + ((x / VB) | 0)] = 1;
       }
     }
   }
@@ -3970,6 +4010,8 @@ export class WarEngine {
       if (!S.supplyAt) S.supplyAt = new Int32Array(MAX).fill(-99999);
       if (S.rascEvents === undefined) S.rascEvents = 0;
       this.occupation.fill(0);
+      this.occList = []; // derived list: rebuilt from the restored overlay on first use
+      this.occListDirty = false;
       if (S.occ && S.occ.length === this.occupation.length) this.occupation.set(S.occ);
       S.occ = null;
       let n = 0;

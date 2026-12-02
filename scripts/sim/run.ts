@@ -530,6 +530,7 @@ function economyLines(sim: Simulation): string[] {
   const out: string[] = [];
   const ms = e.perfMsPerDay();
   out.push(`   M4 economy: ${fmt(ms, 4)} ms/day (target ≤ 0.06, fail > 0.08)${ms > 0.08 ? " ASSERT FAILED" : ""} · of which econ-core ${fmt(e.coreMsPerDay(), 4)} · famines ${e.stats.famines} · price spikes ${e.stats.spikes} · treaties signed ${e.stats.treatiesSigned} · orders ${e.stats.ordersApplied}`);
+  { const b = e.perfBreakdown(); out.push(`     econ split (ms/day, last year): settlements ${fmt(b.settlements, 4)} (core ${fmt(b.core, 4)}) · baseline daily ${fmt(b.baseDaily, 4)} · realm months ${fmt(b.realms, 4)} (baseline ${fmt(b.baseRealm, 4)}, AI ${fmt(b.ai, 4)}) · treaties ${fmt(b.treaties, 4)} · Feira net ${fmt(b.net, 4)}`); }
   // World totals over every realm ledger (last month).
   const st = e.state();
   const prod = new Float64Array(30);

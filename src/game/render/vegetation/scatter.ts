@@ -196,6 +196,12 @@ export class TileCache {
     private capacity = 1600,
   ) {}
 
+  /** Build the river index and monument keep-outs now (load time) instead of inside the first tile. */
+  prepare(): void {
+    if (!this.rivers) this.rivers = new RiverIndex(this.world.rivers ?? []);
+    if (!this.keepouts) this.keepouts = buildKeepouts(this.world);
+  }
+
   static key(level: number, tx: number, ty: number): number {
     // ty in [−2^12, 2^12), tx < 2^17, level < 16
     return (level * 131072 + tx) * 16384 + (ty + 8192);

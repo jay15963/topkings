@@ -19,6 +19,7 @@ export type { WarStats, WarLumeHooks } from "./engine";
 export function createWar(ctx: WarContext): WarApi & {
   engine: WarEngine;
   warStats: (war: number, attackers: readonly number[], defenders: readonly number[]) => WarStats;
+  warBattles: (war: number) => number;
   spendRiqueza(polity: number, amount: number): boolean;
   addRiqueza(polity: number, amount: number): void;
   spendAutoridade(polity: number, amount: number): boolean;
@@ -39,6 +40,7 @@ export function createWar(ctx: WarContext): WarApi & {
     endWar: (war, terms, winners, day) => e.endWar(war, terms, winners, day),
     warScore: (war, attackers, defenders) => e.warScore(war, attackers, defenders),
     warStats: (war, attackers, defenders) => e.warStats(war, attackers, defenders),
+    warBattles: (war: number) => e.warBattles(war),
     armies: (viewer) => e.armies(viewer),
     drainRoutes: (all) => e.drainRoutes(all),
     battles: () => e.battles(),

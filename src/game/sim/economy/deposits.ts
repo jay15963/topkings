@@ -46,6 +46,33 @@ export function inSaharaBand(lon: number, lat: number): boolean {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Regions (deposit quotas + selftest table)
+// ---------------------------------------------------------------------------------------------
+
+/** Coarse world regions used to keep deposits proportional (big green continents don't take all). */
+export const DEPOSIT_REGIONS = [
+  "Europa", "Oriente Médio", "Nilo/Egito", "Norte da África", "África subsaariana", "Ásia Central", "Índia",
+  "China/Leste", "SE Asiático", "Sibéria", "América do Norte", "América do Sul", "Oceania",
+] as const;
+export const REGION_COUNT = DEPOSIT_REGIONS.length;
+
+/** Region index (DEPOSIT_REGIONS) of a land point; pure box tests, first match wins. */
+export function depositRegion(lon: number, lat: number): number {
+  if (lon < -25) return lat >= 8 ? 10 : 11;
+  if (lon >= 24 && lon < 37 && lat >= 14 && lat < 32) return 2; // Nile, Eastern Desert, Sinai
+  if (lon >= 26 && lon < 63 && lat >= 12 && lat < 42) return 1; // Anatolia, Levant, Arabia, Iran
+  if (lon < 26 && lat >= 14 && lat < 37.5) return 3; // Maghreb + Saara
+  if (lon < 60 && lat >= 36) return 0;
+  if (lon < 60 && lat < 14) return 4;
+  if (lat >= 56) return 9;
+  if (lon < 92 && lat < 36) return 6;
+  if (lon < 100 && lat >= 36) return 5;
+  if (lat >= 18 && lon < 150) return 7;
+  if (lat >= -11 && lon < 160) return 8;
+  return 12;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Deposit rules (§2 B)
 // ---------------------------------------------------------------------------------------------
 
@@ -59,7 +86,10 @@ export const SAHARA_DEPOSIT_GREEN = 0.5;
 
 interface Rule {
   good: GoodId;
+  /** Deposits of this good in the world, anchors included. */
   target: number;
+  /** Spread by regional quota (REGION_SHARE) instead of pure weight. */
+  quota?: boolean;
   revealIdea: string | null;
   /** Weight of a cell (0 = not eligible). */
   weight(g: SimGrid, c: number, lon: number, lat: number): number;
@@ -85,6 +115,32 @@ export const COPPER_ANCHORS: readonly [number, number][] = [
   [35.0, 33.0], [29.8, 35.0], [23.6, 57.0], [38.3, 39.7], [37.7, -6.6], [47.4, 13.1], [47.0, -88.5], [-23.0, -69.0], [-12.8, 28.2],
 ];
 
+/**
+ * Gold lands (lat, lon): Nubia (Wadi Allaqi, Red Sea hills), the Eastern Desert of Egypt, Las Médulas
+ * (NW Iberia), Transylvania, Lydia (Pactolus), Bambuk (Ghana gold), Zimbabwe plateau.
+ */
+export const GOLD_ANCHORS: readonly [number, number][] = [
+  [21.0, 33.0], [19.0, 34.5], [25.2, 33.8], [42.5, -6.8], [46.1, 23.0], [38.5, 28.0], [13.5, -11.5], [-19.5, 30.5],
+];
+/** Iron lands (lat, lon): Noricum/Styria, Hittite Anatolia, Elba/Populonia, Meroë, Odisha, Shandong. */
+export const IRON_ANCHORS: readonly [number, number][] = [
+  [47.5, 14.9], [40.5, 36.0], [42.8, 10.5], [16.9, 33.7], [21.5, 85.5], [36.3, 117.8],
+];
+/** Nile corridor extras (lat, lon): Sinai copper (Wadi Maghara), Wadi Natrun natron/salt. */
+const NILE_COPPER: readonly [number, number][] = [[28.9, 33.4]];
+const NILE_SALT: readonly [number, number][] = [[30.4, 30.3]];
+
+/**
+ * Relative share of each region (DEPOSIT_REGIONS order) for the quota rules, normalised over the
+ * regions that have eligible cells. Area-ish, with the Old World cradle a little favoured, so the
+ * big green continents (whose every forest/hills cell is eligible) no longer take everything.
+ */
+const REGION_SHARE: readonly number[] = [
+  0.15, 0.11, 0.05, 0.04, 0.12, 0.08, 0.09, 0.12, 0.07, 0.05, 0.11, 0.1, 0.04,
+];
+/** Second pass: a region may overshoot its quota by this factor when others have no room. */
+const QUOTA_OVERSHOOT = 1.6;
+
 /** Rules in generation order (rare goods first, so they win contested cells). */
 const RULES: Rule[] = [
   {
@@ -109,7 +165,7 @@ const RULES: Rule[] = [
     },
   },
   {
-    good: G.ouro, target: 60, revealIdea: null,
+    good: G.ouro, target: 60, revealIdea: null, quota: true,
     weight: (g, c) => ((t(g, c) === TERRAIN.mountain || t(g, c) === TERRAIN.hills) && g.river[c] >= 2 ? 0.5 + g.river[c] / 6 : 0),
   },
   {
@@ -122,7 +178,7 @@ const RULES: Rule[] = [
     },
   },
   {
-    good: G.sal, target: 90, revealIdea: null,
+    good: G.sal, target: 90, revealIdea: null, quota: true,
     weight: (g, c) => {
       const tc = t(g, c);
       if (g.coastKm[c] <= 15 && moist(g, c) < 0.35 && g.tempC[c] > 12) return 1.5 - moist(g, c);
@@ -140,7 +196,7 @@ const RULES: Rule[] = [
     },
   },
   {
-    good: G.cobre, target: 120, revealIdea: null,
+    good: G.cobre, target: 130, revealIdea: null, quota: true,
     weight: (g, c, _lon, lat) => {
       const tc = t(g, c);
       if (!(tc === TERRAIN.hills || tc === TERRAIN.mountain) || g.slope[c] < 6 || lat < -45 || lat > 60) return 0;
@@ -148,7 +204,7 @@ const RULES: Rule[] = [
     },
   },
   {
-    good: G.piche, target: 100, revealIdea: "metalurgia",
+    good: G.piche, target: 100, revealIdea: "metalurgia", quota: true,
     weight: (g, c) => {
       const tc = t(g, c);
       if (tc === TERRAIN.forest && isKoppenD(g.koppen[c])) return 2;
@@ -157,7 +213,7 @@ const RULES: Rule[] = [
     },
   },
   {
-    good: G.ferro, target: 250, revealIdea: "metalurgia",
+    good: G.ferro, target: 250, revealIdea: "metalurgia", quota: true,
     weight: (g, c, _lon, lat) => {
       const tc = t(g, c);
       if (!(tc === TERRAIN.hills || tc === TERRAIN.forest || tc === TERRAIN.marsh) || lat < -50 || lat > 65) return 0;
@@ -200,14 +256,21 @@ export function generateDeposits(grid: SimGrid, seed: number): Deposit[] {
     return true;
   };
 
-  // Real anchors: tin = 8 of the 9 known regions (seeded), copper = all famous lands; each snapped
-  // to the nearest free hills/mountain land cell within 6 cells.
+  // Real anchors: tin = 8 of the 9 known regions (seeded), copper/gold/iron = all famous lands, plus
+  // the Nile corridor (Sinai copper, Wadi Natrun salt). Metals snap to the nearest free hills/mountain
+  // land cell within 6 cells; salt to the nearest free land cell. Anchors count toward the rule target.
   const skip = rng.int(0, TIN_ANCHORS.length - 1);
   const anchors: [GoodId, number, number][] = [];
   TIN_ANCHORS.forEach(([lat, lon], a) => a !== skip && anchors.push([G.estanho, lat, lon]));
   for (const [lat, lon] of COPPER_ANCHORS) anchors.push([G.cobre, lat, lon]);
+  for (const [lat, lon] of NILE_COPPER) anchors.push([G.cobre, lat, lon]);
+  for (const [lat, lon] of GOLD_ANCHORS) anchors.push([G.ouro, lat, lon]);
+  for (const [lat, lon] of IRON_ANCHORS) anchors.push([G.ferro, lat, lon]);
+  for (const [lat, lon] of NILE_SALT) anchors.push([G.sal, lat, lon]);
+  const revealOf = (good: GoodId) => RULES.find((r) => r.good === good)?.revealIdea ?? null;
   for (const [good, lat, lon] of anchors) {
     const c0 = cellAt(lon, lat);
+    const wantRough = good !== G.sal;
     let best = -1;
     let bestScore = Infinity;
     const x0 = c0 % SIM_W;
@@ -219,7 +282,7 @@ export function generateDeposits(grid: SimGrid, seed: number): Deposit[] {
         const c = y * SIM_W + ((x0 + dx + SIM_W) % SIM_W);
         if (!land(grid, c) || used[c]) continue;
         const tc = grid.terrain[c];
-        const rough = tc === TERRAIN.hills || tc === TERRAIN.mountain ? 0 : 4;
+        const rough = !wantRough || tc === TERRAIN.hills || tc === TERRAIN.mountain ? 0 : 4;
         const score = dx * dx + dy * dy + rough * rough;
         if (score < bestScore) {
           bestScore = score;
@@ -227,15 +290,30 @@ export function generateDeposits(grid: SimGrid, seed: number): Deposit[] {
         }
       }
     }
-    if (best >= 0) make(good, best, null, 0);
+    if (best >= 0) make(good, best, revealOf(good), 0);
   }
 
   // Weighted rules: key = weight × U(0,1) per eligible cell (ascending), best keys first, spaced.
+  // Quota rules first fill each region up to its share of the target, then top up anywhere (each
+  // region capped at QUOTA_OVERSHOOT × its quota) — still pure key order, so fully deterministic.
   const cand: number[] = [];
   const keys: number[] = [];
+  const regionOf: number[] = [];
+  const taken = new Int32Array(REGION_COUNT);
+  const quota = new Int32Array(REGION_COUNT);
   for (const rule of RULES) {
     cand.length = 0;
     keys.length = 0;
+    regionOf.length = 0;
+    taken.fill(0);
+    let n = 0;
+    for (const p of picked) {
+      if (p.good !== rule.good) continue;
+      n++;
+      taken[depositRegion(p.lon, p.lat)]++;
+    }
+    let present = 0;
+    const has = new Uint8Array(REGION_COUNT);
     for (let c = 0; c < SIM_W * SIM_H; c++) {
       if (!land(grid, c) || used[c]) continue;
       const lon = cellLon(c);
@@ -243,18 +321,31 @@ export function generateDeposits(grid: SimGrid, seed: number): Deposit[] {
       if (inSaharaBand(lon, lat) && rule.good === G.cavalos) continue; // the green Saara has its own herds
       const w = rule.weight(grid, c, lon, lat);
       if (w <= 0) continue;
+      const r = depositRegion(lon, lat);
       cand.push(c);
       keys.push(w * rng.next());
+      regionOf.push(r);
+      has[r] = 1;
     }
     const order = cand.map((_, k) => k).sort((a, b) => keys[b] - keys[a] || cand[a] - cand[b]);
-    let n = 0;
-    for (const k of order) {
-      if (n >= rule.target) break;
-      const c = cand[k];
-      if (used[c] || !farFromSame(rule.good, c, DEPOSIT_MIN_SPACING_KM)) continue;
-      make(rule.good, c, rule.revealIdea, 0);
-      n++;
-    }
+    const pass = (capFactor: number) => {
+      for (const k of order) {
+        if (n >= rule.target) break;
+        const c = cand[k];
+        const r = regionOf[k];
+        if (capFactor > 0 && taken[r] >= Math.ceil(quota[r] * capFactor)) continue;
+        if (used[c] || !farFromSame(rule.good, c, DEPOSIT_MIN_SPACING_KM)) continue;
+        make(rule.good, c, rule.revealIdea, 0);
+        taken[r]++;
+        n++;
+      }
+    };
+    if (rule.quota) {
+      for (let r = 0; r < REGION_COUNT; r++) if (has[r] || taken[r] > 0) present += REGION_SHARE[r];
+      for (let r = 0; r < REGION_COUNT; r++) quota[r] = has[r] || taken[r] > 0 ? Math.round((rule.target * REGION_SHARE[r]) / present) : 0;
+      pass(1);
+      pass(QUOTA_OVERSHOOT);
+    } else pass(0);
   }
 
   // Saara Verde: 6 herds on the green savanna, gone when the sand returns.

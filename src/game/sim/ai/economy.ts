@@ -56,27 +56,78 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     if (!cap) return;
     let best = 0;
     let bestPrice = Infinity;
-    const seen = new Set<number>();
-    deps.forEachSettlement((s) => {
-      if (s.polity === p || seen.has(s.polity)) return;
-      seen.add(s.polity);
-      if (deps.atWar(p, s.polity)) return;
-      const dx = s.lon - cap.lon;
-      const dy = s.lat - cap.lat;
-      if (dx * dx + dy * dy > 15 * 15) return;
-      const t = econ.realmTotals(s.polity);
-      if (!t || t.stock[need] < 3) return;
+    // Cached candidate list (see loadCandidates); cheap filters first (distance), then war and
+    // stock, which are read live.
+    loadCandidates(day);
+    for (let j = 0; j < candN; j++) {
+      const q = candP[j];
+      if (q === p) continue;
+      const dx = candLon[j] - cap.lon;
+      const dy = candLat[j] - cap.lat;
+      if (dx * dx + dy * dy > 15 * 15) continue;
+      if (deps.atWar(p, q)) continue;
+      const t = econ.realmView(q);
+      if (!t || t.stock[need] < 3) continue;
       const pr = t.price[need];
-      if (pr < bestPrice || (pr === bestPrice && s.polity < best)) {
+      if (pr < bestPrice || (pr === bestPrice && q < best)) {
         bestPrice = pr;
-        best = s.polity;
+        best = q;
       }
-    });
+    }
     if (!best) return;
     r.aiCooldown = year + 1;
     const qty = Math.max(1, Math.round(r.dem[need] * 0.3 * 10) / 10);
     econ.applyOrder({ kind: "proposeTreaty", polityId: p, targetId: best, terms: { good: need, qty, price: Math.round(bestPrice * 1.15 * 100) / 100, months: 24, direction: "receive" } }, day, "ai");
   };
+  // Treaty partner candidates: each polity's first live economy slot (slot order) and its position.
+  // Rebuilt only when the economy's slot table changes (slotsVersion), so the cache is a pure function
+  // of saved state: identical after a checkpoint restore.
+  let candVer = -1;
+  let candN = 0;
+  let candP = new Int32Array(256);
+  let candLon = new Float64Array(256);
+  let candLat = new Float64Array(256);
+  let polStamp = new Int32Array(1024);
+  let stamp = 0;
+  function loadCandidates(_day: number): void {
+    const ver = econ.slotsVersion();
+    if (candVer === ver) return;
+    candVer = ver;
+    candN = 0;
+    stamp++;
+    const st = econ.state();
+    for (let i = 0; i < st.n; i++) {
+      const id = st.sid[i];
+      if (id < 0) continue;
+      const q = st.pol[i];
+      if (q < 0) continue;
+      if (q >= polStamp.length) {
+        const ps = new Int32Array(Math.max(q + 1, polStamp.length * 2));
+        ps.set(polStamp);
+        polStamp = ps;
+      }
+      if (polStamp[q] === stamp) continue;
+      const sv = deps.settlement(id);
+      if (!sv) continue;
+      polStamp[q] = stamp;
+      if (candN >= candP.length) {
+        const n2 = candP.length * 2;
+        const a2 = new Int32Array(n2);
+        a2.set(candP);
+        candP = a2;
+        const b2 = new Float64Array(n2);
+        b2.set(candLon);
+        candLon = b2;
+        const c2 = new Float64Array(n2);
+        c2.set(candLat);
+        candLat = c2;
+      }
+      candP[candN] = q;
+      candLon[candN] = sv.lon;
+      candLat[candN] = sv.lat;
+      candN++;
+    }
+  }
   const short = (r: EconRealmView, g: GoodId) => r.cons[g] + r.dem[g] * 0.2 > r.prod[g] * 1.05;
   const pick: string[] = [];
   function crownBuild(p: PolityId, r: EconRealmView, day: number, atWar: boolean): void {

@@ -174,6 +174,17 @@ export class WorldRenderer {
   private reducedMotion: boolean;
   private dyn = new DynamicResolution();
   private disposed = false;
+  /**
+   * Shader warm-up (0 = layers loading, 1 = compiling, 2 = compiled, waiting for the warm draw, 3 = done).
+   * Most layers stay hidden until a zoom band shows them, so their programs used to compile (and, on
+   * ANGLE/D3D, finish their draw-time variants) on the first frame they appeared: multi-second hitches
+   * at the first crossing of each level of detail. See prewarm() / warmDraw().
+   */
+  private warmState = 0;
+  /** Late materials (layers that build meshes when sim data arrives): seen, compiling, ready to draw. */
+  private warmSeen = new WeakSet<THREE.Material>();
+  private warmReady: THREE.Object3D[] = [];
+  private warmScanT = 0;
   private contextLost = false;
 
   private cameraState: CameraState = { lon: 30, lat: 25, widthKm: 12000, band: "atlas", bandBlend: 0 };
@@ -328,7 +339,7 @@ export class WorldRenderer {
     window.addEventListener("pointermove", onHover);
     this.disposers.push(() => window.removeEventListener("pointermove", onHover));
 
-    void this.loadLayers();
+    void this.loadLayers().then(() => this.prewarm());
     this.installDevHooks();
   }
 
@@ -380,6 +391,8 @@ export class WorldRenderer {
     this.terrain.update(this.frame);
     this.snapshotConsumed = true;
     this.post?.update?.(this.frame);
+    if (this.warmState === 2) this.warmDraw();
+    else if (this.warmState === 3) this.warmLate(fdt);
     if (this.post) this.post.render(this.scene, this.rig.camera);
     else this.renderer.render(this.scene, this.rig.camera);
 
@@ -601,6 +614,131 @@ export class WorldRenderer {
     } catch (err) {
       console.error("[render] post factory failed; rendering directly", err);
     }
+  }
+
+  /** Compile every material of the scene, hidden ones included, off the main thread where supported. */
+  private async prewarm(): Promise<void> {
+    if (this.disposed || this.warmState !== 0) return;
+    this.warmState = 1;
+    try {
+      await this.renderer.compileAsync(this.scene, this.rig.camera);
+    } catch (err) {
+      console.warn("[render] shader prewarm failed; continuing", err);
+    }
+    if (!this.disposed) this.warmState = 2;
+  }
+
+  /**
+   * One throwaway draw of everything (hidden objects shown, empty instanced batches given one instance,
+   * culling off) through the real pipeline, right before the real frame overwrites it, so each program
+   * meets its real geometry layout and render targets once at load instead of mid-zoom.
+   */
+  private warmDraw(): void {
+    this.warmState = 3;
+    const hidden: THREE.Object3D[] = [];
+    const culled: THREE.Object3D[] = [];
+    const empty: THREE.InstancedBufferGeometry[] = [];
+    const emptyMesh: THREE.InstancedMesh[] = [];
+    this.scene.traverse((o) => {
+      if (!o.visible) {
+        hidden.push(o);
+        o.visible = true;
+      }
+      if (o.frustumCulled) {
+        culled.push(o);
+        o.frustumCulled = false;
+      }
+      const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+      if (g && (g as THREE.InstancedBufferGeometry).isInstancedBufferGeometry) {
+        const ig = g as THREE.InstancedBufferGeometry;
+        if (ig.instanceCount === 0) {
+          ig.instanceCount = 1;
+          empty.push(ig);
+        }
+      }
+      const im = o as THREE.InstancedMesh;
+      if (im.isInstancedMesh && im.count === 0) {
+        im.count = 1;
+        emptyMesh.push(im);
+      }
+    });
+    try {
+      if (this.post) this.post.render(this.scene, this.rig.camera);
+      else this.renderer.render(this.scene, this.rig.camera);
+    } catch (err) {
+      console.warn("[render] warm draw failed; continuing", err);
+    }
+    for (const o of hidden) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
+    for (const g of empty) g.instanceCount = 0;
+    for (const m of emptyMesh) m.count = 0;
+  }
+
+  /**
+   * Meshes built after the load-time warm-up (e.g. Rascunhos when the sim's static data arrives) would
+   * compile on the frame a zoom first shows them. Twice a second, find materials no program was made
+   * for yet, compile them in parallel (compileAsync), then give each one throwaway draw into a 1-px
+   * scissor of the canvas before the real frame (which overwrites it).
+   */
+  private warmLate(dt: number): void {
+    if (this.warmReady.length > 0) {
+      const objs = this.warmReady;
+      this.warmReady = [];
+      this.warmDrawObjects(objs);
+    }
+    this.warmScanT += dt;
+    if (this.warmScanT < 0.5) return;
+    this.warmScanT = 0;
+    const props = this.renderer.properties;
+    const fresh: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m || !((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) return;
+      for (const mm of Array.isArray(m) ? m : [m]) {
+        if (this.warmSeen.has(mm)) continue;
+        this.warmSeen.add(mm);
+        if ((props.get(mm) as { currentProgram?: unknown }).currentProgram) continue;
+        fresh.push(o);
+      }
+    });
+    if (fresh.length === 0) return;
+    void Promise.all(fresh.map((o) => this.renderer.compileAsync(o, this.rig.camera, this.scene).catch(() => null))).then(() => {
+      if (!this.disposed) this.warmReady.push(...fresh);
+    });
+  }
+
+  private warmDrawObjects(objs: THREE.Object3D[]): void {
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    const prevAutoClear = r.autoClear;
+    const prevScissor = r.getScissorTest();
+    const prevRect = r.getScissor(new THREE.Vector4());
+    r.setRenderTarget(null);
+    r.autoClear = false;
+    r.setScissorTest(true);
+    r.setScissor(0, 0, 1, 1);
+    for (const o of objs) {
+      if (!o.parent) continue; // removed meanwhile
+      const vis = o.visible;
+      const fc = o.frustumCulled;
+      const g = (o as THREE.Mesh).geometry as THREE.InstancedBufferGeometry | undefined;
+      const ic = g?.isInstancedBufferGeometry ? g.instanceCount : -1;
+      o.visible = true;
+      o.frustumCulled = false;
+      if (g && ic === 0) g.instanceCount = 1;
+      try {
+        r.render(o, this.rig.camera);
+      } catch {
+        /* warm-up only */
+      }
+      o.visible = vis;
+      o.frustumCulled = fc;
+      if (g && ic === 0) g.instanceCount = 0;
+    }
+    r.setScissorTest(prevScissor);
+    r.setScissor(prevRect);
+    r.autoClear = prevAutoClear;
+    r.setRenderTarget(prevTarget);
   }
 
   private applyPixelRatio(): void {

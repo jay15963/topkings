@@ -35,6 +35,9 @@ const LONG_AGO = -1e6;
 /** Town footprint on screen (px) above which mid / close-up detail is drawn. */
 const LOD1_PX = 26;
 const LOD2_PX = 110;
+/** Per-frame time (ms) for building town plans inside a rebuild, and for pre-building on spare frames. */
+const PLAN_BUDGET_MS = 6;
+const PLAN_WARM_MS = 2.5;
 /** Night-light budget: neighbourhood radius (km) over which lit towns share their glow. */
 const LIGHT_R_KM = 90;
 /** Same, for the Atlas standards' candle glows (fixed screen size: they crowd over a wider area). */
@@ -200,6 +203,15 @@ class CitiesLayer implements RenderLayer {
   private syncNo = 0;
   private dirty = true;
   private rebuildAt = NEVER;
+  /**
+   * Town plans are built lazily and cost ~1-10 ms each. Zooming across the threshold where hundreds of
+   * towns become visible used to build them all in one frame (a multi-second hitch). Now a rebuild
+   * builds new plans only until this deadline (performance.now() ms; biggest on screen first), the rest
+   * follow over the next frames, and idle frames pre-build plans of towns about to become visible.
+   */
+  private planDeadline = Infinity;
+  private planPending = false;
+  private warm: Town[] = [];
   private fake = fakeMode();
   private fakeT = 0;
   private fakeTick = 0;
@@ -217,6 +229,8 @@ class CitiesLayer implements RenderLayer {
     this.ctx = ctx;
     this.object.name = "cities";
     this.riverClear = new RiverClearance(ctx.assets.rivers);
+    // build the river segment grid at load (~250 ms), not inside the first town plan of a zoom
+    this.riverClear.near(0, 0);
     // dev hook: list the real towns whose plan contains a feature (harbour, citadel, archgate, …)
     if (typeof window !== "undefined") {
       (window as unknown as Record<string, unknown>).__topkingsCities = {
@@ -770,6 +784,16 @@ class CitiesLayer implements RenderLayer {
     return out;
   }
 
+  /** The town's plan, or null (and a rebuild queued) when this frame's plan-building budget is spent. */
+  private planOrDefer(t: Town): TownPlan | null {
+    if (t.plan) return t.plan;
+    if (performance.now() > this.planDeadline) {
+      this.planPending = true;
+      return null;
+    }
+    return this.planOf(t);
+  }
+
   private planOf(t: Town): TownPlan {
     if (t.plan) return t.plan;
     const style = SETTLEMENT_STYLES[t.style] ?? "timber";
@@ -782,9 +806,10 @@ class CitiesLayer implements RenderLayer {
     };
     // as the water layer draws it: a quayed canal inside the town core, the full bed (at its closest-zoom
     // stroke) beyond; fields keep off the bed as drawn at the near Campanha (small rivers are wider there)
+    const loc = RiverClearance.local(segs, ax, az);
     const wet = (dx: number, dz: number, canal: boolean) =>
-      !RiverClearance.clear(segs, ax + dx, az + dz, 0.04, canal ? CANAL_CLEAR_KM : undefined, RIVER_NEAR);
-    const bed = (dx: number, dz: number) => !RiverClearance.clear(segs, ax + dx, az + dz, 0.1, undefined, RIVER_FAR);
+      !RiverClearance.clearLocal(loc, ax + dx, az + dz, 0.04, canal ? CANAL_CLEAR_KM : undefined, RIVER_NEAR);
+    const bed = (dx: number, dz: number) => !RiverClearance.clearLocal(loc, ax + dx, az + dz, 0.1, undefined, RIVER_FAR);
     // a town whose anchor sits in the sea moves to the nearest dry shore (a river instead runs THROUGH
     // the town: the plan keeps its houses off the water and bridges it)
     let ox = 0;
@@ -887,8 +912,10 @@ class CitiesLayer implements RenderLayer {
     const list: Town[] = [];
     for (const t of this.towns.values()) if (t.visible) list.push(t);
     list.sort((a, b) => b.px - a.px);
+    this.planDeadline = performance.now() + PLAN_BUDGET_MS;
     for (const t of list) {
-      const plan = this.planOf(t);
+      const plan = this.planOrDefer(t);
+      if (!plan) continue;
       const s = t.stage;
       const ps = t.prevStage;
       const L = t.lod;
@@ -975,6 +1002,7 @@ class CitiesLayer implements RenderLayer {
       if (budget <= 0) break;
     }
     for (const b of [this.box, this.round, this.fields, this.puffs, this.grounds, this.shadows]) b.commit();
+    this.planDeadline = Infinity;
     this.rebuildAt = nextEnd;
   }
 
@@ -1080,6 +1108,8 @@ class CitiesLayer implements RenderLayer {
     const minMarkStage = kmpp > 14 ? 3 : kmpp > 5 ? 2 : kmpp > 2 ? 1 : 0;
     let slotsChanged = false;
     const cands: Town[] = [];
+    const warm = this.warm;
+    warm.length = 0;
     this.syncSieges(now);
     const kSiege = 1 - Math.exp(-f.dt * 1.5);
     for (const t of this.towns.values()) {
@@ -1117,6 +1147,8 @@ class CitiesLayer implements RenderLayer {
         this.dirty = true;
       }
       t.px = footPx;
+      // about to become visible (zooming in): pre-build its plan on a spare frame
+      if (!vis && !t.plan && footPx > 0.35 && inView) warm.push(t);
       // level of detail with hysteresis (no flicker at the threshold)
       const lod = footPx > LOD2_PX * (t.lod >= 2 ? 0.85 : 1) ? 2 : footPx > LOD1_PX * (t.lod >= 1 ? 0.85 : 1) ? 1 : 0;
       if (lod !== t.lod) {
@@ -1152,6 +1184,19 @@ class CitiesLayer implements RenderLayer {
       this.marksDirty = false;
       this.rebuildMarks(now);
     }
+    if (this.planPending) {
+      // plans left over by the budget: the next frame's rebuild picks them up
+      this.planPending = false;
+      this.dirty = true;
+    } else if (warm.length > 0) {
+      warm.sort((a, b) => b.px - a.px);
+      const end = performance.now() + PLAN_WARM_MS;
+      for (const t of warm) {
+        this.planOf(t);
+        if (performance.now() > end) break;
+      }
+    }
+    warm.length = 0;
   }
 
   private heads: { id: number; x: number; z: number; col: [number, number, number] }[] = [];

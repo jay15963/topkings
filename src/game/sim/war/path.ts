@@ -423,11 +423,17 @@ export class PathPlanner {
     const gy = goal >= 0 ? (goal - gx) / SIM_W : 0;
     const kmY = this.grid.cellKmY;
     const minF = this.minF;
+    const rowKmX = this.rowKmX;
+    const diagUp = this.diagUp;
+    const diagDn = this.diagDn;
+    const ck = this.ck;
+    const cellNode = this.cellNode;
+    const hasGoal = goal >= 0;
     const h = (c: number) => {
-      if (goal < 0) return 0;
+      if (!hasGoal) return 0;
       const x = c % SIM_W;
       const y = (c - x) / SIM_W;
-      const dx = (x - gx) * this.rowKmX[y];
+      const dx = (x - gx) * rowKmX[y];
       const dy = (y - gy) * kmY;
       return Math.sqrt(dx * dx + dy * dy) * minF;
     };
@@ -447,27 +453,43 @@ export class PathPlanner {
       const ly = (li - lx) / CL;
       const cell = (y0 + ly) * SIM_W + x0 + lx;
       if (cell === goal) return dist[li];
-      if (goal < 0 && stopAfterNodes > 0 && this.cellNode[cell] >= 0 && cell !== start) {
+      if (!hasGoal && stopAfterNodes > 0 && cellNode[cell] >= 0 && cell !== start) {
         if (++settledNodes >= stopAfterNodes) return 0;
       }
       const d0 = dist[li];
+      // stepCost(cell, nc) inlined (perf; same float expressions → same costs).
+      const ya = y0 + ly;
+      const mca = mc[cell];
+      const ka = ck[cell];
+      const kmRow = rowKmX[ya];
+      const kmUp = diagUp[ya];
+      const kmDn = diagDn[ya];
       for (let dy = -1; dy <= 1; dy++) {
         const ny = ly + dy;
         if (ny < 0 || ny >= CL) continue;
+        const rowBase = (y0 + ny) * SIM_W + x0;
         for (let dx = -1; dx <= 1; dx++) {
           if (!dx && !dy) continue;
           const nx = lx + dx;
           if (nx < 0 || nx >= CL) continue;
           const nl = ny * CL + nx;
           if (closed[nl] === gen) continue;
-          const nc = (y0 + ny) * SIM_W + x0 + nx;
-          if (mc[nc] >= 255 && nc !== goal) continue;
-          const nd = d0 + this.stepCost(cell, nc);
+          const nc = rowBase + nx;
+          const mcb = mc[nc];
+          if (mcb >= 255 && nc !== goal) continue;
+          const km = dy === 0 ? kmRow : dy < 0 ? (dx === 0 ? kmY : kmUp) : dx === 0 ? kmY : kmDn;
+          let c = (km * (mca + mcb)) / 20;
+          const kb = ck[nc];
+          if (ka !== kb) {
+            if ((ka ^ kb) & CK_SEA) c += EMBARK_PEN;
+            if ((ka ^ kb) & CK_BIG_RIVER) c += RIVER_PEN_HALF;
+          }
+          const nd = d0 + c;
           if (stamp[nl] !== gen || nd < dist[nl]) {
             stamp[nl] = gen;
             dist[nl] = nd;
             parent[nl] = li;
-            heap.push(nd + h(nc), nl);
+            heap.push(hasGoal ? nd + h(nc) : nd, nl);
           }
         }
       }

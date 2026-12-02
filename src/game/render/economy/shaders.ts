@@ -282,11 +282,16 @@ void main() {
 }
 `;
 
-/** Atlas icons: screen-space point sprites over the deposits (UI, not structures). */
+/**
+ * Atlas icons: screen-space point sprites over the deposits (UI, not structures). The sprite is
+ * ICON_HALO × the icon so a soft ink shadow and a thin parchment ring frame the enamel disc: it
+ * reads on pale desert and on dark forest alike. Size comes from uPx (zoom-driven, CPU side).
+ */
+const ICON_HALO = "1.34";
 export const ICON_VERT =
   WORLD_GLSL +
   /* glsl */ `
-attribute vec4 iI; // good id, state, fade, 0
+attribute vec4 iI; // good id, state, fade, bob phase
 uniform float uK;
 uniform float uPx;
 varying float vGood;
@@ -297,13 +302,13 @@ void main() {
   vec2 ll = xzToLonLat(xz);
   vec3 w = vec3(xz.x, max(groundY(xz), 0.0), xz.y);
   float kmpp = kmPerPixelAt(w);
-  w.y += kmpp * 22.0;
+  w.y += kmpp * (uPx * 0.62 + 4.0);
   vGood = iI.x;
   vState = iI.y;
   float fog = 1.0 - smoothstep(0.3, 0.6, gessoAt(ll));
   vA = uK * iI.z * fog;
-  float bob = sin(uAnimTime * 1.4 + xz.x * 0.01) * 0.06;
-  gl_PointSize = vA < 0.01 ? 0.0 : uPx * uPixelRatio * (1.0 + bob * 0.2);
+  float bob = sin(uAnimTime * 1.4 + iI.w * 6.2832) * 0.06;
+  gl_PointSize = vA < 0.01 ? 0.0 : uPx * ${ICON_HALO} * uPixelRatio * (0.82 + 0.18 * iI.z) * (1.0 + bob * 0.2);
   w.y += bob * kmpp * 8.0;
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }
@@ -316,16 +321,29 @@ varying float vState;
 varying float vA;
 void main() {
   if (vA < 0.01) discard;
-  vec2 pc = vec2(gl_PointCoord.x, gl_PointCoord.y);
-  float id = floor(vGood + 0.5);
-  vec2 cell = vec2(mod(id, 8.0), floor(id / 8.0));
-  vec2 uv = (cell + pc) / vec2(8.0, 4.0);
-  uv.y = 1.0 - uv.y;
-  vec4 c = texture2D(tIcons, uv);
-  if (vState > 0.5 && vState < 1.5) { float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)); c.rgb = vec3(l * 0.8); }
-  c.rgb = pow(c.rgb, vec3(2.2));
-  float a = c.a * vA;
-  if (a < 0.01) discard;
-  gl_FragColor = vec4(c.rgb * a, a);
+  vec2 q = (gl_PointCoord - 0.5) * ${ICON_HALO};
+  float r = length(q);
+  vec2 pc = q + 0.5;
+  vec4 c = vec4(0.0);
+  if (pc.x > 0.0 && pc.x < 1.0 && pc.y > 0.0 && pc.y < 1.0) {
+    float id = floor(vGood + 0.5);
+    vec2 cell = vec2(mod(id, 8.0), floor(id / 8.0));
+    vec2 uv = (cell + pc) / vec2(8.0, 4.0);
+    uv.y = 1.0 - uv.y;
+    c = texture2D(tIcons, uv);
+    if (vState > 0.5 && vState < 1.5) { float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)); c.rgb = vec3(l * 0.8); }
+    c.rgb = pow(c.rgb, vec3(2.2));
+  }
+  // halo under the icon: soft ink shadow (lifts it off pale sand) + thin parchment ring (dark forest)
+  float shadowA = (1.0 - smoothstep(0.36, 0.66, r)) * 0.5;
+  float ringA = smoothstep(0.405, 0.43, r) * (1.0 - smoothstep(0.445, 0.48, r)) * 0.75;
+  vec3 ink = vec3(0.035, 0.025, 0.018);
+  vec3 parchment = vec3(1.0, 0.9, 0.68);
+  vec4 under = vec4(ink * shadowA, shadowA);
+  under = vec4(parchment * ringA, ringA) + (1.0 - ringA) * under;
+  vec4 o = vec4(c.rgb * c.a, c.a) + (1.0 - c.a) * under;
+  o *= vA;
+  if (o.a < 0.01) discard;
+  gl_FragColor = o;
 }
 `;

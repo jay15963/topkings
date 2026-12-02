@@ -164,6 +164,8 @@ export class VegetationLayer implements RenderLayer {
       ctx.assets,
       this.species.map((s) => s.heightMul),
     );
+    // ~150 ms of index building, paid at load rather than on the first zoom that shows trees
+    this.cache.prepare();
     for (const def of this.species) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(def.geo.position, 3));

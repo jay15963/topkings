@@ -948,6 +948,8 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   let names: string[] = [""];
   let memStart = new Int32Array(2);
   let mem = new Int32Array(0);
+  /** Realm objects of `mem` (same lookup byId gave at rebuild/load time; no Map get per member). */
+  let memR: (NetRealm | undefined)[] = [];
   let price = new Float32Array(G);
   let supV = new Float32Array(G);
   let demV = new Float32Array(G);
@@ -1070,6 +1072,8 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     rFlows = new Uint8Array(nRoutes);
     dirty = false;
     realmsById();
+    memR = new Array<NetRealm | undefined>(mem.length);
+    for (let k = 0; k < mem.length; k++) memR[k] = byId.get(mem[k]);
   }
 
   function feiraMonth(f: number, rs: Map<number, NetRealm>): void {
@@ -1082,7 +1086,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       expCur[o + g] = 0;
     }
     for (let k = memStart[f]; k < memStart[f + 1]; k++) {
-      const r = rs.get(mem[k]);
+      const r = memR[k];
       if (!r || r.feira !== f) continue;
       pop += r.pop;
       for (let g = 0; g < G; g++) {
@@ -1100,8 +1104,11 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       price[o + g] += PRICE_SMOOTH * (BASE_PRICE[g] * mul - price[o + g]);
     }
     for (let k = memStart[f]; k < memStart[f + 1]; k++) {
-      const r = rs.get(mem[k]);
-      if (r && r.feira === f) r.price.set(price.subarray(o, o + G));
+      const r = memR[k];
+      if (r && r.feira === f) {
+        const rp = r.price;
+        for (let g = 0; g < G; g++) rp[g] = price[o + g];
+      }
     }
   }
 
@@ -1109,7 +1116,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   function surplus(e: number, g: number, rs: Map<number, NetRealm>): number {
     let s = 0;
     for (let k = memStart[e]; k < memStart[e + 1]; k++) {
-      const r = rs.get(mem[k]);
+      const r = memR[k];
       if (!r || r.feira !== e) continue;
       const v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
       if (v > 0) s += v;
@@ -1120,7 +1127,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   function ship(e: number, i: number, g: number, q: number, rs: Map<number, NetRealm>): number {
     let left = q;
     for (let k = memStart[e]; k < memStart[e + 1] && left > 1e-6; k++) {
-      const r = rs.get(mem[k]);
+      const r = memR[k];
       if (!r || r.feira !== e) continue;
       const v = host.available(r.id, g) - NET_KEEP_MONTHS * r.cons[g];
       if (v <= 0) continue;
@@ -1134,7 +1141,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     let given = 0;
     const tot = fPop[i];
     for (let k = memStart[i]; k < memStart[i + 1]; k++) {
-      const r = rs.get(mem[k]);
+      const r = memR[k];
       if (!r || r.feira !== i || r.id === hubP[i] || tot <= 0) continue;
       const share = (sent * r.pop) / tot;
       host.move(r.id, g, share);
@@ -1366,6 +1373,8 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
           const x = rs.get(mem[k]);
           if (x) x.feira = f;
         }
+      memR = new Array<NetRealm | undefined>(mem.length);
+      for (let k = 0; k < mem.length; k++) memR[k] = rs.get(mem[k]);
     },
     checksum(h: number): number {
       h = fnvWord(h, count);

@@ -42,6 +42,15 @@ const MODEL_KIT: Record<string, number> = {
   pasture: KIT.herd, stud: KIT.herd, quarry: KIT.quarry, claypit: KIT.quarry, mine: KIT.mine, saltpan: KIT.pans,
   fishery: KIT.boats, harbor: KIT.boats, lumber: KIT.grove, incense: KIT.grove, dye: KIT.pans,
 };
+/** On-map priority of a deposit icon by good (rare trade goods win the declutter). */
+const ICON_RARITY: Partial<Record<number, number>> = {
+  [GOOD.incenso]: 4, [GOOD.seda]: 4, [GOOD.especiarias]: 4, [GOOD.estanho]: 4, [GOOD.ouro]: 3.5,
+  [GOOD.cobre]: 2.5, [GOOD.cavalos]: 2, [GOOD.tinturas]: 2,
+};
+/** Deposit icon size (CSS px, before the halo) for a view width: 34 px at 1300 km → 15 px at 16 000 km. */
+function iconPxForWidth(widthKm: number): number {
+  return Math.max(13, Math.min(36, 34 - 5.2 * Math.log2(Math.max(1, widthKm) / 1300)));
+}
 /** Beyond this view width the miniatures are sub-pixel: skip their per-frame instancing. */
 const MINIATURE_MAX_WIDTH_KM = 4500;
 /** Smoke-puff centres per kit (authoring units, see geometry.ts). */
@@ -149,6 +158,16 @@ class EconomyLayer implements RenderLayer {
   private iconMat: THREE.ShaderMaterial;
   private icons: THREE.Points;
   private iconTex: THREE.CanvasTexture | null = null;
+  private iconII = new Float32Array(0);
+  private iconAttr: THREE.BufferAttribute | null = null;
+  /** Deposit indices by on-map priority (rare/exploited/rich first), for decluttering. */
+  private depOrder: number[] = [];
+  private depFade = new Float32Array(0);
+  private depFadeTo = new Float32Array(0);
+  private depSerial = 0;
+  private declutterKmpp = -1;
+  private declutterSerial = -1;
+  private declutterCells = new Map<number, number[]>();
   // data
   private lastVersion = -1;
   private econ: EconSnapshot | null = null;
@@ -334,7 +353,12 @@ class EconomyLayer implements RenderLayer {
     this.ribMat.uniforms.uK.value = this.kRibbon;
     this.rib.visible = this.kRibbon > 0 && (this.ribGeo.instanceCount ?? 0) > 0;
     // icons
-    if (this.iconSerial !== this.dataSerial) this.buildIcons();
+    if (this.iconSerial !== this.depSerial) this.buildIcons();
+    // Icon size follows the zoom (big and legible at regional views, small at the world view),
+    // and overlapping icons of lower priority fade out.
+    const iconPx = iconPxForWidth(f.view.widthKm);
+    this.iconMat.uniforms.uPx.value = iconPx;
+    if (this.kIcons > 0) this.declutterIcons(f, iconPx);
     this.iconMat.uniforms.uK.value = this.kIcons;
     this.icons.visible = this.kIcons > 0 && this.deposits.length > 0 && this.iconTex !== null;
     // Feira name pennants (Feiras mode)
@@ -413,7 +437,17 @@ class EconomyLayer implements RenderLayer {
   }
 
   private setDeposits(d: DepositView[]): void {
+    // keep each icon's fade across the yearly resend (no flash of the decluttered ones)
+    const prevFade = new Map<number, number>();
+    this.deposits.forEach((x, i) => prevFade.set(x.id, this.depFade[i] ?? 1));
     this.deposits = d.map((x) => ({ ...x }));
+    this.depSerial++;
+    const prio = (x: DepositView) =>
+      (ICON_RARITY[x.good] ?? 1) + (x.exploited ? 2 : 0) - (x.exhausted ? 3 : 0) + 0.5 * Math.min(2, x.richness);
+    this.depOrder = d.map((_, i) => i).sort((a, b) => prio(d[b]) - prio(d[a]) || d[a].id - d[b].id);
+    this.depFade = Float32Array.from(d, (x) => prevFade.get(x.id) ?? 0);
+    this.depFadeTo = new Float32Array(d.length).fill(1);
+    this.declutterKmpp = -1;
     this.depXZ = new Float32Array(d.length * 2);
     const p = { x: 0, z: 0 };
     for (let i = 0; i < d.length; i++) {
@@ -682,7 +716,7 @@ class EconomyLayer implements RenderLayer {
   }
 
   private buildIcons(): void {
-    this.iconSerial = this.dataSerial;
+    this.iconSerial = this.depSerial;
     const d = this.deposits;
     const pos = new Float32Array(d.length * 3 * 3);
     const ii = new Float32Array(d.length * 4 * 3);
@@ -693,13 +727,80 @@ class EconomyLayer implements RenderLayer {
         pos[n * 3 + 2] = this.depXZ[i * 2 + 1];
         ii[n * 4] = d[i].good;
         ii[n * 4 + 1] = d[i].exhausted ? 1 : d[i].exploited ? 0 : 2;
-        ii[n * 4 + 2] = 1;
+        ii[n * 4 + 2] = this.depFade[i] ?? 1;
+        ii[n * 4 + 3] = (d[i].id * 0.618) % 1; // bob phase
         n++;
       }
     }
+    this.iconII = ii;
+    this.iconAttr = new THREE.BufferAttribute(ii, 4);
     this.iconGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    this.iconGeo.setAttribute("iI", new THREE.BufferAttribute(ii, 4));
+    this.iconGeo.setAttribute("iI", this.iconAttr);
     this.iconGeo.setDrawRange(0, n);
+  }
+
+  /**
+   * Greedy screen-space declutter of the deposit icons: in priority order, an icon is kept when no
+   * kept icon lies within 0.8 (regional) to 1.35 (world) icons of it (km per px at the view centre). Recomputed only when the
+   * zoom changes by > 5 % or the deposits change; the fades ease, so icons dissolve, never pop.
+   */
+  private declutterIcons(f: FrameInfo, px: number): void {
+    const d = this.deposits;
+    const n = d.length;
+    if (n === 0 || !this.iconAttr) return;
+    const kmpp = f.view.kmPerPixel;
+    if (this.declutterSerial !== this.depSerial || Math.abs(kmpp / this.declutterKmpp - 1) > 0.05) {
+      this.declutterSerial = this.depSerial;
+      this.declutterKmpp = kmpp;
+      // wider spacing at the world view (calm), near-touching at regional zoom (everything shows)
+      const w = f.view.widthKm;
+      const t = Math.max(0, Math.min(1, (w - 4000) / 12000));
+      const s = Math.max(1, px * (0.8 + 0.55 * t * t * (3 - 2 * t)) * kmpp);
+      const cells = this.declutterCells;
+      for (const v of cells.values()) v.length = 0;
+      const key = (cx: number, cz: number) => (cx + 4096) * 8192 + (cz + 4096);
+      for (const i of this.depOrder) {
+        const x = this.depXZ[i * 2];
+        const z = this.depXZ[i * 2 + 1];
+        const cx = Math.floor(x / s);
+        const cz = Math.floor(z / s);
+        let free = true;
+        for (let dx = -1; dx <= 1 && free; dx++) {
+          for (let dz = -1; dz <= 1 && free; dz++) {
+            const list = cells.get(key(cx + dx, cz + dz));
+            if (!list) continue;
+            for (const j of list) {
+              const ex = this.depXZ[j * 2] - x;
+              const ez = this.depXZ[j * 2 + 1] - z;
+              if (ex * ex + ez * ez < s * s) {
+                free = false;
+                break;
+              }
+            }
+          }
+        }
+        this.depFadeTo[i] = free ? 1 : 0;
+        if (free) {
+          const k = key(cx, cz);
+          const list = cells.get(k);
+          if (list) list.push(i);
+          else cells.set(k, [i]);
+        }
+      }
+    }
+    // ease towards the targets; upload only while something moves
+    const r = 1 - Math.exp(-f.dt * 5);
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      const a = this.depFade[i];
+      const b = this.depFadeTo[i];
+      if (a === b) continue;
+      const v = Math.abs(b - a) < 0.01 ? b : a + (b - a) * r;
+      this.depFade[i] = v;
+      moved = true;
+      for (let w = 0; w < WRAPS.length; w++) this.iconII[(w * n + i) * 4 + 2] = v;
+    }
+    if (moved) this.iconAttr.needsUpdate = true;
   }
 
   // ------------------------------------------------------------------ per-frame miniatures
