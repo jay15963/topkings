@@ -28,6 +28,8 @@ import { CITY_FLY_WIDTH_KM } from "./fly";
 import { attachSimHud, fmtAge, fmtPeople, fmtYear, useSimState, useSimWorld } from "./simHud";
 import { attachCrown, useCrownView } from "./crown/crownStore";
 import RealmSection, { RealmDock } from "./crown/RealmSection";
+import { attachEcon } from "./economy/econStore";
+import { CITY_TAP_MAX_KM, CITY_TAP_PX, mapTapBusy, nearestSettlement, routeRealmTap } from "./mapClick";
 import styles from "./CivCard.module.css";
 
 export interface CivCardProps {
@@ -36,8 +38,6 @@ export interface CivCardProps {
 }
 
 const REFRESH_MS = 2500;
-/** A tap only picks a settlement (city plate) when the map is this close (Campanha's near half and Campo). */
-const CITY_TAP_MAX_KM = 2500;
 
 /** The tapped settlement shown on the card's cartouche (live numbers refreshed from snapshots). */
 interface CityView {
@@ -117,11 +117,11 @@ function StageGlyph({ stage }: { stage: number }) {
 }
 
 /** Approximate area of `cells` sim cells around latitude `lat`, km². */
-function areaKm2(cells: number, lat: number): number {
+export function areaKm2(cells: number, lat: number): number {
   return cells * SIM_CELL_KM_Y * SIM_CELL_KM_Y * Math.max(0.05, Math.cos((lat * Math.PI) / 180));
 }
 
-function fmtArea(km2: number): string {
+export function fmtArea(km2: number): string {
   if (km2 >= 1e6) return `${(km2 / 1e6).toFixed(1).replace(".", ",")} milhão de km²`.replace("milhão", km2 >= 2e6 ? "milhões" : "milhão");
   if (km2 >= 1e4) return `${Math.round(km2 / 1e3)} mil km²`;
   return `${Math.round(km2 / 100) * 100} km²`;
@@ -148,22 +148,29 @@ export default function CivCard({ bus, sim }: CivCardProps) {
   /** The scrolling sheet (crown mode): `data-more` while content hides below the fold (scroll hint). */
   const rootRef = useRef<HTMLElement | null>(null);
 
-  // Map taps → what is there → open (or close) the card.
+  // Map taps → what is there → the one card it opens (the map-click router, see mapClick.ts).
   useEffect(
     () =>
       bus.on("mapTap", ({ lon, lat, unitId }) => {
         if (store.onboarding || store.ended || !sim.ready) return;
-        // M2a: taps on units, and every tap while one of ours is selected, belong to the order flow.
-        if (unitId || crown.selected || crown.camp) return;
+        // Taps on units, and every tap while an order flow is armed, belong to that flow.
+        if (unitId || mapTapBusy(bus, crown)) return;
         const near = widthKm.current <= CITY_TAP_MAX_KM;
+        const kmPerPx = widthKm.current / Math.max(1, window.innerWidth);
         void sim.query({ kind: "at", lon, lat }).then((r) => {
           if (r.kind !== "at") return;
-          const sid = near ? r.hit.settlementId : 0;
+          if (crown.player) {
+            const sid = near ? nearestSettlement(store.settlements, lon, lat, CITY_TAP_PX * kmPerPx) : 0;
+            routeRealmTap(bus, crown.player, r.hit, sid, !!idRef.current, store.settlements);
+            return;
+          }
+          // Spectator: the old charter, with the tapped settlement on its cartouche.
+          const sid = near ? r.hit.settlementId || nearestSettlement(store.settlements, lon, lat, CITY_TAP_PX * kmPerPx) : 0;
           const live = sid ? readSettlement(sim.latest?.settlements, sid) : null;
           const c: CityView | null = sid
             ? {
                 id: sid,
-                name: r.hit.settlementName,
+                name: sid === r.hit.settlementId ? r.hit.settlementName : "",
                 stage: live?.stage ?? 0,
                 pop: live?.pop ?? 0,
                 capital: live?.capital ?? false,
@@ -179,6 +186,17 @@ export default function CivCard({ bus, sim }: CivCardProps) {
       }),
     [bus, sim, store, crown],
   );
+
+  // One card at a time: our city window opening (map, "Construir unidades", city list) folds the realm card.
+  useEffect(() => {
+    const econ = attachEcon(bus);
+    let last = econ.cityId;
+    return econ.subscribe(() => {
+      if (econ.cityId === last) return;
+      last = econ.cityId;
+      if (econ.cityId && idRef.current && crown.player) bus.emit("civSelect", { polityId: 0 });
+    });
+  }, [bus, crown]);
 
   // Camera width (city taps only count at close zoom) and live numbers of the shown city.
   useEffect(() => {
@@ -208,6 +226,13 @@ export default function CivCard({ bus, sim }: CivCardProps) {
         window.clearTimeout(closeTimer.current);
         const tapped = tapCity.current;
         tapCity.current = null;
+        // With a ruling realm this card is only ours: a foreign realm gets the DiploCard instead.
+        if (crown.player && polityId !== crown.player) polityId = 0;
+        // One card at a time: our realm card folds the city window.
+        if (crown.player && polityId) {
+          const econ = attachEcon(bus);
+          if (econ.cityId) econ.setCity(0);
+        }
         if (polityId) {
           const nextCity = tapped && tapped.polityId === polityId ? tapped : null;
           // Same realm, another (or no) city: turn the page softly.

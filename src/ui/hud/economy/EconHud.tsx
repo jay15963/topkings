@@ -24,9 +24,6 @@ import { ArmyActions } from "../crown/WarSheets";
 import { attachM5 } from "../diplo/m5View";
 import { attachShell } from "../shell/shellStore";
 
-/** Map taps on our cities open the city card only at close zoom (same rule as the CivCard). */
-const CITY_TAP_MAX_KM = 2500;
-
 export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: CrownStore; sim?: SimClient }) {
   const store = useMemo(() => attachEcon(bus), [bus]);
   const m5 = useMemo(() => attachM5(bus), [bus]);
@@ -56,30 +53,16 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
     };
   }, [bus, m5]);
 
-  // Clicking one of our cities on the map opens its economic card (additive to the CivCard flow).
-  useEffect(() => {
-    let widthKm = 40000;
-    const offs = [
-      // M5: a foreign realm picked on the map / chronicle / ranking opens its diplomacy card.
+  // M5: a foreign realm picked on the map / chronicle / ranking opens its diplomacy card (the only
+  // card for a foreign realm); our own realm, or nothing, closes it. Map taps are routed in mapClick.ts.
+  useEffect(
+    () =>
       bus.on("civSelect", ({ polityId }) => {
-        if (!polityId) m5.closeDiplomacy();
-        else if (polityId !== crown.player && crown.player) m5.openDiplomacy(polityId);
+        if (!polityId || polityId === crown.player) m5.closeDiplomacy();
+        else if (crown.player) m5.openDiplomacy(polityId);
       }),
-      bus.on("camera", (c) => {
-        widthKm = c.widthKm;
-      }),
-      bus.on("mapTap", ({ lon, lat, unitId }) => {
-        if (!sim || !store.snap || unitId || crown.selected || crown.camp || crown.colonistFrom || widthKm > CITY_TAP_MAX_KM) return;
-        void sim.query({ kind: "at", lon, lat }).then((r) => {
-          if (r.kind !== "at") return;
-          const sid = r.hit.settlementId;
-          if (sid && store.cities.some((c) => c.settlementId === sid)) store.setCity(sid);
-          else if (!sid && store.cityId && !store.open) store.setCity(0);
-        });
-      }),
-    ];
-    return () => offs.forEach((o) => o());
-  }, [bus, sim, store, crown, m5]);
+    [bus, crown, m5],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -118,7 +101,7 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
       <Ledger store={store} />
       <CityCard store={store} />
       <EconWindows store={store} />
-      <DiploCard bus={bus} crown={crown} m5={m5} />
+      <DiploCard bus={bus} crown={crown} m5={m5} sim={sim} />
       <ResearchTree bus={bus} crown={crown} m5={m5} />
       <ArmyActions bus={bus} store={crown} />
       {store.proposeOpen && (

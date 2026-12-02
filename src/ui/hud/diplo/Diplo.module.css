@@ -380,3 +380,51 @@
   box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.35);
   animation: rowIn 0.35s ease-out both;
 }
+
+/* Essentials of the realm (what the old civ card showed): capital, people, lands, and two actions. */
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 250, 230, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(138, 100, 33, 0.3);
+  animation: rowIn 0.4s ease-out both;
+}
+.factList {
+  flex: 1 1 240px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 10px;
+  margin: 0;
+}
+.factList dt {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gold-deep, #8a6421);
+}
+.factList dd {
+  margin: 1px 0 0;
+  font-size: 12.5px;
+  font-family: Georgia, "Times New Roman", serif;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.factActions {
+  display: flex;
+  gap: 6px;
+}
+.factActions .ink {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-size: 12px;
+}
+.btnLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

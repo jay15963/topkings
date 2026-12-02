@@ -132,6 +132,8 @@ export interface FogKnowledgeDeps {
   lineageOf: (p: number) => number;
   /** Ids of living polities (any order). */
   alive: () => Iterable<number>;
+  /** Wandering bands (no territory of their own): polity and cell of each mobile settlement, in a stable order. */
+  forEachBand?(fn: (polity: number, cell: number) => void): void;
   /** The lineage whose clouds the view shows (0 = none): its reveals also stamp `viewMask`. */
   viewLineage: () => number;
 }
@@ -139,6 +141,11 @@ export interface FogKnowledgeDeps {
 export interface FogKnowledge extends FogApi {
   /** One slice of the border-contact scan (call once per sim day; ~1/120 of the rows). */
   daily(day: number): void;
+  /**
+   * Full contact pass for one realm right now (a new player dynasty): it meets every realm and band
+   * within the border-contact reach, instead of waiting for the staggered scan.
+   */
+  scanPolity(p: number): void;
   /** Drop dead realms (call yearly). */
   yearly(): void;
   /** Cloud stamps of the view lineage (0…255); `viewRev` bumps when it changes. */
@@ -159,6 +166,33 @@ const CONTACT_FAR = 4;
 const CONTACT_SCAN_DAYS = 120;
 /** Sight disks fade over this last fraction of their radius in the view mask. */
 const VIEW_FADE = 0.3;
+
+/** Calls fn with each owner (non-zero) in the (2·far+1)² window around a cell (x wraps, y clamps). */
+function aroundCell(owner: Uint16Array, c: number, far: number, fn: (o: number) => void): void {
+  const cx = c % SIM_W;
+  const cy = (c / SIM_W) | 0;
+  let last = 0;
+  for (let dy = -far; dy <= far; dy++) {
+    const y = cy + dy;
+    if (y < 0 || y >= SIM_H) continue;
+    const r = y * SIM_W;
+    for (let dx = -far; dx <= far; dx++) {
+      const o = owner[r + ((cx + dx) & (SIM_W - 1))];
+      if (o && o !== last) {
+        last = o;
+        fn(o);
+      }
+    }
+  }
+}
+
+/** Two cells within `far` cells of each other (x wraps). */
+function cellsNear(a: number, b: number, far: number): boolean {
+  const dy = Math.abs(((a / SIM_W) | 0) - ((b / SIM_W) | 0));
+  let dx = Math.abs((a % SIM_W) - (b % SIM_W));
+  if (dx > SIM_W / 2) dx = SIM_W - dx;
+  return dx <= far && dy <= far;
+}
 
 export function createFogKnowledge(deps: FogKnowledgeDeps): FogKnowledge {
   const { grid } = deps;
@@ -300,6 +334,21 @@ export function createFogKnowledge(deps: FogKnowledgeDeps): FogKnowledge {
           }
         }
       }
+      // The followed realm also meets the wandering bands it sees (they own no land for the loop above).
+      if (isView(viewer))
+        deps.forEachBand?.((q, bc) => {
+          if (q === viewer) return;
+          const by = (bc / SIM_W) | 0;
+          const ky = (by - cy) * SIM_CELL_KM_Y;
+          if (Math.abs(ky) > kmi) return;
+          let dx = Math.abs((bc % SIM_W) - cx);
+          if (dx > SIM_W / 2) dx = SIM_W - dx;
+          const kx = dx * grid.cellKmX[by];
+          if (kx * kx + ky * ky <= kmi * kmi) {
+            learn(viewer, q);
+            learn(q, viewer);
+          }
+        });
       if (isView(viewer) && stampView(cx, cy, kmi)) {
         viewUsed = true;
         viewRev++;
@@ -328,6 +377,51 @@ export function createFogKnowledge(deps: FogKnowledgeDeps): FogKnowledge {
       for (const p of deps.alive()) if (p === viewer || s?.has(p) || deps.lineageOf(p) === lin) out.push(p);
       out.sort((a, b) => a - b);
       return out;
+    },
+    scanPolity(p) {
+      if (!p) return;
+      const owner = deps.owner();
+      const far = CONTACT_FAR;
+      const pair = (b: number): void => {
+        if (b && b !== p) {
+          learn(p, b);
+          learn(b, p);
+        }
+      };
+      // Territory: the same neighbour offsets as the daily scan, both directions, only pairs with p.
+      for (let y = 0; y < SIM_H; y++) {
+        const r = y * SIM_W;
+        for (let x = 0; x < SIM_W; x++) {
+          const a = owner[r + x];
+          if (!a) continue;
+          for (let k = 0; k < 4; k++) {
+            const dx = k === 0 ? 1 : k === 1 ? far : 0;
+            const dy = k === 2 ? 1 : k === 3 ? far : 0;
+            if (y + dy >= SIM_H) continue;
+            const b = owner[(y + dy) * SIM_W + ((x + dx) & (SIM_W - 1))];
+            if (!b || b === a) continue;
+            if (a === p) pair(b);
+            else if (b === p) pair(a);
+          }
+        }
+      }
+      // Bands: p's own band meets what is around it; other bands meet p when p's land or band is near.
+      const mine: number[] = [];
+      deps.forEachBand?.((q, c) => {
+        if (q === p) mine.push(c);
+      });
+      deps.forEachBand?.((q, c) => {
+        if (q === p) {
+          aroundCell(owner, c, far, pair);
+          return;
+        }
+        let met = false;
+        aroundCell(owner, c, far, (o) => {
+          if (o === p) met = true;
+        });
+        if (!met) for (const m of mine) if (cellsNear(m, c, far)) met = true;
+        if (met) pair(q);
+      });
     },
     daily(day) {
       const owner = deps.owner();
@@ -361,6 +455,14 @@ export function createFogKnowledge(deps: FogKnowledgeDeps): FogKnowledge {
           if (b && b !== a) meet(a, b);
         }
       }
+      // Wandering bands own no land: those in today's rows meet the realms within the same reach.
+      deps.forEachBand?.((q, c) => {
+        const y = (c / SIM_W) | 0;
+        if (y < y0 || y >= y1) return;
+        aroundCell(owner, c, far, (o) => {
+          if (o !== q) meet(q, o);
+        });
+      });
     },
     yearly() {
       const live = new Set<number>(deps.alive());

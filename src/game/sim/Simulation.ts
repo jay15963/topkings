@@ -146,6 +146,9 @@ export interface SimProfile {
 /** Cells per checksum slice of a stepped checkpoint (1/16 of the field). */
 const CHECKSUM_BLOCK_CELLS = 32768;
 
+/** Sight (km) of a new player realm around its own settlements when it starts (fog + who it knows). */
+const START_SIGHT_KM = 220;
+
 export class Simulation {
   /** Last fully simulated day (−1 before day 0 ran). */
   day = -1;
@@ -243,6 +246,10 @@ export class Simulation {
       owner: () => field.owner,
       lineageOf: (p) => this.society.lineageOf(p),
       alive: () => this.society.polities().map((p) => p.id),
+      forEachBand: (fn) =>
+        (this.society.bridge as import("./society/bridge").WarBridge | null | undefined)?.forEachSettlement((s) => {
+          if (s.mobile) fn(s.polity, s.cell);
+        }),
       viewLineage: () => this.fogLineage,
     });
     const world: SimWorldApi = {
@@ -532,6 +539,7 @@ export class Simulation {
       const r = this.replay[this.replayAt++];
       this.crown.submit({ seq: r.seq, order: r.order }, r.beforeDay);
       this.drainLume(r.beforeDay);
+      this.afterOrder(r.order.kind);
     }
     s.daily(d);
     if (prof) {
@@ -674,8 +682,28 @@ export class Simulation {
     if (this.ended && env.order.kind !== "swearOath") return { seq: env.seq, ok: false, reason: "ended", beforeDay: this.day + 1 };
     const r = this.crown.submit(env, this.day + 1);
     this.drainLume(this.day + 1);
+    this.afterOrder(env.order.kind);
     if (r.ok) this.urgent = true; // show the effect right away (even while paused)
     return r;
+  }
+
+  /**
+   * Run after every applied order, live and in replay alike (so both stay identical):
+   * - a new civilization's village (or any settlement an order created) gets its economy slot now, so its
+   *   city window opens at once, even while paused;
+   * - a new player dynasty meets the realms and bands within reach right away (no 120-day wait).
+   */
+  private afterOrder(kind: string): void {
+    this.economy.syncSettlements();
+    if (kind === "foundDynasty" || kind === "nameHouse" || kind === "customCiv") {
+      const p = this.crown.playerPolity;
+      if (p) {
+        this.knowledge.scanPolity(p);
+        // What the new realm's people can see around their home is discovered (and its clouds open).
+        const b = this.society.bridge as import("./society/bridge").WarBridge | null | undefined;
+        for (const s of b?.settlementObjsOf(p) ?? []) if (s.alive) this.knowledge.revealAround(p, s.lon, s.lat, START_SIGHT_KM);
+      }
+    }
   }
 
   /** Leis do Tempo categories that pause (from the main thread). View state: never changes WHAT happens. */

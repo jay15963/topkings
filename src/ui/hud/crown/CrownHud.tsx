@@ -23,6 +23,7 @@ import { ARMY_FLAG, SIM_CELLS, SIM_H, SIM_W, marchKmPerDay, simCellOf, type Army
 import { exposeDebugHandle, haptic, shortcutsBlocked } from "../hudStore";
 import { attachSimHud } from "../simHud";
 import { attachCrown, useCrownView } from "./crownStore";
+import { attachNavy } from "../navy/navyView";
 import { FakeCrown, fakeRequested, gcKm } from "./fake";
 import { cameraOf, clampInto, frameAt, freeRectForPreview, screenOfApprox } from "./frame";
 import Ceremony from "./Ceremony";
@@ -113,6 +114,7 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
 
   // Map taps: selection, route preview, confirmation (§9.3).
   useEffect(() => {
+    let reclick = 0;
     const mask = new ExploredMask();
     let widthKm = 40000;
     const offs = [
@@ -123,6 +125,9 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
         if (s.fog && store.player) mask.feed(s.fog);
       }),
       bus.on("mapTap", ({ lon, lat, unitId }) => {
+        // A drag from the unit sends two taps in a row (unit, then destination): the second one
+        // cancels the "tap the selected unit again" deselect armed by the first.
+        window.clearTimeout(reclick);
         if (!store.player || hud.onboarding || hud.ended) return;
         const kmPerPx = widthKm / Math.max(1, window.innerWidth);
         let id = unitId ?? 0;
@@ -176,6 +181,16 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
           const a = store.army(id);
           if (!a) return;
           if (a.polityId === store.player) {
+            if (id === store.selected) {
+              // Tapping the selected unit again lets it go (deferred one tick: see above).
+              reclick = window.setTimeout(() => {
+                if (store.selected !== id) return;
+                bus.emit("sfx", { name: "close" });
+                haptic(6);
+                store.deselect();
+              }, 0);
+              return;
+            }
             store.select(id);
             haptic(8);
           } else if (store.selected) {
@@ -298,9 +313,58 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       }
     };
     window.addEventListener("keydown", onKey);
+
+    // Right click on the map (a click, not a right-drag pan): first cancels an armed pick (Mover,
+    // Seguir, colonos, Prodígio, a fleet's target), then lets the selected unit / camp / fleet go.
+    // The browser's context menu never opens over the map.
+    const navy = attachNavy(bus);
+    const isMap = (t: EventTarget | null): t is HTMLCanvasElement => t instanceof HTMLCanvasElement && t.clientWidth >= window.innerWidth * 0.8;
+    let rDown: { x: number; y: number; t: number } | null = null;
+    const onRightDown = (e: PointerEvent) => {
+      rDown = e.button === 2 && isMap(e.target) ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+    };
+    const onRightUp = (e: PointerEvent) => {
+      const d = rDown;
+      rDown = null;
+      if (e.button !== 2 || !d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6 || performance.now() - d.t > 600) return;
+      if (!store.player || hud.onboarding || hud.ended) return;
+      const had = rightCancel();
+      if (had) {
+        bus.emit("sfx", { name: "close" });
+        haptic(6);
+      }
+    };
+    const rightCancel = (): boolean => {
+      if (store.colonistFrom) store.setColonists(0);
+      else if (store.followPick) store.setFollowPick(false);
+      else if (store.prodigyAim) store.setProdigyAim(null);
+      else if (store.preview || store.previewPending || store.moveMode) {
+        store.clearPreview();
+        store.setMoveMode(false);
+      } else if (store.campTarget) store.setCampTarget(null);
+      else if (store.selected || store.camp) store.deselect();
+      else if (navy.pick) {
+        navy.setPick(""); // plays its own tick
+        return false;
+      } else if (navy.selected) {
+        navy.select(0); // plays its own "close"
+        return false;
+      } else return false;
+      return true;
+    };
+    const onContext = (e: MouseEvent) => {
+      if (isMap(e.target)) e.preventDefault();
+    };
+    window.addEventListener("pointerdown", onRightDown, true);
+    window.addEventListener("pointerup", onRightUp, true);
+    window.addEventListener("contextmenu", onContext);
     return () => {
       offs.forEach((off) => off());
+      window.clearTimeout(reclick);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onRightDown, true);
+      window.removeEventListener("pointerup", onRightUp, true);
+      window.removeEventListener("contextmenu", onContext);
     };
   }, [bus, sim, store, hud]);
 

@@ -15,11 +15,8 @@ import { attachEcon, useEcon } from "../economy/econStore";
 import { Term, Tip } from "../codex/Tip";
 import GoodIcon from "../economy/GoodIcon";
 import { GOODS_UI, fmtNum } from "../economy/meta";
-import { CLOSED_SEA_TEXT, FLEET_REASON_TEXT, FLEET_TIER_TEXT, NavyStore, attachNavy, useNavy, type FleetView, type Tier } from "./navyView";
+import { CLOSED_SEA_TEXT, MERGE_KM, km, OPEN_SEA_TEXT, FLEET_REASON_TEXT, FLEET_TIER_TEXT, NavyStore, attachNavy, useNavy, type FleetView, type Tier } from "./navyView";
 import styles from "./Navy.module.css";
-
-/** City taps open the city window up to this camera width (wider than the M4 card's 2500 km). */
-const CITY_TAP_MAX_KM = 8000;
 
 export const SHIP_GLYPH: Record<string, string> = {
   barcoRemo: "M-9 2 Q0 6 9 2 L7 5 Q0 8 -7 5 Z M-6 1 L-9 -4 M-2 1 L-4 -5 M2 1 L1 -5 M6 1 L6 -4",
@@ -69,13 +66,9 @@ export default function NavyHud({ bus }: { bus: Bus }) {
   useCrownView(crown);
   useEcon(econ);
 
-  // Map taps: the fleet's pick (move / disembark), else open one of our cities.
+  // Map taps: the fleet's pick (move / disembark) and taps on our fleets.
   useEffect(() => {
-    let widthKm = 40000;
     const offs = [
-      bus.on("camera", (c) => {
-        widthKm = c.widthKm;
-      }),
       bus.on("mapTap", ({ lon, lat, unitId }) => {
         const pid = crown.player;
         if (!pid) return;
@@ -89,6 +82,15 @@ export default function NavyHud({ bus }: { bus: Bus }) {
               ? NavyStore.order({ kind: "moveFleet", polityId: pid, fleetId: f.id, toLon: lon, toLat: lat })
               : NavyStore.order({ kind: "disembark", polityId: pid, fleetId: f.id, toLon: lon, toLat: lat });
           void crown.submit(o, pick === "move" ? "orderGiven" : "armyArrived").then((r) => {
+            if (!r.ok && (r.reason as string) === "openSea") {
+              crown.say(OPEN_SEA_TEXT, "vermilion", 5200);
+              navy.openSeaBlock = true;
+              navy.bump();
+              window.setTimeout(() => {
+                navy.openSeaBlock = false;
+                navy.bump();
+              }, 5300);
+            }
             if (!r.ok && (r.reason as string) === "closedSea") {
               crown.say(CLOSED_SEA_TEXT, "vermilion", 4200);
               navy.closedSea = true;
@@ -108,9 +110,7 @@ export default function NavyHud({ bus }: { bus: Bus }) {
           navy.select(tapped.id);
           return;
         }
-        if (unitId || crown.selected || crown.camp || crown.colonistFrom || widthKm > CITY_TAP_MAX_KM) return;
-        const sid = nearestOwnCity(bus, pid, lon, lat, Math.max(14, widthKm * 0.012));
-        if (sid && econ.cities.some((c) => c.settlementId === sid)) econ.setCity(sid);
+        // Cities and realms: the map-click router (ui/hud/mapClick.ts, run by CivCard).
       }),
     ];
     (window as unknown as { __topkingsCity?: (sid?: number) => number }).__topkingsCity = (sid?: number) => {
@@ -190,6 +190,11 @@ function FleetCard({ bus, navy, f }: { bus: Bus; navy: NavyStore; f: FleetView }
   const room = Math.max(0, f.stockCap - held);
   const step = (g: number) => Math.max(1, Math.min(room, Math.round(Math.max(5, (port?.stock[g] ?? 0) * 0.25))));
   const hullPct = f.hull / Math.max(1, f.hullMax);
+  const coastal = f.ships.some((s) => s.kind === "barcoRemo");
+  const near = navy
+    .mine()
+    .filter((g) => g.id !== f.id && km(f.lon, f.lat, g.lon, g.lat) <= MERGE_KM)
+    .slice(0, 2);
   return (
     <section className={styles.card} role="dialog" aria-label={`Frota: ${f.name}`} data-tier={f.attrition.tier}>
       <span className={styles.waves} aria-hidden />
@@ -248,6 +253,22 @@ function FleetCard({ bus, navy, f }: { bus: Bus; navy: NavyStore; f: FleetView }
               </Tip>
               <AttrBar tier={p < 0.3 ? "red" : p < 0.6 ? "yellow" : "green"} fill={p} label={`Casco ${Math.round(p * 100)}%`} />
               <small>{fmtNum(s.hull)}</small>
+              {f.ships.length > 1 && (
+                <Tip text="Separar este navio numa frota nova, no mesmo lugar. Útil para deixar um [[barco-remo|Barco a Remo]] na costa e levar o resto ao mar aberto.">
+                  <button
+                    type="button"
+                    className={styles.mini}
+                    aria-label={`Separar ${s.label}`}
+                    onClick={() =>
+                      void send({ kind: "splitFleet", fleetId: f.id, shipIds: [s.id] }, "orderGiven").then((r) => {
+                        if (r.ok) crown.say(`${s.label} forma uma frota nova.`, "gold", 2200);
+                      })
+                    }
+                  >
+                    ⇱
+                  </button>
+                </Tip>
+              )}
               <button
                 type="button"
                 className={styles.mini}
@@ -269,6 +290,37 @@ function FleetCard({ bus, navy, f }: { bus: Bus; navy: NavyStore; f: FleetView }
           );
         })}
       </ul>
+
+      {coastal && (
+        <Tip block text="O [[barco-remo|Barco a Remo]] só navega pela costa e sobe rios. Com ele, a frota inteira fica presa à costa: ordens para o mar aberto são recusadas. Separe o barco (⇱) para cruzar o mar.">
+          <p className={styles.coastNote} data-alert={navy.openSeaBlock || undefined} role={navy.openSeaBlock ? "alert" : undefined}>
+            〰 {navy.openSeaBlock ? "Só pela costa: o Barco a Remo não entra em mar aberto." : "Só pela costa: há Barco a Remo nesta frota."}
+          </p>
+        </Tip>
+      )}
+
+      {near.length > 0 && (
+        <div className={styles.row}>
+          {near.map((g) => (
+            <Tip key={g.id} text={`Juntar a ${f.name} à ${g.name} (a até ${MERGE_KM} km). Navios, tropas e estoque passam para ela. Um [[barco-remo|Barco a Remo]] prende a frota toda à costa.`}>
+              <button
+                type="button"
+                className={styles.pill}
+                onClick={() =>
+                  void send({ kind: "mergeFleets", fleetId: f.id, intoFleetId: g.id }, "seal").then((r) => {
+                    if (r.ok) {
+                      navy.select(g.id);
+                      crown.say(`As frotas se juntam na ${g.name}.`, "gold", 2200);
+                    } else if ((r.reason as string) === "limit") crown.say("Navios demais para uma frota só.", "vermilion", 2600);
+                  })
+                }
+              >
+                ⚓ Juntar à {g.name}
+              </button>
+            </Tip>
+          ))}
+        </div>
+      )}
 
       {navy.closedSea && (
         <Tip block text="A [[zona-maritima|zona marítima]] de um reino (mar a até ~60 km da costa dele) fecha-se aos seus navios sem guerra, aliança, fronteiras abertas ou [[portos-compartilhados|portos compartilhados]].">
@@ -367,3 +419,4 @@ function FleetCard({ bus, navy, f }: { bus: Bus; navy: NavyStore; f: FleetView }
     </section>
   );
 }
+

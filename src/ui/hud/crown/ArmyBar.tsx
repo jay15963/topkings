@@ -21,6 +21,8 @@ import CampBar from "./CampBar";
 import styles from "./ArmyBar.module.css";
 import { SupplyLine } from "./m3/DepthBits";
 import EmbarkButton from "../navy/EmbarkButton";
+import { Tip } from "../codex/Tip";
+import { ArmyUnits, colonoOf } from "./WarSheets";
 
 export interface ArmyBarProps {
   bus: Bus;
@@ -193,6 +195,7 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
   const expanded = store.expanded;
   const pid = store.player;
   const confirmDisband = armedFor === a.id;
+  const colono = colonoOf(a);
 
   const posture = (q: Posture) => {
     haptic(8);
@@ -331,6 +334,7 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
               {confirmDisband ? "Confirmar" : "Dissolver"}
             </button>
           </div>
+          <ArmyUnits bus={bus} store={store} army={a} />
         </section>
       )}
 
@@ -374,11 +378,23 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
             <path d="M-6 3 L0 -4 L6 3" fill="none" stroke="#f6d98a" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
-        <button type="button" className={styles.iconBtn} aria-label="Soltar a hoste (Esc)" onClick={() => store.deselect()}>
-          <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
-            <path d="M-5 -5 L5 5 M5 -5 L-5 5" stroke="#f6d98a" strokeWidth={2} strokeLinecap="round" />
-          </svg>
-        </button>
+        <Tip title="Desselecionar (Esc)" text="Solta a unidade. Também: clique de novo nela, botão direito no mapa ou Esc. Veja [[desselecionar]].">
+          <button
+            type="button"
+            className={styles.iconBtn}
+            data-close
+            aria-label="Desselecionar (Esc)"
+            onClick={() => {
+              bus.emit("sfx", { name: "close" });
+              haptic(6);
+              store.deselect();
+            }}
+          >
+            <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
+              <path d="M-5 -5 L5 5 M5 -5 L-5 5" stroke="#f6d98a" strokeWidth={2} strokeLinecap="round" />
+            </svg>
+          </button>
+        </Tip>
       </div>
 
       <div className={styles.bar} style={{ pointerEvents: "auto" }} role="toolbar" aria-label="Ordens">
@@ -407,6 +423,21 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
           </svg>
           Acampar
         </button>
+        {!expanded && colono && (
+          <button
+            type="button"
+            className={styles.order}
+            data-gold
+            disabled={locked}
+            title={colono.coastal === undefined ? "Fundar uma aldeia aqui" : colono.coastal ? "Fundar aqui · com mar" : "Fundar aqui · sem mar"}
+            onClick={() => void store.submit({ kind: "colonize", polityId: pid, armyId: a.id, unitId: colono.id } as unknown as Parameters<CrownStore["submit"]>[0], "colonists")}
+          >
+            <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
+              <path d="M-8 8 L-8 -1 L0 -8 L8 -1 L8 8 Z M-3 8 L-3 2 L3 2 L3 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+            </svg>
+            Colonizar
+          </button>
+        )}
         <button type="button" className={styles.ok} disabled={!pv || locked} data-ready={(pv && !locked) || undefined} onClick={ok}>
           OK
         </button>

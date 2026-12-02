@@ -821,6 +821,8 @@ export function isOpenSeaCell(cell: number): boolean {
 /** Per ship kind route options (GDD §6c): the Barco a Remo keeps to the coast and may go up rivers; the Nau wears less offshore. */
 export function shipRouteOpts(ship: string): Pick<SeaRouteOpts, "river" | "coastOnly" | "openSeaWeight"> {
   if (ship === "barcoRemo") return { river: true, coastOnly: true };
+  // A mixed fleet with a Barco a Remo: held to the coast like the boat, but no rivers (the big hulls can't go up).
+  if (ship === "coastal") return { coastOnly: true };
   if (ship === "nauVela") return { openSeaWeight: W_OPEN_NAU };
   return {};
 }
@@ -833,13 +835,24 @@ export function navyPathHooks(
   router: SeaRouter,
   townCell: (sid: number) => number,
 ): {
-  seaPath(polity: number, ship: string, lon0: number, lat0: number, lon1: number, lat1: number): { lon: number[]; lat: number[] } | "closedSea" | null;
+  seaPath(polity: number, ship: string, lon0: number, lat0: number, lon1: number, lat1: number): { lon: number[]; lat: number[] } | "closedSea" | "openSea" | null;
   hasSeaAccess(settlement: number, river: boolean): boolean;
 } {
   return {
     seaPath(polity, ship, lon0, lat0, lon1, lat1) {
-      const r = router.route({ lon: lon0, lat: lat0 }, { lon: lon1, lat: lat1 }, { polity, ...shipRouteOpts(ship) });
-      if (!r.ok) return r.reason === "closedSea" ? "closedSea" : null;
+      const opts = shipRouteOpts(ship);
+      // A destination out in the open sea is refused outright (the router would quietly snap it to the coast).
+      if (opts.coastOnly && router.isOpenSea(simCellOf(lon1, lat1))) return "openSea";
+      const r = router.route({ lon: lon0, lat: lat0 }, { lon: lon1, lat: lat1 }, { polity, ...opts });
+      if (!r.ok) {
+        if (r.reason === "closedSea") return "closedSea";
+        // Coast-bound fleet (Barco a Remo): if the same trip works offshore, say why it was refused.
+        if (opts.coastOnly) {
+          const off = router.route({ lon: lon0, lat: lat0 }, { lon: lon1, lat: lat1 }, { polity, river: opts.river });
+          if (off.ok) return "openSea";
+        }
+        return null;
+      }
       const lon: number[] = [];
       const lat: number[] = [];
       // Hops of ≤ HOP_KM (navy-core samples wear and sight at the fleet's position).

@@ -24,6 +24,7 @@ import {
   type PeaceTerms,
   type ProdigyKind,
   type SiegeInfo,
+  type ArmyInfo,
   type WarInfo,
 } from "@/game/sim/types";
 import Flag from "../flags/Flag";
@@ -564,18 +565,11 @@ const kmBetween = (a: { lon: number; lat: number }, b: { lon: number; lat: numbe
 };
 
 /**
- * M5 actions for the selected army (GDD §6c): its units (healthy / wounded bars) with "Dissolver",
- * "Separar" (pick units → new army), "Juntar" (with a host of ours within 40 km), "Colonizar" (colono
- * unit, land/sea icon), the attrition bar with its reasons, and the closed-border warning when the sim
- * refuses a move with `closedBorder`. Mounted next to the ArmyBar by EconHud.
+ * M5 closed-border warning (GDD §6c): shown when the sim refuses a move with `closedBorder`. Mounted by
+ * EconHud. The selected army's units and their actions live inside the ArmyBar panel (`ArmyUnits`), so
+ * the bottom-left column is one stack and nothing covers the order bar.
  */
-export function ArmyActions({ bus, store }: Props) {
-  useCrownData(store);
-  useCrownView(store);
-  const [picked, setPicked] = useState<{ army: number; ids: number[] }>({ army: 0, ids: [] });
-  const pick = picked.army === store.selected ? picked.ids : [];
-  const setPick = (f: number[] | ((p: number[]) => number[])) => setPicked({ army: store.selected, ids: typeof f === "function" ? f(pick) : f });
-  const [armed, setArmed] = useState(0);
+export function ArmyActions({ bus }: Props) {
   const [border, setBorder] = useState(false);
   useEffect(() => {
     let t = 0;
@@ -590,10 +584,8 @@ export function ArmyActions({ bus, store }: Props) {
       window.clearTimeout(t);
     };
   }, [bus]);
-
-  const a = store.selected ? store.army(store.selected) : undefined;
-  const pid = store.player;
-  const warn = border && (
+  if (!border) return null;
+  return (
     <div className={styles.borderWarn} role="alert">
       <svg viewBox="-12 -12 24 24" width="22" height="22" aria-hidden>
         <path d="M-9 9 L-9 -3 L-4 -8 M9 9 L9 -3 L4 -8 M-6 0 L6 0" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
@@ -605,7 +597,25 @@ export function ArmyActions({ bus, store }: Props) {
       </span>
     </div>
   );
-  if (!a || a.polityId !== pid) return warn || null;
+}
+
+/** Colonizar on the order bar (folded panel): the selected army's colono unit, if any. */
+export function colonoOf(a: unknown): { id: number; coastal?: boolean } | undefined {
+  return unitsOf(a).find((u) => u.kind === "colono");
+}
+
+/**
+ * M5 units of the selected army (GDD §6c), a section of the ArmyBar panel: its units (healthy /
+ * wounded bars) with "Dissolver", "Separar" (pick units → new army), "Juntar" (with a host of ours
+ * within 40 km), "Colonizar" (colono unit, land/sea icon) and the attrition line with its reasons.
+ */
+export function ArmyUnits({ bus, store, army: a }: Props & { army: ArmyInfo }) {
+  const [picked, setPicked] = useState<{ army: number; ids: number[] }>({ army: 0, ids: [] });
+  const pick = picked.army === a.id ? picked.ids : [];
+  const setPick = (f: number[] | ((p: number[]) => number[])) => setPicked({ army: a.id, ids: typeof f === "function" ? f(pick) : f });
+  const [armed, setArmed] = useState(0);
+  const pid = store.player;
+  if (a.polityId !== pid) return null;
   const units = unitsOf(a);
   const att = attritionOf(a);
   const near = store.own().filter((o) => o.id !== a.id && kmBetween(o, a) < 40);
@@ -620,81 +630,78 @@ export function ArmyActions({ bus, store }: Props) {
   };
 
   return (
-    <>
-      {warn}
-      <section className={styles.armyActs} aria-label={`Unidades de ${a.name}`}>
-        <header className={styles.actsHead}>
-          <b>{a.name}</b>
-          {att && (
-            <span className={styles.attr} data-tier={att.tier} title={att.reasons.map((r) => REASON_TEXT[r] ?? r).join("; ") || TIER_TEXT[att.tier]}>
-              <i />
-              {TIER_TEXT[att.tier]}
-              {att.reasons.length > 0 && <small> · {att.reasons.map((r) => REASON_TEXT[r] ?? r).join(", ")}</small>}
-            </span>
-          )}
-        </header>
-        {units.length === 0 ? (
-          <p className={styles.actsEmpty}>{fmtK(a.men)} homens · as unidades aparecem quando a cidade as constrói.</p>
-        ) : (
-          <ul className={styles.units}>
-            {units.map((u, i) => (
-              <li key={u.id} className={styles.unit} data-picked={pick.includes(u.id) || undefined} style={{ animationDelay: `${0.04 * i}s` }}>
-                <button type="button" className={styles.unitPick} aria-pressed={pick.includes(u.id)} onClick={() => toggle(u.id)} title="Marcar para separar">
-                  <span className={styles.unitName}>
-                    {u.domain === "sea" ? "⚓ " : ""}
-                    {UNIT_LABEL[u.kind] ?? u.kind}
-                    {u.kind === "colono" && u.coastal !== undefined && <em className={styles.coast}>{u.coastal ? "litoral" : "interior"}</em>}
-                  </span>
-                  <span className={styles.menBar} title={`${fmtK(u.men)} sãos · ${fmtK(u.wounded)} feridos · ${fmtK(Math.max(0, u.maxMen - u.men - u.wounded))} mortos`}>
-                    <i style={{ width: `${(u.men / u.maxMen) * 100}%` }} />
-                    <i data-w style={{ width: `${(u.wounded / u.maxMen) * 100}%` }} />
-                  </span>
-                  <small>{fmtK(u.men)}{u.wounded > 0 ? ` +${fmtK(u.wounded)} feridos` : ""}</small>
-                </button>
-                <button
-                  type="button"
-                  className={styles.unitX}
-                  data-armed={armed === u.id || undefined}
-                  aria-label={`Dissolver ${UNIT_LABEL[u.kind] ?? u.kind}`}
-                  title={armed === u.id ? "Confirmar: os homens voltam para casa" : "Dissolver unidade"}
-                  onClick={() => {
-                    if (armed !== u.id) {
-                      setArmed(u.id);
-                      bus.emit("sfx", { name: "tick" });
-                      return;
-                    }
-                    setArmed(0);
-                    void send({ kind: "disbandUnit", unitId: u.id }, "close");
-                  }}
-                >
-                  {armed === u.id ? "✓" : "✕"}
-                </button>
-              </li>
-            ))}
-          </ul>
+    <section className={styles.armyActs} aria-label={`Unidades de ${a.name}`}>
+      <header className={styles.actsHead}>
+        <b>Unidades</b>
+        {att && (
+          <span className={styles.attr} data-tier={att.tier} title={att.reasons.map((r) => REASON_TEXT[r] ?? r).join("; ") || TIER_TEXT[att.tier]}>
+            <i />
+            {TIER_TEXT[att.tier]}
+            {att.reasons.length > 0 && <small> · {att.reasons.map((r) => REASON_TEXT[r] ?? r).join(", ")}</small>}
+          </span>
         )}
-        <div className={styles.actsRow}>
-          <button
-            type="button"
-            className={styles.actBtn}
-            disabled={pick.length === 0 || pick.length >= units.length}
-            title={pick.length === 0 ? "Marque as unidades que formam o novo exército" : undefined}
-            onClick={() => void send({ kind: "splitArmy", armyId: a.id, unitIds: pick }, "armyRaised").then((r) => r.ok && setPick([]))}
-          >
-            Separar{pick.length ? ` (${pick.length})` : ""}
-          </button>
-          {near.slice(0, 2).map((o) => (
-            <button key={o.id} type="button" className={styles.actBtn} onClick={() => void send({ kind: "mergeArmies", armyId: o.id, intoArmyId: a.id }, "orderGiven")}>
-              Juntar com {o.name}
-            </button>
+      </header>
+      {units.length === 0 ? (
+        <p className={styles.actsEmpty}>{fmtK(a.men)} homens · as unidades aparecem quando a cidade as constrói.</p>
+      ) : (
+        <ul className={styles.units}>
+          {units.map((u, i) => (
+            <li key={u.id} className={styles.unit} data-picked={pick.includes(u.id) || undefined} style={{ animationDelay: `${0.04 * i}s` }}>
+              <button type="button" className={styles.unitPick} aria-pressed={pick.includes(u.id)} onClick={() => toggle(u.id)} title="Marcar para separar">
+                <span className={styles.unitName}>
+                  {u.domain === "sea" ? "⚓ " : ""}
+                  {UNIT_LABEL[u.kind] ?? u.kind}
+                  {u.kind === "colono" && u.coastal !== undefined && <em className={styles.coast}>{u.coastal ? "litoral" : "interior"}</em>}
+                </span>
+                <span className={styles.menBar} title={`${fmtK(u.men)} sãos · ${fmtK(u.wounded)} feridos · ${fmtK(Math.max(0, u.maxMen - u.men - u.wounded))} mortos`}>
+                  <i style={{ width: `${(u.men / u.maxMen) * 100}%` }} />
+                  <i data-w style={{ width: `${(u.wounded / u.maxMen) * 100}%` }} />
+                </span>
+                <small>{fmtK(u.men)}{u.wounded > 0 ? ` +${fmtK(u.wounded)} feridos` : ""}</small>
+              </button>
+              <button
+                type="button"
+                className={styles.unitX}
+                data-armed={armed === u.id || undefined}
+                aria-label={`Dissolver ${UNIT_LABEL[u.kind] ?? u.kind}`}
+                title={armed === u.id ? "Confirmar: os homens voltam para casa" : "Dissolver unidade"}
+                onClick={() => {
+                  if (armed !== u.id) {
+                    setArmed(u.id);
+                    bus.emit("sfx", { name: "tick" });
+                    return;
+                  }
+                  setArmed(0);
+                  void send({ kind: "disbandUnit", unitId: u.id }, "close");
+                }}
+              >
+                {armed === u.id ? "✓" : "✕"}
+              </button>
+            </li>
           ))}
-          {colono && (
-            <button type="button" className={styles.actBtn} data-gold onClick={() => void send({ kind: "colonize", armyId: a.id, unitId: colono.id }, "colonists")}>
-              Colonizar aqui {colono.coastal === undefined ? "" : colono.coastal ? "· com mar" : "· sem mar"}
-            </button>
-          )}
-        </div>
-      </section>
-    </>
+        </ul>
+      )}
+      <div className={styles.actsRow}>
+        <button
+          type="button"
+          className={styles.actBtn}
+          disabled={pick.length === 0 || pick.length >= units.length}
+          title={pick.length === 0 ? "Marque as unidades que formam o novo exército" : undefined}
+          onClick={() => void send({ kind: "splitArmy", armyId: a.id, unitIds: pick }, "armyRaised").then((r) => r.ok && setPick([]))}
+        >
+          Separar{pick.length ? ` (${pick.length})` : ""}
+        </button>
+        {near.slice(0, 2).map((o) => (
+          <button key={o.id} type="button" className={styles.actBtn} onClick={() => void send({ kind: "mergeArmies", armyId: o.id, intoArmyId: a.id }, "orderGiven")}>
+            Juntar com {o.name}
+          </button>
+        ))}
+        {colono && (
+          <button type="button" className={styles.actBtn} data-gold onClick={() => void send({ kind: "colonize", armyId: a.id, unitId: colono.id }, "colonists")}>
+            Colonizar aqui {colono.coastal === undefined ? "" : colono.coastal ? "· com mar" : "· sem mar"}
+          </button>
+        )}
+      </div>
+    </section>
   );
 }

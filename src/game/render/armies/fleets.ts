@@ -274,13 +274,15 @@ interface NavyUi {
   selected?: number;
   pick?: string;
   closedSea?: boolean;
+  openSeaBlock?: boolean;
 }
 function navyUi(): NavyUi | null {
   if (typeof window === "undefined") return null;
   return (window as unknown as { __topkingsNavy?: NavyUi }).__topkingsNavy ?? null;
 }
 
-const CLOSED_SEA_RE = /mar fechado|zona mar[ií]tima|closedSea/i;
+const CLOSED_SEA_RE = /mar fechado|zona mar[ií]tima|closedSea|fronteira fechada|mar aberto/i;
+const OPEN_SEA_NOTE = "Só pela costa: o Barco a Remo não entra em mar aberto";
 const CLOSED_SEA_NOTE = "Mar fechado: é preciso guerra, aliança, fronteiras abertas ou portos compartilhados";
 
 /** Dev only: `?navyfake=1` sails a few demo fleets (all kinds, every supply/attrition tier) until navy-core lands. */
@@ -820,7 +822,7 @@ export class FleetLayer {
     ov.setFleetTip(key, title, rows, r.sx, r.sy - 30 - Math.min(40, r.footPx));
   }
 
-  /** "Mar fechado" note that follows the cursor while the route preview was refused for a closed sea. */
+  /** "Mar fechado" / "Só pela costa" note that follows the cursor while the route preview was refused for a closed sea. */
   private cursorNote(): void {
     const ov = this.ov;
     if (!ov) return;
@@ -828,6 +830,7 @@ export class FleetLayer {
     const m = ov.mouse;
     if (p && !p.ok && p.reason && CLOSED_SEA_RE.test(p.reason) && Number.isFinite(m.x)) ov.setCursorNote(p.reason.length < 90 ? p.reason : CLOSED_SEA_NOTE, m.x, m.y);
     else if (navyUi()?.closedSea && Number.isFinite(m.x)) ov.setCursorNote(CLOSED_SEA_NOTE, m.x, m.y);
+    else if (navyUi()?.openSeaBlock && Number.isFinite(m.x)) ov.setCursorNote(OPEN_SEA_NOTE, m.x, m.y);
     else ov.setCursorNote("", 0, 0);
   }
 

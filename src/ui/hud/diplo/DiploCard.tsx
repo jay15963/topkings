@@ -5,11 +5,16 @@
  * name, power ranking, the relation (−100..100) as a balance, the treaties (compartilhar mapas,
  * fronteiras abertas, aliança, portos) with propose / break, "Melhorar relações", and war: declare
  * (two-tap seal; our allies are called and must accept, as in a defensive war), call allies, peace.
- * Opened by clicking a foreign realm on the map, a ranking row, or `openDiplomacy(id)`.
+ * Opened by clicking a foreign realm on the map, a ranking row, or `openDiplomacy(id)`. While the
+ * player rules a realm this is the ONLY card of a foreign realm, so it also carries the essentials
+ * of the old civ card: capital, people and tongue, lands, "Ir à capital" and "Crônica".
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Bus } from "@/game/core/bus";
-import { ORDER_COST, PEACE_TERMS_LABEL, POLITY_STAGE_LABEL, type PeaceTerms, type PolityId } from "@/game/sim/types";
+import type { SimClient } from "@/game/sim/SimClient";
+import { ORDER_COST, PEACE_TERMS_LABEL, POLITY_STAGE_LABEL, type PeaceTerms, type PolityDetail, type PolityId } from "@/game/sim/types";
+import { areaKm2, fmtArea } from "../CivCard";
+import { CITY_FLY_WIDTH_KM } from "../fly";
 import Flag from "../flags/Flag";
 import { haptic } from "../hudStore";
 import { attachSimHud, fmtPeople, useSimWorld } from "../simHud";
@@ -32,13 +37,31 @@ function relationWord(v: number): string {
   return "Inimiga";
 }
 
-export default function DiploCard({ bus, crown, m5 }: { bus: Bus; crown: CrownStore; m5: M5Store }) {
+export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: CrownStore; m5: M5Store; sim?: SimClient }) {
   useM5(m5);
   useCrownData(crown);
   const hud = useMemo(() => attachSimHud(bus), [bus]);
   useSimWorld(hud);
   const [armed, setArmed] = useState<string>("");
+  const [detail, setDetail] = useState<PolityDetail | null>(null);
   const id = m5.diploId;
+
+  // Capital, culture and chronicle of the realm (sim.query "polity"), refreshed while open.
+  useEffect(() => {
+    if (!id || !sim) return;
+    let alive = true;
+    const load = () =>
+      void sim.query({ kind: "polity", id }).then((r) => {
+        if (alive && r.kind === "polity") setDetail(r.detail && r.detail.polity.id === id ? r.detail : null);
+      });
+    load();
+    const iv = window.setInterval(load, 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(iv);
+    };
+  }, [id, sim]);
+
   const p = id ? hud.polity(id) : undefined;
   const pid = crown.player;
   if (!id || !p || !pid) return null;
@@ -69,6 +92,9 @@ export default function DiploCard({ bus, crown, m5 }: { bus: Bus; crown: CrownSt
   };
 
   const pct = (rel.value + 100) / 2;
+  const d = detail?.polity.id === id ? detail : null;
+  const capital = d?.cities.find((c) => c.id === p.capitalId)?.name ?? d?.cities[0]?.name ?? "";
+  const people = [d?.culture?.name, d?.language ? `fala ${d.language.name}` : ""].filter(Boolean).join(" · ");
   return (
     <section className={styles.card} role="dialog" aria-label={`Diplomacia com ${known ? p.name : "reino desconhecido"}`}>
       <header className={styles.head}>
@@ -96,6 +122,43 @@ export default function DiploCard({ bus, crown, m5 }: { bus: Bus; crown: CrownSt
       </header>
 
       <div className={styles.body}>
+        {known && (
+          <div className={styles.facts}>
+            <dl className={styles.factList}>
+              <div>
+                <dt>Capital</dt>
+                <dd>{capital || (isBand ? "acampamento" : "—")}</dd>
+              </div>
+              <div>
+                <dt>Povo</dt>
+                <dd>{people || "—"}</dd>
+              </div>
+              <div>
+                <dt>Terras</dt>
+                <dd>{p.area > 0 ? fmtArea(areaKm2(p.area, p.capitalLat)) : "errantes"}</dd>
+              </div>
+            </dl>
+            <div className={styles.factActions}>
+              <button type="button" className={styles.ink} onClick={() => bus.emit("flyTo", { lon: p.capitalLon, lat: p.capitalLat, widthKm: CITY_FLY_WIDTH_KM })}>
+                <span className={styles.btnLine}>
+                  <svg viewBox="-12 -12 24 24" width="14" height="14" aria-hidden>
+                    <path d="M-8 7 C-4 6 2 1 7 -7" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" />
+                    <path d="M2 -7 L7 -7 L7 -2" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  {p.capitalId ? "Ir à capital" : "Ir até lá"}
+                </span>
+              </button>
+              <button type="button" className={styles.ink} onClick={() => bus.emit("chronicleToggle", { open: true, eventId: d?.eventIds[0] })}>
+                <span className={styles.btnLine}>
+                  <svg viewBox="-12 -12 24 24" width="14" height="14" aria-hidden>
+                    <path d="M0 -6 C-3 -8 -6.6 -8 -9 -7 L-9 7 C-6.6 6 -3 6 0 8 C3 6 6.6 6 9 7 L9 -7 C6.6 -8 3 -8 0 -6 Z M0 -6 L0 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+                  </svg>
+                  Crônica
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
         <div className={styles.relation}>
           <span className={styles.relLabel}>
             <Term id="relacoes">Relação</Term>

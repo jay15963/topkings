@@ -126,6 +126,8 @@ export class SocietyEngine {
   alive: Polity[] = [];
   readonly setl: Settlement[] = [];
   private readonly setlById = new Map<number, Settlement>();
+  /** Bumped when a settlement is founded or a band settles (the economy rescans for new cities when it changes; the rescan is idempotent, so it is not saved). */
+  setlRev = 0;
   readonly cultures: Culture[] = [];
   private readonly cultureById = new Map<number, Culture>();
   readonly langs: LangRec[] = [];
@@ -905,6 +907,7 @@ export class SocietyEngine {
     s.stage = this.stageForPop(pop, 0);
     if (mobile) s.stage = 0;
     this.setl.push(s);
+    this.setlRev++;
     this.mobileDirty = true;
     this.emitDirty = true;
     this.setlById.set(id, s);
@@ -1604,6 +1607,7 @@ export class SocietyEngine {
         // Settle the band where the land is good (or when it is simply too many to keep moving).
         if (s.mobile && !s.trek && day - s.founded >= T.BAND_SETTLE_MIN_YEARS * DAYS_PER_YEAR && ((s.pop >= T.BAND_SETTLE_POP && g.fertility[s.cell] >= T.BAND_SETTLE_FERT) || s.pop >= T.BAND_SETTLE_POP * 1.7)) {
           s.mobile = false;
+          this.setlRev++;
           this.mobileDirty = true;
           s.style = this.styleAt(s.cell, false);
           s.stage = this.stageForPop(s.pop, 0);
@@ -2925,6 +2929,7 @@ export class SocietyEngine {
         this.cultureField[c] = cult.id;
       }
       s.mobile = false;
+      this.setlRev++;
       s.trek = 0;
       s.style = this.styleAt(s.cell, false);
       s.stage = this.stageForPop(s.pop, 0);
@@ -3843,6 +3848,7 @@ export class SocietyEngine {
       if (!s.alive) continue;
       if (s.mobile) {
         s.mobile = false;
+        this.setlRev++;
         s.trek = 0;
         s.style = this.styleAt(s.cell, false);
       }

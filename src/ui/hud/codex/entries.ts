@@ -193,7 +193,16 @@ const HAND: CodexEntry[] = [
     title: "Câmera e zoom",
     category: "tempo",
     body:
-      "Arraste para mover, roda do mouse para o zoom. Cidades e construções têm tamanho fixo no mundo; só a vegetação muda com o zoom. Clicar num aviso, numa unidade ou num reino faz a câmera voar até lá.",
+      "Arraste para mover, roda do mouse para o zoom. Cidades e construções têm tamanho fixo no mundo; só a vegetação muda com o zoom. Clicar num aviso, numa unidade ou num reino faz a câmera voar até lá. O que um clique no mapa abre está em [[clicar-no-mapa|Clicar no mapa]].",
+  },
+  {
+    id: "clicar-no-mapa",
+    title: "Clicar no mapa",
+    category: "tempo",
+    summary: "Na cidade abre a janela da cidade; no território, o cartão do reino. Uma janela por vez.",
+    body:
+      "Um clique no mapa abre **uma** janela só.\n\n• **Na sua cidade** (ou bem perto dela): a **janela da cidade**, com lotes, celeiro, construir unidades e foco.\n\n• **No seu território**, longe das cidades: o **cartão do seu reino**, com a lista de cidades, exércitos e vizinhos. Clicar numa cidade dessa lista, ou em **Construir unidades**, abre a janela da cidade.\n\n• **Num reino estrangeiro** (no território ou numa cidade dele): o [[cartao-diplomatico|cartão diplomático]], com capital, povo, terras, relação, tratados e guerra.\n\n• **No mar ou em terra de ninguém**: fecha o que estiver aberto.\n\nCom uma unidade ou frota selecionada, o clique é uma ordem (destino), não abre janelas. Esc fecha.",
+    aliases: ["clique no mapa", "clicar na cidade", "janela da cidade", "cartão do reino"],
   },
   {
     id: "salvar",
@@ -301,7 +310,7 @@ const HAND: CodexEntry[] = [
     category: "mundo",
     summary: "O que ninguém do seu reino viu fica coberto de nuvens.",
     body:
-      "O mundo que você ainda não conhece fica sob um mar de nuvens. Suas [[unidades]] revelam o terreno em volta; o [[explorador|Explorador]] enxerga muito mais longe. Um [[tratados|tratado]] ou uma guerra com um reino revela todo o território dele, e o tratado de [[compartilhar-mapas|compartilhar mapas]] troca o que cada um conhece.\n\nReinos não descobertos não aparecem nas listas; no [[ranking]] surgem como \"?\" e \"Desconhecida\".",
+      "O mundo que você ainda não conhece fica sob um mar de nuvens. Suas [[unidades]] revelam o terreno em volta; o [[explorador|Explorador]] enxerga muito mais longe. Um [[tratados|tratado]] ou uma guerra com um reino revela todo o território dele, e o tratado de [[compartilhar-mapas|compartilhar mapas]] troca o que cada um conhece.\n\nAo nascer, seu povo já conhece os reinos e bandos que enxerga em volta de casa. Bandos errantes, que não têm território, são descobertos quando suas unidades os veem ou quando passam perto das suas terras.\n\nReinos não descobertos não aparecem nas listas; no [[ranking]] surgem como \"?\" e \"Desconhecida\".",
     aliases: ["névoa", "nuvens", "descoberto"],
   },
 
@@ -398,7 +407,7 @@ const HAND: CodexEntry[] = [
     category: "reino",
     summary: "Acampamento 200 → Aldeia 1 mil → Vila 5 mil → Cidade 20 mil → Grande Cidade 80 mil.",
     body:
-      "Acampamento (200), Aldeia (1 mil), Vila (5 mil), Cidade (20 mil) e Grande Cidade (80 mil). Crescem conforme a comida da área em volta e o [[padrao-de-vida|padrão de vida]]. Cada um tem [[lotes]], um [[celeiro]], uma [[feiras|Feira]] e um limite de [[suprimento]]. Clique numa cidade para abrir a **janela da cidade** com tudo: informações, lotes, camadas, celeiro, construir unidades e foco.",
+      "Acampamento (200), Aldeia (1 mil), Vila (5 mil), Cidade (20 mil) e Grande Cidade (80 mil). Crescem conforme a comida da área em volta e o [[padrao-de-vida|padrão de vida]]. Cada um tem [[lotes]], um [[celeiro]], uma [[feiras|Feira]] e um limite de [[suprimento]]. Clique numa cidade sua (ou bem perto dela) para abrir a **janela da cidade** com tudo: informações, lotes, camadas, celeiro, construir unidades e foco; clicar no território longe dela abre o cartão do reino ([[clicar-no-mapa|Clicar no mapa]]).",
     aliases: ["cidade", "aldeia", "vila", "assentamento", "janela da cidade"],
   },
   {
@@ -760,7 +769,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Não se entra em território alheio sem fronteiras abertas, aliança ou guerra.",
     body:
-      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. No mar vale a [[zona-maritima|zona marítima]].",
+      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. Se o destino é livre mas o caminho cruza um reino fechado, a rota **contorna** esse reino por fora; se não houver volta, a ordem é recusada com o aviso **fronteira fechada no caminho**. No mar vale a [[zona-maritima|zona marítima]].",
     aliases: ["fronteira fechada", "território"],
   },
 
@@ -797,10 +806,10 @@ const HAND: CodexEntry[] = [
     id: "barco-remo",
     title: "Barco a Remo",
     category: "marinha",
-    summary: "O primeiro barco: explora a costa e os rios e leva pouca gente. Única embarcação de cidades de rio.",
+    summary: "O primeiro barco: explora a costa e os rios e leva pouca gente. Só navega pela costa: não entra em mar aberto.",
     body:
-      "Troncos escavados e remos. Pode ser feito em cidade costeira **ou** de rio com saída para o mar, sem Estaleiro. Barato, ótimo para explorar a costa e levar um [[explorador|Explorador]] ou um [[colono|Colono]]. Casco fraco: em alto mar se desgasta depressa.",
-    aliases: ["barco a remo", "barcos a remo", "barcoRemo", "canoa"],
+      "Troncos escavados e remos. Pode ser feito em cidade costeira **ou** de rio com saída para o mar, sem Estaleiro. Barato, ótimo para explorar a costa e levar um [[explorador|Explorador]] ou um [[colono|Colono]]. Casco fraco e borda baixa: **só navega pela costa** e não entra em [[desgaste-mar|mar aberto]].\n\nNuma [[frota]], um só Barco a Remo **prende a frota inteira à costa**: uma ordem que exija mar aberto é recusada e o cursor avisa **só pela costa**, como no [[zona-maritima|mar fechado]]. Para cruzar o mar, **separe** o barco (botão ⇱ no cartão da frota) e deixe-o na costa. Ao ser lançado, ele só se junta a outros Barcos a Remo.",
+    aliases: ["só pela costa", "barco a remo", "barcos a remo", "barcoRemo", "canoa"],
   },
   {
     id: "barca-carga",
@@ -844,7 +853,7 @@ const HAND: CodexEntry[] = [
     category: "marinha",
     summary: "Um grupo de navios que navega junto; soma combate, transporte e estoque.",
     body:
-      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Selecione-a e clique num ponto do mar: aparece a rota marítima com o tempo de viagem; clique de novo para confirmar. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas no mesmo lugar, **separar** navios e **dissolver** navio por navio.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
+      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Selecione-a e clique num ponto do mar: aparece a rota marítima com o tempo de viagem; clique de novo para confirmar. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas a até 40 km (botão Juntar no cartão), **separar** um navio numa frota nova (⇱) e **dissolver** navio por navio. Se houver um [[barco-remo|Barco a Remo]] na frota, ela toda só navega pela costa.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
     aliases: ["frotas", "esquadra"],
   },
   {
@@ -898,7 +907,7 @@ const HAND: CodexEntry[] = [
     category: "marinha",
     summary: "O mar a até ~60 km da costa de um reino é dele: navios alheios não entram sem guerra, tratado ou aliança.",
     body:
-      "Cada reino tem uma faixa de mar invisível ao longo da sua costa (até **~60 km**). Navios de fora não entram nela, como nas [[fronteiras]] de terra, a não ser em [[guerra]], com [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]] ou [[portos-compartilhados|portos compartilhados]]. Uma rota que cruza águas fechadas é recusada e o cursor avisa **mar fechado**.",
+      "Cada reino tem uma faixa de mar invisível ao longo da sua costa (até **~60 km**). Navios de fora não entram nela, como nas [[fronteiras]] de terra, a não ser em [[guerra]], com [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]] ou [[portos-compartilhados|portos compartilhados]]. Uma rota que cruza águas fechadas é recusada e o cursor avisa **mar fechado**. Do mesmo jeito, uma frota com [[barco-remo|Barco a Remo]] que tente o mar aberto é recusada com o aviso **só pela costa**.",
     aliases: ["zona marítima", "mar fechado", "águas territoriais"],
   },
   {
@@ -981,7 +990,7 @@ const HAND: CodexEntry[] = [
     title: "Cartão diplomático",
     category: "diplomacia",
     body:
-      "Clique num reino para abrir: bandeira, [[relacoes|relação]], [[tratados]] em vigor, [[alianca|aliança]], [[guerra]] e a ação Melhorar relações.",
+      "Clique no território ou numa cidade de outro reino para abrir o cartão dele, o único cartão de um reino estrangeiro: bandeira, nome, estágio, gente, cidades, posição no [[ranking]], capital, povo e língua, terras, os botões **Ir à capital** e **Crônica**, a [[relacoes|relação]], os [[tratados]] em vigor, a [[alianca|aliança]], a [[guerra]] e a ação Melhorar relações. Veja [[clicar-no-mapa|Clicar no mapa]].",
   },
   {
     id: "ranking",

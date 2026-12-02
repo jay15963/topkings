@@ -53,7 +53,7 @@ export interface ShipCost {
 const W = GOOD.madeira;
 const P = GOOD.piche;
 const FALLBACK: Record<ShipKind, Omit<ShipCost, "kind">> = {
-  barcoRemo: { label: "Barco a Remo", blurb: "Casco escavado e remos: explora a costa e sobe rios. Leva pouca gente.", riqueza: 25, mao: 40, goods: [{ good: W, qty: 15 }], days: 20, hull: 40, combat: 0.4, transport: 150, stock: 15, upkeepGoods: [{ good: W, qty: 0.4 }], upkeepRiqueza: 0.5, ideas: ["barcoRemo"], needsShipyard: false, riverOk: true, openSeaWear: 1.6 },
+  barcoRemo: { label: "Barco a Remo", blurb: "Casco escavado e remos: explora a costa e sobe rios. Só pela costa: não entra em mar aberto. Leva pouca gente.", riqueza: 25, mao: 40, goods: [{ good: W, qty: 15 }], days: 20, hull: 40, combat: 0.4, transport: 150, stock: 15, upkeepGoods: [{ good: W, qty: 0.4 }], upkeepRiqueza: 0.5, ideas: ["barcoRemo"], needsShipyard: false, riverOk: true, openSeaWear: 1.6 },
   barcaCarga: { label: "Barca de Carga", blurb: "Bojuda e lenta: muito transporte e muito estoque, quase nada de luta.", riqueza: 45, mao: 60, goods: [{ good: W, qty: 35 }], days: 30, hull: 70, combat: 0.3, transport: 500, stock: 120, upkeepGoods: [{ good: W, qty: 0.8 }], upkeepRiqueza: 1, ideas: ["barcoRemo"], needsShipyard: false, riverOk: false, openSeaWear: 1.3 },
   gale: { label: "Galé", blurb: "Fileiras de remos e um esporão: o navio de guerra da costa.", riqueza: 90, mao: 160, goods: [{ good: W, qty: 60 }, { good: P, qty: 10 }], days: 45, hull: 110, combat: 1, transport: 250, stock: 30, upkeepGoods: [{ good: W, qty: 1.5 }, { good: P, qty: 0.3 }], upkeepRiqueza: 2, ideas: ["gale"], needsShipyard: true, riverOk: false, openSeaWear: 1 },
   galeGrande: { label: "Galé Grande", blurb: "Dois andares de remos e casco reforçado com ferro: guerra pesada.", riqueza: 150, mao: 260, goods: [{ good: W, qty: 100 }, { good: P, qty: 20 }, { good: GOOD.ferro, qty: 10 }], days: 70, hull: 190, combat: 1.7, transport: 400, stock: 50, upkeepGoods: [{ good: W, qty: 2.5 }, { good: P, qty: 0.5 }], upkeepRiqueza: 3.5, ideas: ["gale", "ferro"], needsShipyard: true, riverOk: false, openSeaWear: 1 },
@@ -237,6 +237,8 @@ export class NavyStore {
   pick: "" | "move" | "disembark" = "";
   /** A closed-sea rejection is being shown on the fleet card (cleared after ~4 s). */
   closedSea = false;
+  /** The last order was refused because a Barco a Remo holds the fleet to the coast (cursor note + card warning). */
+  openSeaBlock = false;
   private version = 0;
   private fns = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -404,6 +406,11 @@ export function fleetNear(store: NavyStore, a: ArmyInfo, reachKm = EMBARK_KM): {
 }
 
 export const CLOSED_SEA_TEXT = "Mar fechado: a zona marítima desse reino só se abre com guerra, aliança, fronteiras abertas ou portos compartilhados.";
+
+export const OPEN_SEA_TEXT = "Só pela costa: o Barco a Remo não entra em mar aberto e prende a frota inteira à costa. Escolha um destino pela costa ou separe o barco da frota.";
+
+/** Distance (km) under which two own fleets can be joined (sim PORT_KM). */
+export const MERGE_KM = 40;
 
 export const FLEET_REASON_TEXT: Record<string, string> = {
   openSea: "em alto mar",

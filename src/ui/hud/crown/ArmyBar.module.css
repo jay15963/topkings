@@ -267,6 +267,21 @@
   transform: scale(0.8);
 }
 
+/* Desselecionar: a vermilion ring on hover, the cross turns a quarter. */
+.iconBtn[data-close] svg {
+  transition: transform 0.35s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.iconBtn[data-close]:hover {
+  box-shadow:
+    0 0 0 1.5px #f6d98a,
+    0 0 0 3px #7a1d0e,
+    0 0 12px rgba(194, 56, 31, 0.6),
+    inset 0 2px 3px rgba(255, 255, 255, 0.2);
+}
+.iconBtn[data-close]:hover svg {
+  transform: rotate(90deg);
+}
+
 .chev {
   transition: transform 0.35s cubic-bezier(0.3, 1.5, 0.5, 1);
 }
@@ -344,6 +359,14 @@
     0 0 0 3.5px #4d360f,
     0 0 16px rgba(246, 217, 138, 0.55);
   animation: aim 1.2s ease-in-out infinite;
+}
+
+/* Colonizar on the folded bar (a colono in the army): gold, like the city card's main action. */
+.order[data-gold] {
+  color: #2a1a06;
+  background:
+    radial-gradient(120% 140% at 30% 0%, rgba(255, 246, 214, 0.6), transparent 60%),
+    linear-gradient(180deg, #f6d98a, #d4a94a 60%, #a8792a);
 }
 
 @keyframes aim {

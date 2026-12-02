@@ -506,6 +506,8 @@ export function createEconomy(parts: EconParts = {}) {
   let histDirty = true;
   let mapDirty = true;
   let citiesSentDay = -1000;
+  /** Viewer the last city list was built for: a new ruler (or a fresh realm) gets its cities at once. */
+  let citiesSentFor = 0;
   let scanStamp = 0;
   /** Lowest slot index that may be free (ascending free list without a list). */
   let freeHint = 0;
@@ -717,6 +719,24 @@ export function createEconomy(parts: EconParts = {}) {
     const id = st.sid[slot];
     if (id >= 0 && id < st.slotOf.length) st.slotOf[id] = -1;
     st.sid[slot] = -1;
+  }
+
+  /** Society revision last synced (-1 = scan on the next sync). View of the society, not saved: the scan is idempotent. */
+  let setlRevSeen = -1;
+  /**
+   * New settlements get their slot (and their realm) at once: a city founded, a band settled, a new
+   * civilization's first village. Only adds what is missing, so running it again (or after a load)
+   * changes nothing. Called at the start of each economy day and after every applied order.
+   */
+  function syncSettlements(): void {
+    const d = deps;
+    if (!d || !d.settlementRev) return;
+    const rev = d.settlementRev();
+    if (rev === setlRevSeen) return;
+    setlRevSeen = rev;
+    d.forEachSettlement((s) => {
+      if (slotFor(s.id) < 0) addSlot(s);
+    });
   }
 
   /** Monthly scan (day % 30 === 0): new / gone / transferred settlements (society has no hooks). */
@@ -1562,8 +1582,9 @@ export function createEconomy(parts: EconParts = {}) {
     // Organic trade between Feiras (real flows of the last route months, strongest first).
     for (const f of net.flows()) if (flows.length < 200) flows.push(f);
     let cities: CityEconView[] | null = null;
-    if (r && day - citiesSentDay >= 10) {
+    if (r && (day - citiesSentDay >= 10 || viewer !== citiesSentFor)) {
       citiesSentDay = day;
+      citiesSentFor = viewer;
       cities = [];
       for (let slot = 0; slot < st.n; slot++) {
         if (st.sid[slot] < 0 || st.pol[slot] !== viewer) continue;
@@ -1940,6 +1961,7 @@ export function createEconomy(parts: EconParts = {}) {
       freeHint = 0;
       histDirty = mapDirty = true;
       citiesSentDay = -1000;
+      setlRevSeen = -1;
     },
   };
   // ---- api ----
@@ -1956,6 +1978,7 @@ export function createEconomy(parts: EconParts = {}) {
       const t0 = now();
       lastDay = day;
       const slot = day % ECON_CYCLE_DAYS;
+      syncSettlements();
       if (slot === 0) reconcile(day);
       const d = deps;
       // A new dynasty (logged order: deterministic) gets its full-detail tiers at once, not at the next yearly.
@@ -2038,6 +2061,7 @@ export function createEconomy(parts: EconParts = {}) {
       net.yearly();
       treaties = treaties.filter((t) => t.state === "active" || t.state === "proposed" || lastDay - t.startDay < 360 * 5);
     },
+    syncSettlements,
     onSettlementFounded(id: SettlementId) {
       const s = deps?.settlement(id);
       if (s && slotFor(id) < 0) addSlot(s);

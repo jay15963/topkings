@@ -58,7 +58,7 @@ export interface ShipDef {
 }
 
 export const SHIP_DEFS: Record<ShipKind, ShipDef> = {
-  barcoRemo: { kind: "barcoRemo", label: "Barco a Remo", riqueza: 20, madeira: 12, mao: 60, days: 15, hull: 40, combat: 1, transport: 400, stock: 20, wearCoast: 0.002, wearOpen: 0.03, kmDay: 40, shipyard: false, river: true, woodMonth: 1, riquezaMonth: 0.5, blurb: "Troncos e remos: explora a costa e os rios, leva pouca gente." },
+  barcoRemo: { kind: "barcoRemo", label: "Barco a Remo", riqueza: 20, madeira: 12, mao: 60, days: 15, hull: 40, combat: 1, transport: 400, stock: 20, wearCoast: 0.002, wearOpen: 0.03, kmDay: 40, shipyard: false, river: true, woodMonth: 1, riquezaMonth: 0.5, blurb: "Troncos e remos: explora a costa e os rios, leva pouca gente. Só pela costa: não entra em mar aberto." },
   barcaCarga: { kind: "barcaCarga", label: "Barca de Carga", riqueza: 35, madeira: 25, mao: 80, days: 25, hull: 60, combat: 0.5, transport: 1500, stock: 150, wearCoast: 0.002, wearOpen: 0.025, kmDay: 32, shipyard: false, river: false, woodMonth: 2, riquezaMonth: 1, blurb: "Bojuda e lenta: leva muita gente e muito estoque." },
   gale: { kind: "gale", label: "Galé", riqueza: 70, madeira: 45, mao: 200, days: 40, hull: 120, combat: 4, transport: 800, stock: 40, wearCoast: 0.0015, wearOpen: 0.02, kmDay: 48, shipyard: true, river: false, woodMonth: 3, riquezaMonth: 2, blurb: "Remos em fileira e esporão: a guerra costeira." },
   galeGrande: { kind: "galeGrande", label: "Galé Grande", riqueza: 120, madeira: 80, mao: 320, days: 60, hull: 220, combat: 7, transport: 1200, stock: 60, wearCoast: 0.0015, wearOpen: 0.018, kmDay: 44, shipyard: true, river: false, woodMonth: 5, riquezaMonth: 3, blurb: "Casco reforçado a ferro: a rainha das batalhas no mar." },
@@ -262,7 +262,7 @@ export type NavyOrder =
 
 export const NAVY_ORDER_KINDS: readonly string[] = ["buildShip", "cancelShip", "moveFleet", "stopFleet", "mergeFleets", "splitFleet", "disbandShip", "embark", "disembark", "fleetStock"];
 
-export type NavyReject = "invalid" | "notYours" | "noSuchUnit" | "busy" | "limit" | "noWealth" | "noManpower" | "noGoods" | "unitLocked" | "unreachable" | "closedSea" | "noPort" | "noShipyard" | "tooFar" | "noCapacity" | "notCoastal" | "closedBorder";
+export type NavyReject = "invalid" | "notYours" | "noSuchUnit" | "busy" | "limit" | "noWealth" | "noManpower" | "noGoods" | "unitLocked" | "unreachable" | "closedSea" | "openSea" | "noPort" | "noShipyard" | "tooFar" | "noCapacity" | "notCoastal" | "closedBorder";
 export type NavyResult = { ok: boolean; reason?: NavyReject; createdId?: number };
 
 /** Debug counters for the sim CLI (not state, never saved, never read by the simulation). */
@@ -271,7 +271,7 @@ export const navyStats = { built: 0, sunk: 0, battleDays: 0 };
 /** Injected by the owners of sea paths (navy-path), the economy (econ-navy) and diplomacy. All optional. */
 export interface NavyHooks {
   /** navy-path: sea route (polyline lon/lat) or "closedSea"; null = no route. Default: straight line. */
-  seaPath?(polity: number, ship: ShipKind, lon0: number, lat0: number, lon1: number, lat1: number): { lon: number[]; lat: number[] } | "closedSea" | null;
+  seaPath?(polity: number, ship: ShipKind | "coastal", lon0: number, lat0: number, lon1: number, lat1: number): { lon: number[]; lat: number[] } | "closedSea" | "openSea" | null;
   /** navy-path: the town is a port (coastal, or river town with a sea outlet when `river`). */
   hasSeaAccess?(settlement: number, river: boolean): boolean;
   /** econ-navy: building present (Estaleiro). Default permissive (true). */
@@ -432,10 +432,16 @@ export class NavyEngine {
   }
 
   /** Lead ship kind for routing (a fleet with only Barcos a Remo may use river outlets). */
-  private routeKind(f: FleetRec): ShipKind {
-    let best: ShipKind = "barcoRemo";
-    for (const s of f.ships) if (s.k !== 0) best = SHIP_KINDS[s.k];
-    return best;
+  /** Route mode of a fleet: its biggest hull, but any Barco a Remo holds the whole fleet to the coast (GDD §6c). */
+  private routeKind(f: FleetRec): ShipKind | "coastal" {
+    let remo = false;
+    let best: ShipKind | null = null;
+    for (const s of f.ships) {
+      if (s.k === 0) remo = true;
+      else best = SHIP_KINDS[s.k];
+    }
+    if (!best) return "barcoRemo";
+    return remo ? "coastal" : best;
   }
 
   private friendlyPort(f: FleetRec): number {
@@ -880,9 +886,11 @@ export class NavyEngine {
     const d = shipDefOf(q.k);
     const ship: ShipRec = { id: this.S.nextShipId++, k: q.k, hull: d.hull, home: q.sid };
     navyStats.built++;
-    // Joins an anchored fleet of the realm in this port, else a new fleet.
+    // Joins an anchored fleet of the realm in this port, else a new fleet. Only the same class joins:
+    // a Barco a Remo would hold an offshore fleet to the coast (GDD §6c), so it sails apart.
+    const remo = q.k === 0;
     for (const f of this.S.fleets)
-      if (f.polity === q.polity && f.seg >= f.px.length && !f.foe && f.ships.length < MAX_SHIPS_PER_FLEET && kmBetween(f.lon, f.lat, t.lon, t.lat) <= PORT_KM) {
+      if (f.polity === q.polity && f.seg >= f.px.length && !f.foe && f.ships.length < MAX_SHIPS_PER_FLEET && kmBetween(f.lon, f.lat, t.lon, t.lat) <= PORT_KM && f.ships.every((x) => (x.k === 0) === remo)) {
         f.ships.push(ship);
         h.alert(q.polity, `${d.label} lançado em ${t.name}`, `O navio se juntou à ${f.name}.`, t.lon, t.lat, day);
         return;
@@ -1081,7 +1089,7 @@ export class NavyEngine {
     let lat: number[];
     if (hk.seaPath) {
       const r = hk.seaPath(f.polity, this.routeKind(f), f.lon, f.lat, toLon, toLat);
-      if (r === "closedSea") return "closedSea";
+      if (r === "closedSea" || r === "openSea") return r;
       if (!r || !r.lon.length) return "unreachable";
       lon = r.lon.slice();
       lat = r.lat.slice();

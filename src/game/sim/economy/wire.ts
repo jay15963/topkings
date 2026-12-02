@@ -94,6 +94,7 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
         if (s.alive && !s.mobile) fn(s as EconSettlementView);
       });
     },
+    settlementRev: () => bridge?.settlementRev?.() ?? 0,
     settlement(id) {
       const s = bridge?.raw(id);
       return s && s.alive && !s.mobile ? (s as EconSettlementView) : null;

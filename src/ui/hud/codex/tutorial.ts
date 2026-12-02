@@ -50,7 +50,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Cuide da primeira cidade",
     lead: "Abra a janela da cidade e construa nos lotes.",
     body:
-      "Clique na sua aldeia para abrir a **janela da cidade**. Veja as [[camadas]] e o [[padrao-de-vida|padrão de vida]], o [[celeiro]] e os [[lotes]] livres.\n\nComece pela comida (Fazenda, Pesqueiro) e por materiais (Lenhadores, Pedreira): toda obra pede pedra, madeira e ferramentas. Escolha o [[foco]] **Crescer** no começo.",
+      "Clique na sua aldeia para abrir a **janela da cidade** (ou use **Construir unidades** e a lista de cidades no cartão do reino). Clicar no território, longe da aldeia, abre o cartão do reino: veja [[clicar-no-mapa|Clicar no mapa]]. Veja as [[camadas]] e o [[padrao-de-vida|padrão de vida]], o [[celeiro]] e os [[lotes]] livres.\n\nComece pela comida (Fazenda, Pesqueiro) e por materiais (Lenhadores, Pedreira): toda obra pede pedra, madeira e ferramentas. Escolha o [[foco]] **Crescer** no começo.",
     entry: "assentamentos",
   },
   {
@@ -98,7 +98,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Construa um barco",
     lead: "Porto, Estaleiro e o primeiro navio.",
     body:
-      "Pesquise **Barco a Remo** e abra a janela de uma cidade na costa (ou num rio que desce ao mar). Construa um [[barco-remo|Barco a Remo]]: ele explora a costa e já leva um explorador ou um colono.\n\nPara navios maiores construa um [[estaleiro|Estaleiro]] num lote e pesquise **Galé** e **Vela**. Lembre: a [[marinha]] se paga em madeira todo mês.",
+      "Pesquise **Barco a Remo** e abra a janela de uma cidade na costa (ou num rio que desce ao mar). Construa um [[barco-remo|Barco a Remo]]: ele explora a costa e já leva um explorador ou um colono, mas **só navega pela costa**: com ele, a frota inteira fica presa à costa.\n\nPara navios maiores construa um [[estaleiro|Estaleiro]] num lote e pesquise **Galé** e **Vela**. Lembre: a [[marinha]] se paga em madeira todo mês.",
     entry: "marinha",
   },
   {
@@ -130,7 +130,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Faça amigos (e rivais)",
     lead: "Relações, tratados e alianças.",
     body:
-      "Clique num reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]]. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]]; quem navega quer [[portos-compartilhados|portos compartilhados]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.",
+      "Clique no território de um reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]], o cartão único daquele reino. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]]; quem navega quer [[portos-compartilhados|portos compartilhados]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.",
     entry: "diplomacia",
   },
   {

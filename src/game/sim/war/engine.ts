@@ -89,7 +89,7 @@ import { clamp, dcosDeg, fnv, kmBetween, KM_PER_DEG, wrapDLon } from "../society
 import { yearPhrase } from "../society/naming";
 import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth, settlementIncome, upkeepOf, type EconRec } from "./economy";
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
-import { CK_BIG_RIVER, CK_SEA, PathPlanner } from "./path";
+import { CK_BIG_RIVER, CK_SEA, MinHeap, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
 import { ATTRITION_REASON_BIT, ATTRITION_REASONS, ATTRITION_TIERS, DEFAULT_UNIT_HOOKS, GREEN_HEAL_PER_DAY, MAX_BUILDS_PER_CITY, MAX_UNITS_PER_ARMY, MILITARY_KINDS, RED_DIE_PER_DAY, RED_WOUND_PER_DAY, settlementSupply, UNIT_CODE, UNIT_DEFS, UNIT_OF_CODE, unitDef, WOUNDED_SHARE, type AttritionInfo, type BuildRec, type UnitBuildInfo, type UnitHooks, type UnitInfo, type UnitOrder, type UnitRec, type UnitTypeId } from "./units";
 import { NavyEngine, newNavyState, type CargoRec, type NavyHost, type NavyOrder, type NavyState } from "./naval";
@@ -545,6 +545,9 @@ export interface WarLumeHooks {
   heroBonus(armyId: number): { quality: number; morale: number; zocKm: number } | null;
 }
 
+/** Node budget of the closed-border detour (player routes only). */
+const DETOUR_MAX_WORK = 250_000;
+
 export class WarEngine {
   readonly ctx: WarContext;
   readonly bridge: WarBridge | null;
@@ -560,6 +563,12 @@ export class WarEngine {
     budgetWageMul?(polity: number, sector: "army" | "navy"): number;
   } | null = null;
   readonly occupation = new Uint16Array(SIM_CELLS);
+  /** Scratch of the closed-border detour A* (allocated on first use; not state). */
+  private detG: Float64Array | null = null;
+  private detPrev: Int32Array | null = null;
+  private detStamp: Uint32Array | null = null;
+  private detHeap: MinHeap | null = null;
+  private detGen = 0;
   private seed: number;
   private slotOf = new Map<number, number>();
   // view-only
@@ -1009,7 +1018,21 @@ export class WarEngine {
     if (lazy) S.budget -= res.work;
     if (!res.ok) return res.reason === "openSea" ? "openSea" : "unreachable";
     const full = res.pending.length === 0;
-    const { px, py } = this.waypoints(res.cells, S.lon[s], S.lat[s], toLon, toLat, full);
+    let cells = res.cells;
+    // Player routes (and their preview) keep out of realms whose borders are closed to this host
+    // (GDD §6c): detour around them, or refuse. AI routes are lazy and keep the older behaviour.
+    if (!lazy && full) {
+      const pol = S.polity[s];
+      const closed = this.closedCells(pol);
+      if (cells.some((c, i) => i > 0 && closed(c))) {
+        const d = this.detour(from, to, closed);
+        if (!d) return "closedBorder";
+        cells = d;
+      }
+    }
+    let { px, py } = this.waypoints(cells, S.lon[s], S.lat[s], toLon, toLat, full);
+    // String pulling may cut a corner through closed land: fall back to the cell chain itself.
+    if (!lazy && full && this.lineCrossesClosed(px, py, this.closedCells(S.polity[s]))) ({ px, py } = this.rawWaypoints(cells, S.lon[s], S.lat[s], toLon, toLat));
     const r: RouteRec = { px, py, pkm: this.kmList(px, py), seg: 0, segKm: 0, pending: res.pending, destLon: toLon, destLat: toLat, plan: null as unknown as RoutePlan };
     r.plan = this.finishPlan(s, r, day, S.polity[s], S.kind[s], S.lon[s], S.lat[s], S.cell[s], S.food[s], (S.flags[s] & ARMY_FLAG.embarked) !== 0);
     if (!full) {
@@ -1021,6 +1044,100 @@ export class WarEngine {
       r.plan.arriveDay += extra;
     }
     return r;
+  }
+
+  /** Test for cells a host of `polity` may not walk through (closed borders; per-call owner cache). */
+  private closedCells(polity: number): (cell: number) => boolean {
+    const owner = this.ctx.field.owner;
+    const memo = new Map<number, boolean>();
+    return (cell: number) => {
+      const o = owner[cell];
+      if (!o || o === polity) return false;
+      let v = memo.get(o);
+      if (v === undefined) {
+        v = !this.hostile(polity, o) && !this.unitHooks.canEnter(polity, o);
+        memo.set(o, v);
+      }
+      return v;
+    };
+  }
+
+  /** Cell-level A* from → to that never steps on a closed cell (the goal itself excepted). Null = no way. */
+  private detour(from: number, to: number, closed: (cell: number) => boolean): number[] | null {
+    const P = this.planner;
+    const grid = this.ctx.world.grid;
+    if (!this.detG || this.detG.length !== SIM_CELLS) {
+      this.detG = new Float64Array(SIM_CELLS);
+      this.detPrev = new Int32Array(SIM_CELLS);
+      this.detStamp = new Uint32Array(SIM_CELLS);
+      this.detHeap = new MinHeap(4096);
+    }
+    const g = this.detG;
+    const prev = this.detPrev!;
+    const stamp = this.detStamp!;
+    const heap = this.detHeap!;
+    const gen = ++this.detGen;
+    heap.clear();
+    g[from] = 0;
+    prev[from] = -1;
+    stamp[from] = gen;
+    heap.push(grid.distKm(from, to), from);
+    let work = 0;
+    while (heap.n > 0) {
+      const c = heap.pop();
+      if (c === to) break;
+      if (++work > DETOUR_MAX_WORK) return null;
+      const cx = c % SIM_W;
+      const cy = (c - cx) / SIM_W;
+      const gc = g[c];
+      for (let dy = -1; dy <= 1; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= SIM_H) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const n = y * SIM_W + ((cx + dx) & (SIM_W - 1));
+          if (!P.passable(n) || (n !== to && closed(n))) continue;
+          // No cutting the corner of closed land on a diagonal step.
+          if (dx && dy && (closed(cy * SIM_W + ((cx + dx) & (SIM_W - 1))) || closed(y * SIM_W + cx))) continue;
+          const ng = gc + P.stepCost(c, n);
+          if (stamp[n] === gen && g[n] <= ng) continue;
+          stamp[n] = gen;
+          g[n] = ng;
+          prev[n] = c;
+          heap.push(ng + grid.distKm(n, to), n);
+        }
+      }
+    }
+    if (stamp[to] !== gen) return null;
+    const out: number[] = [];
+    for (let c = to; c >= 0; c = prev[c]) out.push(c);
+    out.reverse();
+    return out;
+  }
+
+  /** Whether the polyline (lon/lat waypoints) passes over a closed cell (sampled every ~3 km). */
+  private lineCrossesClosed(px: readonly number[], py: readonly number[], closed: (cell: number) => boolean): boolean {
+    for (let i = 1; i < px.length; i++) {
+      const dl = wrapLon(px[i] - px[i - 1]);
+      const n = Math.max(1, Math.ceil(Math.max(Math.abs(dl), Math.abs(py[i] - py[i - 1])) / 0.03));
+      for (let k = 1; k < n; k++) if (closed(simCellOf(wrapLon(px[i - 1] + (dl * k) / n), py[i - 1] + ((py[i] - py[i - 1]) * k) / n))) return true;
+    }
+    return false;
+  }
+
+  /** Waypoints straight from the cell chain (every few cells, no string pulling). */
+  private rawWaypoints(cells: readonly number[], lon0: number, lat0: number, lon1: number, lat1: number): { px: number[]; py: number[] } {
+    const px: number[] = [lon0];
+    const py: number[] = [lat0];
+    const step = Math.max(1, Math.ceil(cells.length / 60));
+    for (let i = step; i < cells.length - 1; i += step) {
+      const c = cells[i];
+      px.push(simLonOf(c));
+      py.push(simLatOf(c));
+    }
+    px.push(lon1);
+    py.push(lat1);
+    return { px, py };
   }
 
   private setRoute(s: number, r: RouteRec, day: number): void {
@@ -3510,7 +3627,8 @@ export class WarEngine {
     if (s < 0) return fail("Essa hoste não existe mais.");
     if (!this.mayEnter(this.S.polity[s], q.toLon, q.toLat)) return fail("Fronteira fechada: é preciso guerra, aliança ou fronteiras abertas.");
     const r = this.planFor(s, q.toLon, q.toLat, day, false);
-    if (typeof r === "string") return fail(r === "openSea" ? "Mar aberto exige navegação" : "Sem caminho por terra");
+    if (typeof r === "string")
+      return fail(r === "openSea" ? "Mar aberto exige navegação" : r === "closedBorder" ? "Fronteira fechada no caminho e sem volta por fora: guerra, aliança ou fronteiras abertas" : "Sem caminho por terra");
     return r.plan;
   }
 

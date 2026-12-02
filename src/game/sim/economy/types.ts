@@ -424,6 +424,8 @@ export interface EconomyDeps {
   grid: import("../types").SimGrid;
   forEachSettlement(fn: (s: EconSettlementView) => void): void;
   settlement(id: SettlementId): EconSettlementView | null;
+  /** Changes when a settlement is founded or a band settles (optional: absent = monthly scan only). */
+  settlementRev?(): number;
   /** Bit i = Idea i adopted by the realm (ideas/index.ts). */
   ideasMask(polity: PolityId): number;
   atWar(a: PolityId, b: PolityId): boolean;
@@ -452,6 +454,8 @@ export interface EconomyApi {
   /** Day 200 of each year: Feiras rebuild, LOD tiers, depletion, area potentials of the Saara band. */
   yearly(yearAS: number, day: number): void;
   onSettlementFounded(id: SettlementId): void;
+  /** Give new settlements (founded / settled since the last call) their slot now, not at the monthly scan. */
+  syncSettlements(): void;
   onSettlementRemoved(id: SettlementId): void;
   onSettlementTransferred(id: SettlementId, from: PolityId, to: PolityId): void;
   /** Validates and applies; null = accepted. */

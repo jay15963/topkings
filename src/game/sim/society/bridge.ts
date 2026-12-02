@@ -29,6 +29,8 @@ export interface WarBridge extends SocietyBridge {
    * no allocation (M5 B navy perf). Empty when the polity is gone.
    */
   settlementObjsOf(polity: PolityId): readonly Readonly<Settlement>[];
+  /** Changes whenever a settlement is founded or a band settles. */
+  settlementRev(): number;
   /** Live polity population (urban + rural), 0 if gone. */
   polityPop(polity: PolityId): number;
   legitimacy(polity: PolityId): number;
@@ -114,6 +116,7 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
     polityList: () => e.alive,
     raw: (id) => e.liveSettlement(id),
     settlementObjsOf: (polity) => e.livePolity(polity)?.settlements ?? noSetl,
+    settlementRev: () => e.setlRev,
     polityPop: (polity) => e.livePolity(polity)?.pop ?? 0,
     legitimacy: (polity) => e.legitimacyOf(polity),
     overextension: (polity) => e.overextOf(polity),
