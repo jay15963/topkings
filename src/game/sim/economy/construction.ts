@@ -85,6 +85,17 @@ export function pickDeposit(st: EconCore, slot: number, b: number, ideas: number
 }
 
 /** Money value of one level's goods at current SCR_PRICE (+ obra labour estimate). */
+let MIN_OBRA = -1;
+/** Lower bound of any non-institution level's cost (labour only; goods only add). */
+function minObraCost(): number {
+  if (MIN_OBRA < 0) {
+    const T = coreTables();
+    let m = Infinity;
+    for (let b = 0; b < BUILDINGS.length; b++) if (T.kind[b] !== 2) m = Math.min(m, BUILDINGS[b].cost.obra * OBRA_PRICE);
+    MIN_OBRA = Number.isFinite(m) ? m : 0;
+  }
+  return MIN_OBRA;
+}
 function levelCost(b: number): number {
   const c = BUILDINGS[b].cost;
   let v = c.obra * OBRA_PRICE;
@@ -289,6 +300,10 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
       freeLot = l;
       break;
     }
+  // Perf: nobody can afford even the labour of the cheapest level → skip the building scan.
+  const sv1 = st.savings[slot * S + 1];
+  const sv2 = st.savings[slot * S + 2];
+  if ((sv1 > sv2 ? sv1 : sv2) < minObraCost()) return;
   const green = ctx.deps.saharaGreen();
   for (let owner = 1; owner <= 2; owner++) {
     const savings = st.savings[slot * S + owner];
@@ -611,11 +626,11 @@ export function createCoreParts(opts: {
     if (opts.area) opts.area(s, core.area, slot * 7);
     else defaultArea(deps!, s, core.area, slot * 7);
     cacheDeposits(core, slot, s.lon, s.lat);
-    // Starting farm (crown) for villages with fields, if the host left the lots empty.
+    // Starting farm (crown) for every town with fields (tribes too: stage 0 has 2 lots), if the lots are empty.
     const lo = slot * L;
     let any = false;
     for (let l = 0; l < L; l++) if (core.lotBuilding[lo + l] >= 0) any = true;
-    if (!any && s.stage >= 1 && core.area[slot * 7] > 0) {
+    if (!any && s.stage >= 0 && core.area[slot * 7] > 0) {
       const fb = BUILDINGS.findIndex((b) => b.key === "fazenda");
       if (fb >= 0) {
         core.lotBuilding[lo] = fb;

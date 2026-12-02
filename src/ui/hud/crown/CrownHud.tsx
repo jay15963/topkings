@@ -403,7 +403,7 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <LumeCards bus={bus} store={store} />
       <DivineCeremony bus={bus} store={store} />
       <DepthHud bus={bus} store={store} time={time} />
-      <EconHud bus={bus} store={store} />
+      <EconHud bus={bus} store={store} sim={sim} />
       {audioDebug && <AudioReadout />}
     </>
   );

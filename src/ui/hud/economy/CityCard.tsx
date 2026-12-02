@@ -8,11 +8,13 @@
  * instruction and the celeiro (stock with monthly balance).
  */
 import { useState } from "react";
-import { GOOD_COUNT, STRATUM_LABEL, type CityEconView, type LotView } from "@/game/sim/economy/types";
+import { BUILDINGS, DEPOSIT_GOOD } from "@/game/sim/economy/catalog";
+import { AREA_POTENTIAL, GOOD_COUNT, STRATUM_LABEL, type BuildingDef, type BuildingKind, type CityEconView, type LotView, type MethodDef } from "@/game/sim/economy/types";
 import { Meter } from "./charts";
 import GoodIcon from "./GoodIcon";
-import { BUILDINGS_UI, GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel, type BuildingMeta, type MethodMeta } from "./meta";
+import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import type { EconStore } from "./econStore";
+import { methodMarginUi } from "./Windows";
 import styles from "./Economy.module.css";
 
 const AREA_LABEL = ["Campos", "Pasto", "Pomar", "Pesca", "Mata", "Rocha", "Barro"];
@@ -74,7 +76,7 @@ export default function CityCard({ store }: { store: EconStore }) {
               .map((g) => {
                 const bal = c.produced[g] - c.consumed[g];
                 return (
-                  <span key={g} className={styles.celeiroItem} title={`${GOODS_UI[g].name}: ${fmtNum(c.stock[g], 1)} (${bal >= 0 ? "+" : ""}${fmtNum(bal, 1)}/mês)`}>
+                  <span key={g} className={styles.celeiroItem} role="button" tabIndex={0} onClick={() => store.openWindow({ kind: "good", id: g })} title={`${GOODS_UI[g].name}: ${fmtNum(c.stock[g], 1)} (${bal >= 0 ? "+" : ""}${fmtNum(bal, 1)}/mês)`}>
                     <GoodIcon good={g} size={20} />
                     <b>{fmtNum(c.stock[g])}</b>
                     <i className={bal >= 0 ? styles.good : styles.bad}>{bal >= 0 ? "▲" : "▼"}</i>
@@ -89,7 +91,7 @@ export default function CityCard({ store }: { store: EconStore }) {
 }
 
 function Lot({ l, selected, onClick }: { l: LotView; selected: boolean; onClick: () => void }) {
-  const b = l.building >= 0 ? BUILDINGS_UI[l.building] : null;
+  const b = l.building >= 0 ? BUILDINGS[l.building] : null;
   if (!b)
     return (
       <button type="button" className={styles.lot} data-empty aria-pressed={selected} onClick={onClick}>
@@ -118,16 +120,24 @@ function Lot({ l, selected, onClick }: { l: LotView; selected: boolean; onClick:
   );
 }
 
-function io(m: MethodMeta): string {
-  const ins = m.inputs.map(([g, q]) => `${fmtNum(q, q < 1 ? 1 : 0)} ${GOODS_UI[g]?.name.toLowerCase() ?? "?"}`).join(" + ");
-  const outs = m.effect ?? m.outputs.map(([g, q]) => `${fmtNum(q, q < 1 ? 1 : 0)} ${g < 0 ? "minério" : GOODS_UI[g].name.toLowerCase()}`).join(" + ");
+function io(m: MethodDef, depGood = -1): string {
+  const ins = m.inputs.map(({ good: g, qty: q }) => `${fmtNum(q, q < 1 ? 1 : 0)} ${GOODS_UI[g]?.name.toLowerCase() ?? "?"}`).join(" + ");
+  const outs = m.institution
+    ? m.blurb
+    : m.outputs.map(({ good, qty: q }) => {
+        const g = good === DEPOSIT_GOOD ? depGood : good;
+        return `${fmtNum(q, q < 1 ? 1 : 0)} ${g < 0 ? "minério" : GOODS_UI[g].name.toLowerCase()}`;
+      }).join(" + ");
   return `${ins || "—"} ⇒ ${outs}`;
 }
 
 function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView; l: LotView; onDone: () => void }) {
-  const b = BUILDINGS_UI[l.building];
+  const b = BUILDINGS[l.building];
   const pid = store.player;
   const [confirmDemolish, setConfirm] = useState(false);
+  const depGood = l.depositId >= 0 ? (store.deposits.find((d) => d.id === l.depositId)?.good ?? -1) : -1;
+  const f = store.snap?.feiras.find((x) => x.id === c.feira) ?? store.snap?.feiras[0];
+  const price = (g: number) => f?.price[g] ?? GOODS_UI[g].basePrice;
   return (
     <div className={styles.lotDetail}>
       <div className={styles.lotDetailHead}>
@@ -135,6 +145,9 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
         <span className={styles.grow} />
         <span>Empregados <Meter value={l.staff} /></span>
         <span>Eficiência <b>{Math.round(l.eff * 100)}%</b></span>
+        <button type="button" className={styles.linkBtn} onClick={() => store.openWindow({ kind: "building", id: l.building, settlementId: c.settlementId, lot: l.lot })}>
+          Comparar métodos ›
+        </button>
       </div>
       <h4>Métodos de produção</h4>
       <div className={styles.methods}>
@@ -142,10 +155,11 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
           const unlocked = !!(l.methodsMask & (1 << i));
           const active = l.method === i;
           const idea = ideaLabel(m.idea);
+          const mg = methodMarginUi(m, price, c.wage, depGood);
           return (
             <button
               type="button"
-              key={m.name}
+              key={m.key}
               className={styles.method}
               aria-pressed={active}
               disabled={!unlocked || active}
@@ -153,15 +167,16 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
               onClick={() => void store.order({ kind: "setMethod", polityId: pid, settlementId: c.settlementId, lot: l.lot, method: i }, "stamp")}
             >
               <b>{m.name}</b>
-              <small>{io(m)}</small>
-              <small className={styles.muted}>{m.workers[0]} camp. · {m.workers[1]} art. · {m.workers[2]} letr.</small>
+              <small>{io(m, depGood)}</small>
+              <small className={styles.muted}>{m.workers[0]} camp. · {m.workers[1]} art. · {m.workers[2]} letr.{m.tools ? ` · ${fmtNum(m.tools, 1)} ferr.` : ""}</small>
+              {!m.institution && <small className={mg.profit >= 0 ? styles.good : styles.bad}>≈ {mg.profit >= 0 ? "+" : ""}{fmtMoney(mg.profit)}/nível</small>}
               {idea ? <span className={styles.ideaSeal} style={{ borderColor: idea.color }}>{unlocked ? "✓ " : "requer "}{idea.name}</span> : <span className={styles.ideaSeal}>sempre</span>}
             </button>
           );
         })}
       </div>
       <div className={styles.lotActions}>
-        {l.level < 5 && (
+        {l.level < b.maxLevel && (
           <button type="button" className={styles.goldBtn} onClick={() => void store.order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot: l.lot, buildingKey: b.key }, "cityGrow")}>
             Ampliar para nível {l.level + 1}
           </button>
@@ -179,13 +194,21 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
 }
 
 function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconView; lot: number; onDone: () => void }) {
-  const [kind, setKind] = useState<BuildingMeta["kind"]>("extracao");
+  const [kind, setKind] = useState<BuildingKind>("extracao");
   const pid = store.player;
-  const avail = (b: BuildingMeta) => {
-    if (b.kind !== "extracao") return true;
-    const area = ["campos", "pasto", "pomar", "pesca", "mata", "rocha", "barro"].findIndex((k) => b.source.includes(k));
-    if (area >= 0) return c.area[area] > 0.05;
-    return c.deposits.length > 0 && store.deposits.some((d) => c.deposits.includes(d.id) && b.source.includes(GOODS_UI[d.good].key.slice(0, 4)));
+  const near = store.deposits.filter((d) => c.deposits.includes(d.id) && !d.exhausted);
+  const depositFor = (b: BuildingDef) => (b.source?.type === "deposit" ? near.find((d) => (b.source as { goods: number[] }).goods.includes(d.good)) : undefined);
+  const avail = (b: BuildingDef) => {
+    const src = b.source;
+    if (!src) return true;
+    if (src.type === "area") return (c.area[AREA_POTENTIAL[src.potential]] ?? 0) > 0.05;
+    return !!depositFor(b);
+  };
+  const need = (b: BuildingDef) => {
+    const src = b.source;
+    if (!src) return b.coastal ? "só no litoral" : "";
+    if (src.type === "area") return `terra: ${AREA_LABEL[AREA_POTENTIAL[src.potential]].toLowerCase()}`;
+    return `jazida de ${src.goods.map((g) => GOODS_UI[g].name.toLowerCase()).join(" ou ")}`;
   };
   return (
     <div className={styles.buildMenu}>
@@ -195,10 +218,11 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
         ))}
       </div>
       <div className={styles.buildList}>
-        {BUILDINGS_UI.filter((b) => b.kind === kind).map((b) => {
+        {BUILDINGS.filter((b) => b.kind === kind).map((b) => {
           const ok = avail(b);
           const m0 = b.methods[0];
-          const idea = ideaLabel(m0.idea);
+          const idea = ideaLabel(b.idea ?? m0.idea);
+          const dep = depositFor(b);
           return (
             <button
               type="button"
@@ -206,17 +230,21 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
               className={styles.buildItem}
               disabled={!ok}
               style={{ ["--k" as string]: KIND_COLOR[b.kind] }}
-              onClick={() => void store.order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot, buildingKey: b.key, depositId: b.source.startsWith("jazida") ? c.deposits[0] : undefined }, "cityGrow").then((r) => r && onDone())}
+              onClick={() => void store.order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot, buildingKey: b.key, depositId: dep?.id }, "cityGrow").then((r) => r && onDone())}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                store.openWindow({ kind: "building", id: b.id });
+              }}
             >
               <b>{b.name}</b>
-              <small>{io(m0)}</small>
-              <small className={styles.muted}>{ok ? b.source : `precisa de ${b.source}`}</small>
+              <small>{io(m0, dep?.good ?? -1)}</small>
+              <small className={styles.muted}>{ok ? need(b) : `precisa de ${need(b)}`} · {b.cost.goods.map((x) => `${x.qty} ${GOODS_UI[x.good].name.toLowerCase()}`).join(" + ")}</small>
               {idea && <span className={styles.ideaSeal} style={{ borderColor: idea.color }}>{idea.name}</span>}
             </button>
           );
         })}
       </div>
-      <p className={styles.muted}>Custo por nível: extração 20 madeira + 5 ferramentas; oficina 30 madeira + 20 pedra + 10 ferramentas; instituição 60 pedra + 30 madeira + 15 ferramentas, mais pontos de obra.</p>
+      <p className={styles.muted}>Custo por nível em bens do celeiro e pontos de obra. Botão direito num prédio: tabela de métodos.</p>
     </div>
   );
 }

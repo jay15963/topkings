@@ -23,11 +23,25 @@ import { buildKits } from "./geometry";
 import { buildIconAtlas, feiraFallbackColor, GOOD_RGB, instrColor, KIT, KIT_COUNT, KIT_FOOTPRINT_KM, kitOfGood, solColor } from "./style";
 import { HEIGHT_K, ICON_FRAG, ICON_VERT, KIT_FRAG, KIT_VERT, RIBBON_FRAG, RIBBON_VERT, WASH_FRAG, WASH_VERT } from "./shaders";
 import { fakeDeposits, fakeFlows, fakeScalars, fakeWanted, type FakeScalars } from "./fake";
+import { BUILDINGS } from "../../sim/economy/catalog";
+import type { CityEconView } from "../../sim/economy/types";
+import { realmFlows, realmHubs, type RealmFeiraHub } from "./realmFeiras";
+import { FeiraLabels, type LabelItem } from "./labels";
 
 const ECON_MODES = ["recursos", "feiras", "prosperidade", "instrucao"] as const;
 type EconMode = (typeof ECON_MODES)[number];
 const MODE_INDEX: Record<EconMode, number> = { recursos: 0, feiras: 1, prosperidade: 2, instrucao: 3 };
 const RIBBON_SEGS = 20;
+const WRAPS = [-W, 0, W] as const;
+/** Real seconds between rebuilds of the realm-Feira view (hubs, supply flows) from live data. */
+const REALM_REBUILD_S = 6;
+/** Building family → miniature kit placed in the ring round the player's city (fixed km). */
+const MODEL_KIT: Record<string, number> = {
+  forge: KIT.kiln, smelter: KIT.kiln, armory: KIT.kiln, charcoal: KIT.kiln, pottery: KIT.kiln, goldsmith: KIT.kiln, paper: KIT.kiln,
+  farm: KIT.fields, flax: KIT.fields, orchard: KIT.fields, winery: KIT.fields, mill: KIT.fields, spice: KIT.fields, silk: KIT.fields,
+  pasture: KIT.herd, stud: KIT.herd, quarry: KIT.quarry, claypit: KIT.quarry, mine: KIT.mine, saltpan: KIT.pans,
+  fishery: KIT.boats, harbor: KIT.boats, lumber: KIT.grove, incense: KIT.grove, dye: KIT.pans,
+};
 /** Beyond this view width the miniatures are sub-pixel: skip their per-frame instancing. */
 const MINIATURE_MAX_WIDTH_KM = 4500;
 /** Smoke-puff centres per kit (authoring units, see geometry.ts). */
@@ -156,7 +170,28 @@ class EconomyLayer implements RenderLayer {
   private kIcons = 0;
   private kTents = 0;
   private kWorld = 0;
+  private kLabel = 0;
   private tmpRgb = [0, 0, 0];
+  // live hubs (tents + labels) and movers, prebuilt into typed arrays: nothing allocated per frame
+  private names = new Map<number, string>();
+  private realmMode = false;
+  private realmHubs: RealmFeiraHub[] = [];
+  private polityFeiraColor = new Map<number, number>();
+  private lastRealmBuild = -1e9;
+  private lastRealmMonth = -1;
+  private hubN = 0;
+  private hubXZ = new Float32Array(0);
+  private hubRgb: [number, number, number][] = [];
+  private flowN = 0;
+  private flowF = new Float32Array(0); // ax, az, dx, dz, len, kit, speed, movers
+  private flowGood = new Uint8Array(0);
+  private labels: FeiraLabels;
+  private labelItems: LabelItem[] = [];
+  private flowScratch: TradeFlowView[] = [];
+  // the player's working buildings round its cities: x, z, kit, state, smoke, yaw, r, g, b
+  private bldN = 0;
+  private bldF = new Float32Array(0);
+  private bldRgb: [number, number, number][] = [];
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -241,13 +276,17 @@ class EconomyLayer implements RenderLayer {
     this.icons.renderOrder = RENDER_ORDER.politicalFx - 2;
     this.icons.visible = false;
     this.object.add(this.icons);
+    this.labels = new FeiraLabels(u, RENDER_ORDER.labels - 1);
+    this.object.add(this.labels.mesh);
     this.forceFake = fakeWanted();
     (window as unknown as { __topkingsEconRender?: unknown }).__topkingsEconRender = {
       state: () => ({
         source: this.source,
         deposits: this.deposits.length,
         flows: this.flows.length,
-        feiras: this.feiras.length || this.fakeHubs.length,
+        feiras: this.hubN,
+        realmMode: this.realmMode,
+        movers: this.batches[KIT.caravan].n + this.batches[KIT.barge].n + this.batches[KIT.ship].n,
         scalars: this.scalars?.ids.length ?? 0,
         mode: this.builtMode,
         wash: this.kWash,
@@ -298,6 +337,10 @@ class EconomyLayer implements RenderLayer {
     if (this.iconSerial !== this.dataSerial) this.buildIcons();
     this.iconMat.uniforms.uK.value = this.kIcons;
     this.icons.visible = this.kIcons > 0 && this.deposits.length > 0 && this.iconTex !== null;
+    // Feira name pennants (Feiras mode)
+    const cv = f.renderer.domElement;
+    this.kLabel = ease(this.kLabel, econMode === "feiras" ? 1 : 0, 3);
+    this.labels.update(this.kLabel, cv.width, cv.height);
     // miniatures
     for (const b of this.batches) b.begin();
     if (f.view.widthKm < MINIATURE_MAX_WIDTH_KM && this.kWorld > 0) this.instance(f);
@@ -308,6 +351,8 @@ class EconomyLayer implements RenderLayer {
 
   private ingest(snap: SimSnapshot, f: FrameInfo): void {
     const e = (snap as SimSnapshot & { economy?: EconSnapshot | null }).economy ?? null;
+    const sn = snap.settlementNames;
+    if (sn) for (let i = 0; i < sn.length; i++) this.names.set(sn[i].id, sn[i].name);
     if (e && !this.forceFake) {
       this.source = "sim";
       this.econ = e;
@@ -322,9 +367,32 @@ class EconomyLayer implements RenderLayer {
         };
         this.washDirty = true;
       }
-      this.flows = e.flows.map((fl) => ({ ...fl }));
-      this.feiras = e.feiras.map((fe) => ({ ...fe, price: fe.price, supply: fe.supply, demand: fe.demand }));
-      this.dataSerial++;
+      this.feiras = e.feiras;
+      if (e.cities) this.setBuildings(e.cities, snap);
+      // the sim still prices one virtual Feira per realm (no Feira partition, no organic flows):
+      // show exactly that, from live data, until econ-market fills `map.feira` / `flows`
+      const realm = this.isDegenerate(e);
+      const now = f.uniforms.uRealTime.value;
+      if (!realm) {
+        this.realmMode = false;
+        this.flows = e.flows;
+        this.setHubs(e.feiras.map((fe) => ({ lon: fe.lon, lat: fe.lat, color: fe.color, name: fe.name })));
+        this.dataSerial++;
+      } else if (!this.realmMode || e.month !== this.lastRealmMonth || now - this.lastRealmBuild > REALM_REBUILD_S) {
+        const monthChanged = e.month !== this.lastRealmMonth || !this.realmMode;
+        this.realmMode = true;
+        this.lastRealmMonth = e.month;
+        this.lastRealmBuild = now;
+        this.realmHubs = realmHubs(snap.polities, this.names, snap.settlements);
+        this.polityFeiraColor.clear();
+        for (const h of this.realmHubs) this.polityFeiraColor.set(h.polityId, h.color);
+        const fl = realmFlows(snap.settlements, this.realmHubs, e.polityId, e.produced, this.flowScratch);
+        for (const t of e.flows) fl.push(t);
+        this.flows = fl;
+        this.setHubs(this.realmHubs);
+        if (monthChanged) this.washDirty = true;
+        this.dataSerial++;
+      }
       return;
     }
     // fakes: rebuild at most every 8 s of real time (settlements drift slowly)
@@ -339,6 +407,7 @@ class EconomyLayer implements RenderLayer {
     this.fakeHubs = sc.hubs.map((i, k) => ({ lon: s.lon[i], lat: s.lat[i], color: sc.feiraColor[k] }));
     this.flows = fakeFlows(s, sc.hubs);
     this.feiras = [];
+    this.setHubs(this.fakeHubs.map((h, k) => ({ ...h, name: `Feira de ${this.names.get(s.id[sc.hubs[k]]) ?? "?"}` })));
     this.washDirty = true;
     this.dataSerial++;
   }
@@ -353,6 +422,72 @@ class EconomyLayer implements RenderLayer {
       this.depXZ[i * 2 + 1] = p.z;
     }
     this.washDirty = true;
+  }
+
+  private setBuildings(cities: CityEconView[], snap: SimSnapshot): void {
+    const s = snap.settlements;
+    const idx = new Map<number, number>();
+    for (let i = 0; i < s.count; i++) idx.set(s.id[i], i);
+    let total = 0;
+    for (const c of cities) total += c.lots.length;
+    if (this.bldF.length < total * 6) this.bldF = new Float32Array(total * 6 + 48);
+    this.bldRgb.length = 0;
+    const p = { x: 0, z: 0 };
+    let n = 0;
+    for (const c of cities) {
+      const i = idx.get(c.settlementId);
+      if (i === undefined) continue;
+      project(s.lon[i], s.lat[i], p);
+      const ringKm = 13 + 2.5 * s.stage[i];
+      for (let l = 0; l < c.lots.length; l++) {
+        const lot = c.lots[l];
+        if (lot.building < 0) continue;
+        const def = BUILDINGS[lot.building];
+        const kit = def ? MODEL_KIT[def.model] : undefined;
+        if (kit === undefined) continue;
+        const ang = 0.6 + (l / Math.max(4, c.lots.length)) * Math.PI * 2 + c.settlementId * 0.37;
+        const o = n * 6;
+        this.bldF[o] = p.x + Math.cos(ang) * ringKm;
+        this.bldF[o + 1] = p.z + Math.sin(ang) * ringKm;
+        this.bldF[o + 2] = kit;
+        this.bldF[o + 3] = lot.progress < 1 ? 2 : lot.staff <= 0 ? 2 : 0;
+        this.bldF[o + 4] = kit === KIT.kiln || def.model === "incense" ? 1 : 0;
+        this.bldF[o + 5] = ang + Math.PI * 0.5;
+        const col = def.color ?? 0xc8a070;
+        this.bldRgb.push([(col >> 16) & 255, (col >> 8) & 255, col & 255]);
+        n++;
+      }
+    }
+    this.bldN = n;
+  }
+
+  /** True while the sim sends no Feira partition (≤ 1 Feira id in the map scalars). */
+  private isDegenerate(e: EconSnapshot): boolean {
+    if (e.feiras.length > 1) return false;
+    const sc = this.scalars;
+    if (!sc || sc.feira.length === 0) return true;
+    const f0 = sc.feira[0];
+    for (let i = 1; i < sc.feira.length; i++) if (sc.feira[i] !== f0) return false;
+    return true;
+  }
+
+  private setHubs(hubs: { lon: number; lat: number; color: number; name: string }[]): void {
+    this.hubN = hubs.length;
+    if (this.hubXZ.length < hubs.length * 2) this.hubXZ = new Float32Array(hubs.length * 2 + 32);
+    this.hubRgb.length = hubs.length;
+    this.labelItems.length = 0;
+    const p = { x: 0, z: 0 };
+    for (let i = 0; i < hubs.length; i++) {
+      const h = hubs[i];
+      project(h.lon, h.lat, p);
+      // the tent stands just beside the town (cities are ≤ 18 km), never on top of it
+      this.hubXZ[i * 2] = p.x + 9.5;
+      this.hubXZ[i * 2 + 1] = p.z + 6;
+      this.hubRgb[i] = [(h.color >> 16) & 255, (h.color >> 8) & 255, h.color & 255];
+      this.labelItems.push({ name: h.name, color: h.color, x: p.x, z: p.z });
+    }
+    // biggest-first so the atlas cap keeps the important ones
+    this.labels.set(this.labelItems, W);
   }
 
   // ------------------------------------------------------------------ wash
@@ -422,7 +557,11 @@ class EconomyLayer implements RenderLayer {
         if (j >= s.count) break;
         if (s.id[j] !== id) continue;
         const stage = s.stage[j];
-        if (mode === "feiras") {
+        if (mode === "feiras" && this.realmMode) {
+          const col = this.polityFeiraColor.get(s.polityId[j]);
+          if (col === undefined) continue;
+          splat(s.lon[j], s.lat[j], 110 + 45 * stage, 1, (col >> 16) & 255, (col >> 8) & 255, col & 255);
+        } else if (mode === "feiras") {
           const fe = sc.feira[k];
           if (fe === 0xffff) continue;
           const col = fe < sc.feiraColor.length && sc.feiraColor[fe] ? sc.feiraColor[fe] : feiraFallbackColor(fe);
@@ -481,10 +620,17 @@ class EconomyLayer implements RenderLayer {
       if (dx < -HALF_W) dx += W;
       const kind = x.kind === "terra" ? 0 : x.kind === "rio" ? 1 : x.kind === "mar" ? 2 : 3;
       const wpx = 2 + 5 * Math.sqrt(x.qty / maxQ);
-      for (const off of [-W, 0, W]) {
+      for (const off of WRAPS) {
         for (let s = 0; s < RIBBON_SEGS; s++) {
-          pa.set([a.x + off, a.z, a.x + off + dx, b.z], n * 4);
-          qa.set([s, RIBBON_SEGS, wpx, kind], n * 4);
+          const o = n * 4;
+          pa[o] = a.x + off;
+          pa[o + 1] = a.z;
+          pa[o + 2] = a.x + off + dx;
+          pa[o + 3] = b.z;
+          qa[o] = s;
+          qa[o + 1] = RIBBON_SEGS;
+          qa[o + 2] = wpx;
+          qa[o + 3] = kind;
           ra[n * 2] = x.blocked ? 1 : 0;
           ra[n * 2 + 1] = 0;
           n++;
@@ -492,9 +638,47 @@ class EconomyLayer implements RenderLayer {
       }
     }
     this.ribGeo.instanceCount = n;
+    this.buildMovers(maxQ);
     P.needsUpdate = true;
     Q.needsUpdate = true;
     R.needsUpdate = true;
+  }
+
+  /** Caravans / barges / ships: endpoints, heading, kit and mover count per flow, cached once per data change. */
+  private buildMovers(maxQ: number): void {
+    const fl = this.flows;
+    if (this.flowGood.length < fl.length) {
+      this.flowF = new Float32Array(fl.length * 8 + 64);
+      this.flowGood = new Uint8Array(fl.length + 8);
+    }
+    const F = this.flowF;
+    const a = { x: 0, z: 0 }, b = { x: 0, z: 0 };
+    let n = 0;
+    for (const x of fl) {
+      if (x.blocked) continue;
+      project(x.fromLon, x.fromLat, a);
+      project(x.toLon, x.toLat, b);
+      let dx = b.x - a.x;
+      if (dx > HALF_W) dx -= W;
+      if (dx < -HALF_W) dx += W;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 1) continue;
+      const kit = x.kind === "rio" ? KIT.barge : x.kind === "mar" || (x.kind === "tratado" && len > 1500) ? KIT.ship : KIT.caravan;
+      const o = n * 8;
+      F[o] = a.x;
+      F[o + 1] = a.z;
+      F[o + 2] = dx;
+      F[o + 3] = dz;
+      F[o + 4] = len;
+      F[o + 5] = kit;
+      F[o + 6] = kit === KIT.ship ? 26 : kit === KIT.barge ? 14 : 10; // km per animation second
+      // density by volume: 1 mover for a trickle, up to 6 on the big arteries (and more on long routes)
+      F[o + 7] = Math.min(8, 1 + Math.floor(5 * Math.sqrt(x.qty / maxQ)) + Math.floor(len / 900));
+      this.flowGood[n] = x.good;
+      n++;
+    }
+    this.flowN = n;
   }
 
   private buildIcons(): void {
@@ -503,7 +687,7 @@ class EconomyLayer implements RenderLayer {
     const pos = new Float32Array(d.length * 3 * 3);
     const ii = new Float32Array(d.length * 4 * 3);
     let n = 0;
-    for (const off of [-W, 0, W]) {
+    for (const off of WRAPS) {
       for (let i = 0; i < d.length; i++) {
         pos[n * 3] = this.depXZ[i * 2] + off;
         pos[n * 3 + 2] = this.depXZ[i * 2 + 1];
@@ -523,7 +707,6 @@ class EconomyLayer implements RenderLayer {
   private instance(f: FrameInfo): void {
     const vb = f.view.visibleBoundsXZ;
     const pad = 40;
-    const real = this.source === "sim";
     const wk = this.kWorld;
     const inView = (x: number, z: number) => x > vb.minX - pad && x < vb.maxX + pad && z > vb.minZ - pad && z < vb.maxZ + pad;
     // deposits
@@ -540,45 +723,50 @@ class EconomyLayer implements RenderLayer {
         this.batches[kit].push(x, z, km, wk, yaw, dep.richness, state, dep.good === GOOD.incenso || kit === KIT.kiln ? 1 : 0, GOOD_RGB[dep.good]);
       }
     }
-    // Feira tents
-    if (this.kTents > 0) {
-      const p = { x: 0, z: 0 };
-      const tents = real ? this.feiras.map((fe) => ({ lon: fe.lon, lat: fe.lat, color: fe.color })) : this.fakeHubs;
-      for (const t of tents) {
-        project(t.lon, t.lat, p);
-        // stand just beside the town (cities are ≤ 18 km), never on top of it
-        const tx = p.x + 9.5, tz = p.z + 6;
-        const c: [number, number, number] = [(t.color >> 16) & 255, (t.color >> 8) & 255, t.color & 255];
-        for (const off of f.view.wrapOffsets) if (inView(tx + off, tz)) this.batches[KIT.tent].push(tx + off, tz, KIT_FOOTPRINT_KM[KIT.tent], this.kTents, 0.4, 1, 0, 0, c);
+    // the player's buildings round its cities (forge / kiln glow and smoke, fields, herds, boats)
+    const B = this.bldF;
+    for (let i = 0; i < this.bldN; i++) {
+      const o = i * 6;
+      const kit = B[o + 2];
+      const km = KIT_FOOTPRINT_KM[kit] * 0.55;
+      for (const off of f.view.wrapOffsets) {
+        const x = B[o] + off, z = B[o + 1];
+        if (inView(x, z)) this.batches[kit].push(x, z, km, wk, B[o + 5], 1, B[o + 3], B[o + 4], this.bldRgb[i]);
       }
     }
-    // caravans / barges / ships along the flows
+    // Feira tents
+    if (this.kTents > 0) {
+      for (let i = 0; i < this.hubN; i++) {
+        const tx = this.hubXZ[i * 2], tz = this.hubXZ[i * 2 + 1];
+        for (const off of f.view.wrapOffsets) if (inView(tx + off, tz)) this.batches[KIT.tent].push(tx + off, tz, KIT_FOOTPRINT_KM[KIT.tent], this.kTents, 0.4, 1, 0, 0, this.hubRgb[i]);
+      }
+    }
+    // caravans / barges / ships along the flows (gentle bow, there and back)
     const t = f.uniforms.uAnimTime.value;
-    const a = { x: 0, z: 0 }, b = { x: 0, z: 0 };
-    for (let k = 0; k < this.flows.length; k++) {
-      const fl = this.flows[k];
-      if (fl.blocked) continue;
-      project(fl.fromLon, fl.fromLat, a);
-      project(fl.toLon, fl.toLat, b);
-      let dx = b.x - a.x;
-      if (dx > HALF_W) dx -= W;
-      if (dx < -HALF_W) dx += W;
-      const dz = b.z - a.z;
-      const len = Math.hypot(dx, dz);
-      if (len < 1) continue;
-      const kit = fl.kind === "rio" ? KIT.barge : fl.kind === "mar" || (fl.kind === "tratado" && len > 1500) ? KIT.ship : KIT.caravan;
-      const speed = kit === KIT.ship ? 26 : kit === KIT.barge ? 14 : 10; // km per animation second
-      const m = 1 + Math.min(3, Math.floor(fl.qty / 40));
+    const F = this.flowF;
+    for (let k = 0; k < this.flowN; k++) {
+      const o = k * 8;
+      const ax = F[o], az = F[o + 1], dx = F[o + 2], dz = F[o + 3], len = F[o + 4];
+      const kit = F[o + 5], speed = F[o + 6], m = F[o + 7];
+      // cheap reject: the whole route's box is off screen
+      const minX = Math.min(ax, ax + dx) - len * 0.1, maxX = Math.max(ax, ax + dx) + len * 0.1;
+      const minZ = Math.min(az, az + dz) - len * 0.1, maxZ = Math.max(az, az + dz) + len * 0.1;
+      let any = false;
+      for (const off of f.view.wrapOffsets) if (maxX + off > vb.minX - pad && minX + off < vb.maxX + pad && maxZ > vb.minZ - pad && minZ < vb.maxZ + pad) any = true;
+      if (!any) continue;
       const nx = -dz, nz = dx;
+      const rgb = GOOD_RGB[this.flowGood[k]] ?? GOOD_RGB[0];
+      const batch = this.batches[kit];
+      const km = KIT_FOOTPRINT_KM[kit];
       for (let j = 0; j < m; j++) {
-        // there and back: even movers outbound, odd ones homebound
+        // even movers outbound, odd ones homebound
         let s = (t * speed) / len + j / m + k * 0.137;
         s -= Math.floor(s);
         const back = j % 2 === 1;
         const ss = back ? 1 - s : s;
         const bow = 0.08 * Math.sin(Math.PI * ss);
-        const x = a.x + dx * ss + nx * bow;
-        const z = a.z + dz * ss + nz * bow;
+        const x = ax + dx * ss + nx * bow;
+        const z = az + dz * ss + nz * bow;
         const dbow = 0.08 * Math.PI * Math.cos(Math.PI * ss);
         let hx = dx + nx * dbow, hz = dz + nz * dbow;
         if (back) {
@@ -589,7 +777,7 @@ class EconomyLayer implements RenderLayer {
         const fade = Math.min(1, ss * 12, (1 - ss) * 12);
         for (const off of f.view.wrapOffsets) {
           if (!inView(x + off, z)) continue;
-          this.batches[kit].push(x + off, z, KIT_FOOTPRINT_KM[kit], fade * wk, yaw, 1, 0, 0, GOOD_RGB[fl.good] ?? [200, 180, 140]);
+          batch.push(x + off, z, km, fade * wk, yaw, 1, 0, 0, rgb);
         }
       }
     }
@@ -608,6 +796,7 @@ class EconomyLayer implements RenderLayer {
     this.iconGeo.dispose();
     this.iconMat.dispose();
     this.iconTex?.dispose();
+    this.labels.dispose();
     delete (window as unknown as { __topkingsEconRender?: unknown }).__topkingsEconRender;
   }
 }

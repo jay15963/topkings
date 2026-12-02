@@ -36,6 +36,8 @@ const AI_BUY_MUL = 0.9;
 /** Goods an AI asks for when short (survival + strategic). */
 const AI_WANTS: readonly number[] = [GOOD.grao, GOOD.sal, GOOD.armas, GOOD.cavalos, GOOD.estanho, GOOD.ferro, GOOD.tecidos];
 const MAX_TREATY_MONTHS = 240;
+/** AI letters to the player: at most one waiting, and ≥ this many days between two (any sender). */
+const PLAYER_LETTER_GAP_DAYS = 240;
 
 interface TreatyRec {
   id: number;
@@ -100,6 +102,18 @@ export function createTreaties(host: MarketHost, market: Market, fiscal: Fiscal,
   function realmPrice(p: number, g: number): number {
     const k = market.realmFeiras(p, feirasScratch);
     return k > 0 ? market.price(feirasScratch[0], g) : market.price(0, g);
+  }
+  /** May an AI send the player a letter today? Derived from the saved list (no extra state). */
+  function playerLetterOk(day: number): boolean {
+    const pl = host.deps.playerPolity();
+    if (pl <= 0) return true;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t.proposer === pl) continue;
+      if (t.exporter !== pl && t.importer !== pl) continue;
+      if (t.awaitingPlayer || day - t.proposedDay < PLAYER_LETTER_GAP_DAYS) return false;
+    }
+    return true;
   }
   function emit(t: TreatyRec, day: number): void {
     events.push({ type: "treaty", polityId: t.proposer, otherId: t.proposer === t.exporter ? t.importer : t.exporter, treatyId: t.id, state: STATES[t.state], day });
@@ -267,6 +281,7 @@ export function createTreaties(host: MarketHost, market: Market, fiscal: Fiscal,
     }
     const use = Math.max(market.useOf(home, want), market.demandOf(home, want));
     if (bestP === 0 || bestS < use * 0.25) return;
+    if (isPlayer(bestP) && !playerLetterOk(day)) return;
     lastAiYear[p] = year;
     const qty = Math.max(0.5, Math.min(bestS / 6, use * 0.5));
     const price = market.price(bestF, want) * (isPlayer(bestP) ? 1.15 : 1.12);

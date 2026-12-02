@@ -543,6 +543,31 @@ function economyLines(sim: Simulation): string[] {
   }
   out.push(`   M4 goods (produced/consumed per month, mean price, ${realms} realms, ${st.n} slots): ${cells.join(" · ")}`);
   out.push(`   M4 goods without a working sink/source: ${dead.length ? dead.join(", ") : "none"}`);
+  // Army consumption (§8) and LOD tiers (§9).
+  let armed = 0;
+  let supSum = 0;
+  let supMin = 1;
+  let starved = 0;
+  const tiers = [0, 0, 0];
+  let aiLots = 0;
+  for (const pid of seen) {
+    const rv = e.realmView(pid);
+    if (!rv) continue;
+    tiers[rv.tier] = (tiers[rv.tier] ?? 0) + 1;
+    if (rv.armyPerKPop > 0) {
+      armed++;
+      supSum += rv.armySupply;
+      if (rv.armySupply < supMin) supMin = rv.armySupply;
+      if (rv.armySupply < 0.7) starved++;
+    }
+  }
+  for (let i = 0; i < st.n; i++) {
+    if (st.sid[i] < 0 || st.pol[i] === sim.crown.playerPolity) continue;
+    const rv = e.realmView(st.pol[i]);
+    if (!rv || rv.tier < 1) continue;
+    for (let l = 0; l < 12; l++) if (st.lotBuilding[i * 12 + l] >= 0) aiLots++;
+  }
+  out.push(`   M4 army supply: ${armed} realms with hosts · mean supply ${fmt(armed ? supSum / armed : 1, 2)} · min ${fmt(supMin, 2)} (quality ×${fmt(0.7 + 0.3 * supMin, 2)}) · ${starved} under 0.7 · LOD tiers 0/1/2 = ${tiers[0]}/${tiers[1]}/${tiers[2]} · AI neighbour lots built ${aiLots}`);
   const p = sim.crown.playerPolity;
   if (p) {
     const t = e.realmTotals(p);

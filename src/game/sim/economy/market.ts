@@ -236,6 +236,8 @@ export function createMarket(host: MarketHost, events: EconEvent[]) {
       riv[i] = riverOf(v.cell, nb);
       port[i] = host.hasPort(slots[i]) && grid.coastKm[v.cell] <= 15 ? 1 : 0;
     }
+    const cl = new Float32Array(m);
+    for (let i = 0; i < m; i++) cl[i] = cosDeg(lat[i]) * 0.999;
     // Union-find over a latitude sweep.
     const parent = new Int32Array(m);
     for (let i = 0; i < m; i++) parent[i] = i;
@@ -246,14 +248,21 @@ export function createMarket(host: MarketHost, events: EconEvent[]) {
       }
       return x;
     };
-    const byLat = Array.from({ length: m }, (_, i) => i).sort((a, b) => lat[a] - lat[b] || sid[a] - sid[b]);
+    // Edges only join same-realm settlements: sweep (realm, latitude) so each realm scans only itself.
+    // Components (roots = min index) do not depend on edge order, so the result is unchanged.
+    const byLat = Array.from({ length: m }, (_, i) => i).sort((a, b) => pol[a] - pol[b] || lat[a] - lat[b] || sid[a] - sid[b]);
     const maxLatDeg = RIVER_EDGE_KM / 110.57 + 0.01;
     for (let ii = 0; ii < m; ii++) {
       const i = byLat[ii];
+      if (pol[i] === 0) continue;
       for (let jj = ii + 1; jj < m; jj++) {
         const j = byLat[jj];
-        if (lat[j] - lat[i] > maxLatDeg) break;
-        if (pol[i] !== pol[j] || pol[i] === 0) continue;
+        if (pol[j] !== pol[i] || lat[j] - lat[i] > maxLatDeg) break;
+        // Cheap exact-safe reject: cos(mid-lat) ≥ min(cos lat_i, cos lat_j), so this is a lower bound of the E–W km.
+        let dl = lon[j] - lon[i];
+        if (dl < 0) dl = -dl;
+        if (dl > 180) dl = 360 - dl;
+        if (dl * 111.32 * (cl[i] < cl[j] ? cl[i] : cl[j]) > RIVER_EDGE_KM + 1) continue;
         const d = kmBetween(lon[i], lat[i], lon[j], lat[j]);
         if (d > RIVER_EDGE_KM) continue;
         const land = d <= LAND_EDGE_KM * 0.5 * (rf[i] + rf[j]);

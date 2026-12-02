@@ -9,6 +9,9 @@
 import { BufferReader, BufferWriter } from "../save/codec";
 import { createMarketLayer, type MarketHost } from "./market";
 import { GOOD, GOOD_COUNT, type EconEvent, type EconomyDeps, type EconSettlementView } from "./types";
+import { marketHostFromCore } from "./market";
+import { addSlot, createCore, type EconCoreCtx } from "./production";
+import { coreDaily, defaultArea } from "./construction";
 
 const G = GOOD_COUNT;
 let fails = 0;
@@ -276,5 +279,174 @@ check(a.layer.checksum() === b.layer.checksum(), "save/resume reproduz o checksu
 const c = run(DAYS, -1, WAR);
 check(a.layer.checksum() === c.layer.checksum(), "determinismo (duas execuções iguais)");
 check(a.ms < 0.02, `custo ${a.ms.toFixed(4)} ms/dia (22 cidades)`);
+
+const SUB_GOOD = GOOD.grao;
+// ---- econ-core + market layer (the wiring econ-integration uses) -------------------------------
+// Real production (lots, staffing, organic investment) priced and taxed by the real Feiras/fiscal.
+function coreWorld(n: number, subsidy: number, perRealm = 60) {
+  const fert = new Float32Array(W * H).fill(0.6);
+  const moist = new Uint8Array(W * H).fill(140);
+  const slope = new Uint8Array(W * H).fill(30);
+  const temp = new Int8Array(W * H).fill(16);
+  const g2 = Object.assign(Object.create(null), grid, { fertility: fert, moisture: moist, slope, tempC: temp, land: new Uint8Array(W * H).fill(1) }) as EconomyDeps["grid"];
+  g2.neighbours = (grid as unknown as { neighbours: EconomyDeps["grid"]["neighbours"] }).neighbours;
+  const towns: S[] = [];
+  const realms = Math.max(2, Math.ceil(n / perRealm));
+  for (let i = 0; i < n; i++) {
+    const p = 1 + (i % realms);
+    const k = Math.floor(i / realms);
+    const lon = -170 + (p - 1) * 12 + (k % 10) * 0.9;
+    const lat = -60 + ((p * 7) % 110) + Math.floor(k / 10) * 0.9;
+    towns.push({ id: i + 1, cell: cellOf(lon, lat), lon, lat, pop: 2500 + ((i * 977) % 20000), cap: 60000, polity: p, stage: 1 + (i % 4), name: `Burgo ${i + 1}`, port: false });
+  }
+  const treasury = new Float64Array(realms + 2).fill(8000);
+  const deps: EconomyDeps = {
+    seed: 11,
+    grid: g2,
+    forEachSettlement: (fn) => towns.forEach(fn),
+    settlement: (id) => towns[id - 1] ?? null,
+    ideasMask: () => 0xffffff,
+    atWar: () => false,
+    capitalOf: (p) => p,
+    treasury: (p) => treasury[p],
+    addTreasury: (p, d) => {
+      treasury[p] += d;
+    },
+    addPop: (id, d) => {
+      const s = towns[id - 1];
+      s.pop = Math.max(100, s.pop + d);
+    },
+    addLoyalty: () => {},
+    armyMen: () => 0,
+    saharaGreen: () => 0,
+    playerPolity: () => 1,
+    roadFactor: () => 1,
+  };
+  const st = createCore(64);
+  for (const s of towns) {
+    const area = new Uint8Array(7);
+    defaultArea(deps, s, area, 0);
+    const slot = addSlot(st, s, g2, area);
+    const go = slot * G;
+    st.stock[go + GOOD.madeira] += 200;
+    st.stock[go + GOOD.pedra] += 200;
+    st.stock[go + GOOD.ferramentas] += 60;
+    st.savings[slot * 3 + 1] = 400;
+  }
+  const events: EconEvent[] = [];
+  const host = marketHostFromCore(st, deps, { settlement: (id) => towns[id - 1].name, polity: (p) => `Reino ${p}` });
+  const layer = createMarketLayer(host, events);
+  layer.yearly(0);
+  if (subsidy) layer.applyOrder({ kind: "setGoodTax", polityId: 1, good: SUB_GOOD, rate: subsidy }, 0, "player");
+  const ctx: EconCoreCtx = { deps, market: layer.marketPort, fiscal: layer.fiscalPort, events, silenced: false };
+  return { st, towns, deps, layer, ctx, events, treasury };
+}
+const PROF = process.env.PROF ? new Float64Array(6) : null;
+function runCore(n: number, days: number, subsidy: number, perRealm = 60) {
+  const w = coreWorld(n, subsidy, perRealm);
+  let msLayer = 0;
+  const made = new Float64Array(G);
+  for (let d = 0; d < days; d++) {
+    coreDaily(w.st, d, w.ctx);
+    const t0 = performance.now();
+    if (PROF) {
+      const L = w.layer;
+      let t = performance.now();
+      L.market.daily(d);
+      if (L.market.rebuiltToday) L.trade.rebuildRoutes();
+      PROF[0] += performance.now() - t;
+      t = performance.now();
+      L.trade.daily(d);
+      PROF[1] += performance.now() - t;
+      t = performance.now();
+      L.treaties.daily(d);
+      PROF[2] += performance.now() - t;
+      t = performance.now();
+      L.fiscal.daily(d);
+      PROF[3] += performance.now() - t;
+    } else w.layer.daily(d);
+    if (d % 360 === 200) {
+      if (PROF) {
+        let t = performance.now();
+        w.layer.market.rebuild();
+        PROF[4] += performance.now() - t;
+        if (process.env.PROF === "2") console.log(`   reconstrução Feiras ${(performance.now() - t).toFixed(2)} ms`);
+        t = performance.now();
+        w.layer.trade.rebuildRoutes();
+        PROF[5] += performance.now() - t;
+      } else w.layer.yearly(d);
+    }
+    if (d >= days / 2) msLayer += performance.now() - t0; // steady state (JIT warm)
+    w.events.length = 0;
+    // Realm 1 output over the last two years (produced = last closed month, read on the slot's day).
+    if (d >= days - 720)
+      for (let slot = d % 30; slot < w.st.count; slot += 30)
+        if (w.towns[w.st.slotId[slot] - 1].polity === 1) for (let g = 0; g < G; g++) made[g] += w.st.produced[slot * G + g];
+  }
+  return { ...w, msLayer: msLayer / (days - Math.ceil(days / 2)), made };
+}
+{
+  const DAYS_C = 360 * 8;
+  const base = runCore(120, DAYS_C, 0);
+  const sub = runCore(120, DAYS_C, -300);
+  const L0 = base.layer;
+  const mov0 = base.made[SUB_GOOD];
+  const mov1 = sub.made[SUB_GOOD];
+  const b1 = sub.layer.fiscal.budgetView(1);
+  console.log(`  núcleo+mercado: ${L0.market.count} Feiras, ${L0.trade.routeCount} rotas, grão do reino 1 em 2 anos: sem subsídio ${mov0.toFixed(0)} · com −300% ${mov1.toFixed(0)} (subsídios pagos ${b1.expense.subsidios.toFixed(1)}/mês); camada ${base.msLayer.toFixed(4)} ms/dia`);
+  check(L0.market.count >= 2, "Feiras reais sobre o núcleo (uma ou mais por reino)");
+  const sav = (w: typeof base) => {
+    let v = 0;
+    for (let slot = 0; slot < w.st.count; slot++) if (w.towns[w.st.slotId[slot] - 1].polity === 1) v += w.st.savings[slot * 3] + w.st.savings[slot * 3 + 1] + w.st.savings[slot * 3 + 2];
+    return v;
+  };
+  const b0 = base.layer.fiscal.budgetView(1);
+  console.log(`  subsídio −300% ao grão no reino 1: subsídios ${b0.expense.subsidios.toFixed(1)} → ${b1.expense.subsidios.toFixed(1)}/mês, poupança dos produtores ${sav(base).toFixed(0)} → ${sav(sub).toFixed(0)}, grão ${mov0.toFixed(0)} → ${mov1.toFixed(0)}`);
+  check(b1.expense.subsidios > b0.expense.subsidios * 2 && sav(sub) > sav(base), "subsídio sai do Tesouro e chega ao lucro dos produtores");
+  // Output response needs econ-core's investment to read fiscal.goodRate (methodMargin ignores it today).
+  if (!(mov1 > mov0 * 1.05)) console.log("  (aviso) produção não responde ao subsídio: investimento do núcleo ainda ignora goodRate");
+
+  // Shortage: empty the grain of one Feira and keep its use → price climbs; refill → falls.
+  const m = L0.market;
+  const f = base.st.feira[0];
+  const mem = (fn: (slot: number) => void) => {
+    for (let slot = 0; slot < base.st.count; slot++) if (base.st.feira[slot] === f) fn(slot);
+  };
+  const p0 = m.price(f, GOOD.grao);
+  mem((slot) => {
+    base.st.stock[slot * G + GOOD.grao] = 0;
+    base.st.consumed[slot * G + GOOD.grao] = Math.max(base.st.consumed[slot * G + GOOD.grao], 20);
+  });
+  for (let d = DAYS_C; d < DAYS_C + 90; d++) {
+    mem((slot) => {
+      base.st.stock[slot * G + GOOD.grao] = 0;
+    });
+    mem((slot) => {
+      if (base.st.slotId[slot] % 30 === d % 30) L0.marketPort.take(slot, f, GOOD.grao, 20);
+    });
+    L0.daily(d);
+  }
+  const p1 = m.price(f, GOOD.grao);
+  mem((slot) => {
+    base.st.stock[slot * G + GOOD.grao] = 5000;
+  });
+  for (let d = DAYS_C + 90; d < DAYS_C + 240; d++) {
+    mem((slot) => {
+      if (base.st.slotId[slot] % 30 === d % 30) L0.marketPort.take(slot, f, GOOD.grao, 20);
+    });
+    L0.daily(d);
+  }
+  const p2 = m.price(f, GOOD.grao);
+  console.log(`  escassez de grão na ${m.name(f)}: ${p0.toFixed(2)} → ${p1.toFixed(2)} (celeiro vazio) → ${p2.toFixed(2)} (celeiro cheio)`);
+  check(p1 > p0 * 1.3, "falta de grão faz o preço subir");
+  check(p2 < p1 * 0.7, "fartura derruba o preço");
+
+  // Scale: 2400 settlements in 200 realms (the real world has ~4300 in ~390) — market layer cost only.
+  PROF?.fill(0);
+  const big = runCore(2400, 1440, 0, 12);
+  console.log(`  escala: ${big.layer.market.count} Feiras, ${big.layer.trade.routeCount} rotas, fluxos ${big.layer.trade.flows([]).length} → camada de mercado ${big.msLayer.toFixed(4)} ms/dia`);
+  if (PROF) console.log(`  perfil (ms/dia, todas as execuções): mercado ${(PROF[0] / 1440).toFixed(4)} comércio ${(PROF[1] / 1440).toFixed(4)} tratados ${(PROF[2] / 1440).toFixed(4)} fiscal ${(PROF[3] / 1440).toFixed(4)}; anual: Feiras ${(PROF[4] / 4).toFixed(2)} ms, rotas ${(PROF[5] / 4).toFixed(2)} ms por reconstrução`);
+  check(big.layer.trade.flows([]).length <= 200, "≤ 200 fluxos para o mapa");
+}
 console.log(fails ? `FALHAS: ${fails}` : "TUDO OK");
 process.exit(fails ? 1 : 0);

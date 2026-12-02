@@ -9,6 +9,7 @@ import { ECON_ORDER_KINDS, type EconEvent, type EconOrder, type EconSettlementVi
 import { GOOD_NAME, type EconomyDepsExt, type EconomyImpl } from "./index";
 import { ARMY_NEED } from "./index";
 import { createCoreParts } from "./construction";
+import { createBaseline, setBaselineArmyRows } from "./baseline";
 import { generateDeposits, areaPotentials, depositRevealed, depositActive } from "./deposits";
 import { ideaBit, methodsMaskFor } from "./catalog";
 import { SLOT_DEPOSITS } from "./production";
@@ -160,6 +161,9 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     methodsMask: (viewer, building) => methodsMaskFor(building, host.ideas.adopted(viewer)),
   });
   econ.setLotOrder(core.lotOrder);
+  // econ-core baseline.ts: far (tier-0) realms run one aggregated month each, O(realms).
+  setBaselineArmyRows(ARMY_NEED);
+  econ.installBaseline(createBaseline(() => deps));
   econ.init(deps);
   // Army quality + recruit hooks in the war engine (§8; additive field read by war/engine.ts).
   if (engine) engine.econHooks = { qualityMul: (p) => econ.armyQualityMul(p), onRecruit: (p, men) => econ.onRecruit(p, men) };

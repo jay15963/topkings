@@ -46,6 +46,7 @@ import {
   type TreatyTerms,
   type TreatyView,
 } from "./types";
+import type { EconBaseline } from "./baseline";
 
 export * from "./types";
 
@@ -78,6 +79,10 @@ const TERRA_WEIGHT = 0.5;
 /** Rate limit: one Chronicle event per type per realm per year. */
 const EVT_TYPES = 9;
 const MAX_TREATIES_PER_REALM = 8;
+/** LOD (§9): a far (tier-0) realm samples one month in LOD_PERIOD and books it × LOD_PERIOD. */
+const LOD_PERIOD = 12;
+/** Neighbour realms (tier 1) that run econ-core in full detail, nearest first. */
+const MAX_TIER1 = 4;
 
 function ideaMulOf(mask: number): number {
   let bits = 0;
@@ -135,6 +140,14 @@ interface Realm {
   aiCooldown: number;
   /** Output multiplier from adopted Ideas (view cache, refreshed each realm month from the mask). */
   ideaMul: number;
+  /** LOD (§9): realm months left before a tier-0 realm opens its next sampled month. */
+  lodWait: number;
+  /** LOD: first day of the open 30-day window in which a tier-0 realm's settlements run. */
+  winStart: number;
+  /** Months the next realm-month books cover (tier 0 = LOD_PERIOD, else 1). */
+  lodMonths: number;
+  /** Bit g = price of g currently spiking (hysteresis: on at 3×, re-armed below 2.4×). */
+  spikeMask: number;
 }
 
 function newRealm(id: PolityId): Realm {
@@ -178,6 +191,10 @@ function newRealm(id: PolityId): Realm {
     lastMonth: -1,
     aiCooldown: 0,
     ideaMul: 1,
+    lodWait: 0,
+    winStart: 0,
+    lodMonths: 1,
+    spikeMask: 0,
   };
   return r;
 }
@@ -481,7 +498,7 @@ export function createEconomy(parts: EconParts = {}) {
 
   // ---- settlement month (baseline) ----
   function settlementMonth(slot: number, s: EconSettlementView, r: Realm, day: number): void {
-    if (coreHook && r.tier === 2) {
+    if (coreHook && r.tier >= 1) {
       const t0 = now();
       coreHook.settlementMonth(st, slot, s, r, day);
       coreMsAcc += now() - t0;
@@ -495,6 +512,8 @@ export function createEconomy(parts: EconParts = {}) {
     const cell = s.cell;
     const k = s.pop / 1000;
     if (k <= 0) return;
+    // A sampled month of a far realm stands for LOD_PERIOD months (population / loyalty effects).
+    const lodMul = r.tier === 0 ? LOD_PERIOD : 1;
     const fert = grid.fertility[cell] ?? 0;
     const coast = grid.coastKm[cell] <= 15;
     const river = grid.river[cell];
@@ -551,6 +570,16 @@ export function createEconomy(parts: EconParts = {}) {
     craft(GOOD.pao, 0.4, GOOD.grao, 0.8);
     craft(GOOD.vinho, 0.2, GOOD.frutas, 1.2);
     if (shL > 0.02) craft(GOOD.papel, 0.05, GOOD.linho, 1);
+    // Bronze: copper with a tenth of tin (both from rough ground).
+    if (stock[o + GOOD.estanho] + prod[o + GOOD.estanho] > 0.01) {
+      const tin = stock[o + GOOD.estanho] + prod[o + GOOD.estanho];
+      const made = Math.min(art * 0.04, (stock[o + GOOD.cobre] + prod[o + GOOD.cobre]) / 0.9, tin / 0.1);
+      if (made > 0) {
+        prod[o + GOOD.bronze] += made;
+        cons[o + GOOD.cobre] += made * 0.9;
+        cons[o + GOOD.estanho] += made * 0.1;
+      }
+    }
     // Into store.
     for (let g = 0; g < G; g++) stock[o + g] += prod[o + g] - cons[o + g];
     // Army draw (§8): this town's share of the realm's men.
@@ -571,6 +600,11 @@ export function createEconomy(parts: EconParts = {}) {
     const sat = basket(o, need, food, k, r);
     const comfort = comfortBasket(o, k, shA + shL, r);
     const lux = shA + shL > 0.05 ? luxBasket(o, k * (shA * 0.3 + shL), r) : 0;
+    // Upkeep sinks (§1 obras): firewood and timber, masonry, tool wear, bronze fittings.
+    take(o, GOOD.madeira, k * 0.3, r);
+    take(o, GOOD.pedra, k * 0.12, r);
+    take(o, GOOD.ferramentas, k * shA * 0.08, r);
+    take(o, GOOD.bronze, k * shA * 0.05, r);
     const sol = 4 * sat + 4 * comfort + 2 * lux;
     for (let c = 0; c < 3; c++) {
       const i = slot * 3 + c;
@@ -610,8 +644,8 @@ export function createEconomy(parts: EconParts = {}) {
     // SoL effects (§4): loyalty toward expected, hunger losses, famine.
     const meanSol = st.sol[slot * 3] * shC + st.sol[slot * 3 + 1] * shA + st.sol[slot * 3 + 2] * shL;
     const exp = EXPECTED_SOL[0] * shC + EXPECTED_SOL[1] * shA + EXPECTED_SOL[2] * shL;
-    d.addLoyalty(s.id, Math.max(-1.5, Math.min(1, (meanSol - exp) * 0.05)));
-    if (sat < 0.6) d.addPop(s.id, -(0.6 - sat) * 0.01 * s.pop);
+    d.addLoyalty(s.id, Math.max(-1.5, Math.min(1, (meanSol - exp) * 0.05)) * lodMul);
+    if (sat < 0.6) d.addPop(s.id, -Math.min(0.3, (0.6 - sat) * 0.01 * lodMul) * s.pop);
     // (Growth bonus from SoL: pops.ts — each addPop re-aggregates the realm, so the baseline only hurts.)
     if (sat < 0.4) {
       if (st.famine[slot] < 255) st.famine[slot]++;
@@ -701,6 +735,12 @@ export function createEconomy(parts: EconParts = {}) {
   function realmMonth(r: Realm, day: number): void {
     const d = deps!;
     const G = GOOD_COUNT;
+    // LOD (§9): a far realm sleeps LOD_PERIOD − 1 months, then opens a 30-day window in which its
+    // settlements run; the books of that sampled month are scaled to the whole period.
+    if (r.tier === 0 && r.lodWait > 0) {
+      if (--r.lodWait === 0) r.winStart = day;
+      return;
+    }
     // Swap the monthly accumulators.
     for (let g = 0; g < G; g++) {
       r.prod[g] = r.prodCur[g];
@@ -719,7 +759,12 @@ export function createEconomy(parts: EconParts = {}) {
       r.price[g] += 0.35 * (target - r.price[g]);
       // Goods the realm holds or makes itself never "arrive" (goodArrived fires on imports only).
       if (r.stock[g] > 0.05 || r.prod[g] > 0) r.seen |= 1 << g;
-      if (r.price[g] >= 3 * BASE_PRICE[g] && r.dem[g] > 1 && r.prod[g] > 0.5) {
+      const bit = 1 << g;
+      if (r.spikeMask & bit) {
+        if (r.price[g] < 2.4 * BASE_PRICE[g]) r.spikeMask &= ~bit;
+      } else if (r.price[g] >= 3 * BASE_PRICE[g] && r.dem[g] > 1 && r.prod[g] > 0.5) {
+        // Counted once per rising edge (hysteresis), not every month the price stays high.
+        r.spikeMask |= bit;
         stats.spikes++;
         if (allowEvent(r, 1, day, r.id === d.playerPolity())) {
           const cap = d.settlement(d.capitalOf(r.id));
@@ -763,7 +808,8 @@ export function createEconomy(parts: EconParts = {}) {
     if (treasury <= 0) subs = 0;
     b.expense.subsidios = subs;
     // The war module already credited the full land income: take back the (1 − weight) share.
-    const delta = r.headCur + r.goodsCur + r.prodTaxCur + b.income.comercio + b.income.tratados - subs - land * (1 - TERRA_WEIGHT) - b.expense.tratados;
+    const mo = r.lodMonths;
+    const delta = (r.headCur + r.goodsCur + r.prodTaxCur - subs - land * (1 - TERRA_WEIGHT)) * mo + b.income.comercio + b.income.tratados - b.expense.tratados;
     d.addTreasury(r.id, delta);
     b.treasury = d.treasury(r.id);
     const inc = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
@@ -775,7 +821,11 @@ export function createEconomy(parts: EconParts = {}) {
     b.expense.tratados = 0;
     // Head tax ≥ "Pesado" upsets the towns (§4): applied to the capital as a realm-wide proxy.
     const taxPain = (r.stratumTax[0] >= 3 ? 0.1 : 0) + (r.stratumTax[0] >= 4 ? 0.2 : 0);
-    if (taxPain > 0) d.addLoyalty(d.capitalOf(r.id), -taxPain * 5);
+    if (taxPain > 0) d.addLoyalty(d.capitalOf(r.id), -taxPain * 5 * mo);
+    // Next window: far realms sample one month in LOD_PERIOD; nearer realms every month.
+    r.lodMonths = r.tier === 0 ? LOD_PERIOD : 1;
+    r.lodWait = r.tier === 0 ? LOD_PERIOD - 1 : 0;
+    if (r.lodWait === 0) r.winStart = day;
     r.lastMonth = Math.floor(day / ECON_CYCLE_DAYS);
     r.ideaMul = ideaMulOf(d.ideasMask(r.id));
     // AI (every realm but the player's).
@@ -985,6 +1035,8 @@ export function createEconomy(parts: EconParts = {}) {
 
   /** Lot orders (econ-core construction.ts installs this). */
   let coreHook: EconCoreHook | null = null;
+  /** Aggregated far-realm economy (econ-core baseline.ts), tier 0 only. */
+  let baseHook: EconBaseline | null = null;
   let tierPlayer = -1;
   let coreMsAcc = 0;
   let coreMs = 0;
@@ -996,25 +1048,51 @@ export function createEconomy(parts: EconParts = {}) {
   function recomputeTiers(): void {
     const d = deps!;
     const player = d.playerPolity();
-    for (const r of realmList) r.tier = 0;
+    const prev = tierScratch;
+    prev.clear();
+    for (const r of realmList) {
+      if (r.tier) prev.add(r.id);
+      r.tier = 0;
+    }
     if (player) {
       const pr = realms.get(player);
-      // Tier 2 = the player's own realm: econ-core (lots, deposits, Idea methods) runs only there (perf).
+      // Tier 2 = the player's own realm; tier 1 = the nearest neighbours (≤ 1500 km, at most MAX_TIER1)
+      // and the player's treaty partners. Both run econ-core (lots, construction, methods); the rest
+      // run the sampled baseline (LOD_PERIOD) — §9.
       if (pr) pr.tier = 2;
       const cap = d.settlement(d.capitalOf(player));
-      if (cap)
+      if (cap) {
+        const near: { r: Realm; km: number }[] = [];
         for (const r of realmList) {
-          if (r.tier) continue;
+          if (r.tier || r.pop <= 0) continue;
           const c = d.settlement(d.capitalOf(r.id));
-          if (c && kmBetween(cap.lon, cap.lat, c.lon, c.lat) <= 1500) r.tier = 1;
+          if (!c) continue;
+          const km = kmBetween(cap.lon, cap.lat, c.lon, c.lat);
+          if (km <= 1500) near.push({ r, km });
         }
-      for (const t of treaties) if (t.state === "active") realmOf(t.fromId).tier = realmOf(t.toId).tier = 1;
+        near.sort((a, b) => a.km - b.km || a.r.id - b.r.id);
+        for (let i = 0; i < Math.min(MAX_TIER1, near.length); i++) near[i].r.tier = 1;
+      }
+      for (const t of treaties)
+        if (t.state === "active" && (t.fromId === player || t.toId === player)) {
+          const a = realmOf(t.fromId);
+          const b = realmOf(t.toId);
+          if (!a.tier) a.tier = 1;
+          if (!b.tier) b.tier = 1;
+        }
     } else {
-      // Spectator: the 20 most populous realms in full detail.
+      // Spectator: the most populous realms in full detail.
       const top = realmList.slice().sort((a, b) => b.pop - a.pop || a.id - b.id);
-      for (let i = 0; i < Math.min(20, top.length); i++) top[i].tier = 1;
+      for (let i = 0; i < Math.min(MAX_TIER1, top.length); i++) top[i].tier = 1;
     }
+    // Waking realms drop their sleep (their next books cover one month).
+    for (const r of realmList)
+      if (r.tier && !prev.has(r.id)) {
+        r.lodWait = 0;
+        r.lodMonths = 1;
+      }
   }
+  const tierScratch = new Set<number>();
 
   // ---- snapshot ----
   function snapshot(viewer: PolityId, day: number): EconSnapshot | null {
@@ -1235,9 +1313,12 @@ export function createEconomy(parts: EconParts = {}) {
       h = fnv(h, Math.round(s * 64));
       h = fnv(h, Math.round(r.armySupply * 4096));
       h = fnv(h, r.stratumTax[0] + r.stratumTax[1] * 8 + r.stratumTax[2] * 64);
+      h = fnv(h, r.lodWait + r.lodMonths * 64 + r.tier * 4096);
+      h = fnv(h, r.spikeMask);
     }
     for (const t of treaties) h = fnv(fnv(h, t.id), t.monthsDone + (t.state === "active" ? 1000 : 0));
     if (coreHook) h = fnv(h, coreHook.checksum());
+    if (baseHook) h = fnv(h, baseHook.checksum());
     return h >>> 0;
   }
 
@@ -1245,7 +1326,7 @@ export function createEconomy(parts: EconParts = {}) {
     [s.sid, s.pol, s.stock, s.produced, s.consumed, new Uint8Array(s.lotBuilding.buffer, s.lotBuilding.byteOffset, s.lotBuilding.length), s.lotLevel, s.lotMethod, s.lotDeposit, s.lotStaff, s.lotEff, s.lotProfit, s.lotBuild, s.lotOwner, s.strataShare, s.sol, s.wage, s.savings, s.employed, s.instrucao, s.obraCap, s.feira, s.famine, s.mark] as const;
 
   const codec: StateCodec = {
-    version: 1,
+    version: 2,
     save(w: StateWriter) {
       w.i32(st.cap);
       w.i32(st.n);
@@ -1280,6 +1361,10 @@ export function createEconomy(parts: EconParts = {}) {
         w.i32(r.lastMonth);
         w.i32(r.aiCooldown);
         w.f64(r.ideaMul);
+        w.i32(r.lodWait);
+        w.i32(r.winStart);
+        w.i32(r.lodMonths);
+        w.i32(r.spikeMask);
         w.str(JSON.stringify(r.budget));
       }
       w.str(JSON.stringify(treaties));
@@ -1289,6 +1374,8 @@ export function createEconomy(parts: EconParts = {}) {
       for (const a of [hist.day, hist.treasury, hist.income, hist.expense, hist.strataPop, hist.sol, hist.instrucao, hist.armySupply, hist.price, hist.produced, hist.consumed, hist.stock]) w.array(a);
       w.u8(coreHook ? 1 : 0);
       if (coreHook) coreHook.codec.save(w);
+      w.u8(baseHook ? 1 : 0);
+      if (baseHook) baseHook.codec.save(w);
     },
     load(rd: StateReader) {
       const cap = rd.i32();
@@ -1332,6 +1419,10 @@ export function createEconomy(parts: EconParts = {}) {
         r.lastMonth = rd.i32();
         r.aiCooldown = rd.i32();
         r.ideaMul = rd.f64();
+        r.lodWait = rd.i32();
+        r.winStart = rd.i32();
+        r.lodMonths = rd.i32();
+        r.spikeMask = rd.i32();
         r.budget = JSON.parse(rd.str()) as BudgetView;
       }
       treaties = JSON.parse(rd.str()) as Treaty[];
@@ -1341,6 +1432,7 @@ export function createEconomy(parts: EconParts = {}) {
       hist.head = rd.i32();
       for (const a of [hist.day, hist.treasury, hist.income, hist.expense, hist.strataPop, hist.sol, hist.instrucao, hist.armySupply, hist.price, hist.produced, hist.consumed, hist.stock]) rd.arrayInto(a);
       if (rd.u8() === 1 && coreHook) coreHook.codec.load(rd);
+      if (rd.u8() === 1 && baseHook) baseHook.codec.load(rd);
       events = [];
       freeHint = 0;
       histDirty = mapDirty = true;
@@ -1369,19 +1461,31 @@ export function createEconomy(parts: EconParts = {}) {
         tierPlayer = pl;
         if (pl) recomputeTiers();
       }
+      // econ-core baseline.ts: slot bookkeeping of the aggregated far-realm economy (O(N/30) int compares).
+      if (baseHook) baseHook.daily(st, day);
       // Settlements on this slot.
       for (let i = slot; i < st.n; i += ECON_CYCLE_DAYS) {
         const id = st.sid[i];
         if (id < 0) continue;
+        // Far (tier-0) realms run aggregated (baseline.ts realmMonth), not town by town.
+        if (baseHook) {
+          const rb = realms.get(st.pol[i]);
+          if (rb && rb.tier === 0) continue;
+        }
         const s = d.settlement(id);
         if (!s) continue;
         const r = realms.get(st.pol[i]) ?? realmOf(st.pol[i]);
+        // LOD: a sleeping far realm skips its towns outside the sampled window.
+        if (r.lodWait > 0 && r.tier === 0) continue;
+        if (r.tier === 0 && (day <= r.winStart || day - r.winStart > ECON_CYCLE_DAYS)) continue;
         settlementMonth(i, s, r, day);
       }
       // Realms on this slot (+ their treaties).
       for (let k = 0; k < realmList.length; k++) {
         const r = realmList[k];
         if (r.id % ECON_CYCLE_DAYS !== slot) continue;
+        // A far realm whose sampled window closes now books one aggregated month (baseline.ts).
+        if (baseHook && r.tier === 0 && r.lodWait === 0) baseHook.realmMonth(st, r, day);
         realmMonth(r, day);
       }
       for (let k = 0; k < treaties.length; k++) if (treaties[k].id % ECON_CYCLE_DAYS === slot) treatyMonth(treaties[k], day);
@@ -1429,6 +1533,10 @@ export function createEconomy(parts: EconParts = {}) {
         const ce = coreHook.drainEvents();
         for (let i = 0; i < ce.length; i++) events.push(ce[i]);
       }
+      if (baseHook) {
+        const be = baseHook.drainEvents();
+        for (let i = 0; i < be.length; i++) events.push(be[i]);
+      }
       if (!events.length) return events;
       const e = events;
       events = [];
@@ -1442,6 +1550,12 @@ export function createEconomy(parts: EconParts = {}) {
     installCore(h: EconCoreHook | null) {
       coreHook = h;
     },
+    /** Install the aggregated far-realm economy (baseline.ts, econ-core). Must run before a restore. */
+    installBaseline(h: EconBaseline | null) {
+      baseHook = h;
+    },
+    /** View/debug: aggregated far-realm info (baseline.ts). */
+    baselineInfo: (p: PolityId) => (baseHook ? baseHook.realmInfo(p) : null),
     realmPrice: (p: PolityId, g: GoodId) => realms.get(p)?.price[g] ?? BASE_PRICE[g],
     realmTotals(p: PolityId) {
       const r = realms.get(p);

@@ -5,7 +5,7 @@
  * Visão geral, Estoque, Produção, Mercado, Impostos, População, Orçamento, Tratados. Opens with the
  * top-bar ledger button or the L key; Esc closes. Reads EconStore only; orders go through store.order.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { GOOD_COUNT, GOOD_GROUP_LABEL, GOOD_TAX_MAX, GOOD_TAX_MIN, STRATUM_LABEL, type EconSnapshot, type TreatyView } from "@/game/sim/economy/types";
 import { yearASFromDay } from "@/game/time/calendar";
 import { attachSimHud, fmtYear } from "../simHud";
@@ -14,6 +14,7 @@ import { Donut, LineChart, Meter, PairBars, Sparkline, StackedArea, type Series 
 import GoodIcon from "./GoodIcon";
 import { BUILDINGS_UI, GOODS_UI, GROUP_ORDER, KIND_COLOR, KIND_LABEL, TAX_LEVEL_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import { LEDGER_TABS, type EconStore, type LedgerTab } from "./econStore";
+import { RangePicker } from "./Windows";
 import styles from "./Economy.module.css";
 
 const STRATA_COLOR = ["#7fa35a", "#c9804a", "#5d7fa3"];
@@ -35,13 +36,7 @@ const EXPENSE_LABEL: Record<string, [string, string]> = {
 
 export default function Ledger({ store }: { store: EconStore }) {
   const s = store.snap;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && store.open) store.setOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [store]);
+  // Esc is handled by EconHud (store.escape: topmost surface first).
   if (!store.open || !s) return null;
   return (
     <div className={styles.ledgerBackdrop} onPointerDown={(e) => e.target === e.currentTarget && store.setOpen(false)}>
@@ -57,6 +52,7 @@ export default function Ledger({ store }: { store: EconStore }) {
             <Stat label="Saldo do mês" value={(s.budget && s.budget.net >= 0 ? "+" : "") + fmtMoney(s.budget?.net ?? 0)} tone={(s.budget?.net ?? 0) >= 0 ? "good" : "bad"} />
             <Stat label="Mês" value={`${s.month}`} />
           </div>
+          <RangePicker store={store} />
           <button type="button" className={styles.closeBtn} aria-label="Fechar" onClick={() => store.setOpen(false)}>
             ✕
           </button>
@@ -170,7 +166,7 @@ function Overview({ store, s }: { store: EconStore; s: EconSnapshot }) {
         <Kpi label="Exército equipado" value={`${Math.round(s.armySupply * 100)}%`} meter={s.armySupply} />
       </div>
       <Card title="Tesouro nos últimos dez anos" wide>
-        <LineChart series={tSeries} height={170} fmt={fmtMoney} xLabel={monthLabel(store)} />
+        <LineChart series={tSeries} height={170} fmt={fmtMoney} xLabel={monthLabel(store)} tail={store.range} />
       </Card>
       <Card title="Faltas no reino">
         {shortages.length === 0 ? (
@@ -267,7 +263,7 @@ function Stock({ store, s }: { store: EconStore; s: EconSnapshot }) {
               const bal = prod[g.id] - cons[g.id];
               const months = cons[g.id] > 0.01 ? stock[g.id] / cons[g.id] : Infinity;
               return (
-                <tr key={g.id} className={styles.rowLink} onClick={() => { store.setGood(g.id); store.setTab("mercado"); }}>
+                <tr key={g.id} className={styles.rowLink} onClick={() => { store.setGood(g.id); store.openWindow({ kind: "good", id: g.id }); }}>
                   <td className={styles.goodCell}><GoodIcon good={g.id} />{g.name}</td>
                   <td>{fmtNum(stock[g.id], stock[g.id] < 10 ? 1 : 0)}</td>
                   <td>{fmtNum(prod[g.id], 1)}</td>
@@ -445,19 +441,22 @@ function Market({ store, s }: { store: EconStore; s: EconSnapshot }) {
         </div>
         <div className={styles.legendRow}><span><i className={styles.barKeyA} />Oferta</span><span><i className={styles.barKeyB} />Demanda</span><span>preço em moedas</span></div>
         <div className={styles.scrollBox}>
-          <PairBars rows={rows} picked={g} onPick={(k) => store.setGood(k)} fmt={(v) => fmtNum(v, v < 10 ? 1 : 0)} />
+          <PairBars rows={rows} picked={g} onPick={(k) => (k === g ? store.openWindow({ kind: "good", id: k }) : store.setGood(k))} fmt={(v) => fmtNum(v, v < 10 ? 1 : 0)} />
         </div>
       </div>
       <div className={styles.col}>
-        <Card title={`${GOODS_UI[g].name}: preço em dez anos`}>
+        <Card title={`${GOODS_UI[g].name}: preço`}>
           <div className={styles.goodHead}>
             <GoodIcon good={g} size={40} />
             <div>
               <b>{fmtNum(feira.price[g], 2)} moedas</b>
               <span className={styles.muted}>preço base {fmtNum(GOODS_UI[g].basePrice, 1)} · {GOOD_GROUP_LABEL[GOODS_UI[g].group]}</span>
             </div>
+            <span className={styles.grow} />
+            <button type="button" className={styles.linkBtn} onClick={() => store.openWindow({ kind: "good", id: g })}>Ficha do bem ›</button>
+            <button type="button" className={styles.linkBtn} onClick={() => store.openWindow({ kind: "feira", id: feira.id })}>Ficha da Feira ›</button>
           </div>
-          <LineChart series={[{ label: "Preço", color: "#8a5a1c", values: ps }]} height={170} fmt={(v) => fmtNum(v, 2)} xLabel={monthLabel(store)} zero={false} />
+          <LineChart series={[{ label: "Preço", color: "#8a5a1c", values: ps }]} height={170} fmt={(v) => fmtNum(v, 2)} xLabel={monthLabel(store)} tail={store.range} zero={false} />
           <p className={styles.formula}>preço = base × (demanda ÷ oferta)^0,75, entre 0,2× e 5×</p>
         </Card>
         <Card title="Comparação entre Feiras">
@@ -638,10 +637,10 @@ function People({ store, s }: { store: EconStore; s: EconSnapshot }) {
         <p className={styles.muted}>Cestas: sobrevivência dá até 4 pontos, conforto até 4, luxo até 2. Bens substitutos contam pela metade ou mais.</p>
       </Card>
       <Card title="Padrão de vida em dez anos" wide>
-        <LineChart series={solSeries} height={160} xLabel={monthLabel(store)} />
+        <LineChart series={solSeries} height={160} xLabel={monthLabel(store)} tail={store.range} />
       </Card>
       <Card title="População por camada" wide>
-        <StackedArea series={popSeries} height={150} fmt={(v) => fmtNum(v)} xLabel={monthLabel(store)} />
+        <StackedArea series={popSeries} height={150} fmt={(v) => fmtNum(v)} xLabel={monthLabel(store)} tail={store.range} />
       </Card>
       <Card title="Cidades: emprego, salário, instrução e migração" wide>
         <table className={styles.table}>
@@ -690,7 +689,7 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
           series={h ? [{ label: "Despesas", color: "#a8321e", values: h.expense.subarray(0, n) }, { label: "Saldo", color: "#3f7a3a", values: net.map((v) => Math.max(0, v)) }] : []}
           height={180}
           fmt={fmtMoney}
-          xLabel={monthLabel(store)}
+          xLabel={monthLabel(store)} tail={store.range}
         />
         <p className={styles.muted}>A pilha toda é a receita do mês; o verde é o que sobra para o Tesouro.</p>
       </Card>
@@ -705,7 +704,7 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
         </>
       )}
       <Card title="Tesouro Real" wide>
-        <LineChart series={h ? [{ label: "Tesouro", color: "#c99a2e", values: h.treasury.subarray(0, n) }] : []} height={140} fmt={fmtMoney} xLabel={monthLabel(store)} />
+        <LineChart series={h ? [{ label: "Tesouro", color: "#c99a2e", values: h.treasury.subarray(0, n) }] : []} height={140} fmt={fmtMoney} xLabel={monthLabel(store)} tail={store.range} />
       </Card>
     </div>
   );
@@ -764,7 +763,7 @@ function Treaties({ store, s }: { store: EconStore; s: EconSnapshot }) {
   );
 }
 
-function ProposeForm({ store, s, onDone }: { store: EconStore; s: EconSnapshot; onDone: () => void }) {
+export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconStore; s: EconSnapshot; onDone: () => void; initialTarget?: number }) {
   const hud = attachSimHud(store.bus);
   const partners = useMemo(() => {
     const ids = new Map<number, string>();
@@ -774,10 +773,11 @@ function ProposeForm({ store, s, onDone }: { store: EconStore; s: EconSnapshot; 
     }
     for (const f of s.feiras) if (f.polityId !== s.polityId && !ids.has(f.polityId)) ids.set(f.polityId, hud.polity(f.polityId)?.name ?? `Reino ${f.polityId}`);
     for (const p of hud.polities.slice(0, 40)) if (p.id !== s.polityId && !ids.has(p.id)) ids.set(p.id, p.name);
+    if (initialTarget && !ids.has(initialTarget)) ids.set(initialTarget, hud.polity(initialTarget)?.name ?? `Reino ${initialTarget}`);
     return [...ids.entries()];
-  }, [s, hud]);
-  const [target, setTarget] = useState(partners[0]?.[0] ?? 0);
-  const [good, setGood] = useState(store.good);
+  }, [s, hud, initialTarget]);
+  const [target, setTarget] = useState(initialTarget || (partners[0]?.[0] ?? 0));
+  const [good, setGood] = useState(store.proposeGood >= 0 ? store.proposeGood : store.good);
   const [qty, setQty] = useState(10);
   const [months, setMonths] = useState(24);
   const [dir, setDir] = useState<"send" | "receive">("send");

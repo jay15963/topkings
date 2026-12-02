@@ -1,7 +1,9 @@
 /**
  * M4 "O Mercado" one-shots (ui-econ): the ledger opening (heavy book + paper + a warm chord), coins
  * (a purse of tuned metal clinks), a building finished (hammer taps + little bell), a treaty sealed
- * (wax stamp + two bells a fifth apart) and famine (low hollow drone + a falling choir breath).
+ * (wax stamp + two bells a fifth apart), famine (low hollow drone + a falling choir breath), a trade
+ * letter arriving (paper unfold + a rising two-note horn-like harp call) and a detail folio opening
+ * (a light page flick + one soft harp note).
  * Procedural, in the score's key, on the shared Sfx sub-mixes.
  */
 import type { InstrumentBank } from "./bank";
@@ -11,9 +13,9 @@ import { degreeAtOrAbove, degreeToMidi, type Key } from "./theory";
 import { ChoirSection, playBuffer } from "./voices";
 import { kBiquad } from "./nodes";
 
-export type EconSfxName = "ledger" | "coins" | "buildDone" | "treatySeal" | "famine";
-export const ECON_SFX: readonly EconSfxName[] = ["ledger", "coins", "buildDone", "treatySeal", "famine"];
-export const ECON_MIN_GAP: Record<EconSfxName, number> = { ledger: 0.4, coins: 2.5, buildDone: 1.5, treatySeal: 2, famine: 8 };
+export type EconSfxName = "ledger" | "coins" | "buildDone" | "treatySeal" | "famine" | "letter" | "folio";
+export const ECON_SFX: readonly EconSfxName[] = ["ledger", "coins", "buildDone", "treatySeal", "famine", "letter", "folio"];
+export const ECON_MIN_GAP: Record<EconSfxName, number> = { ledger: 0.4, coins: 2.5, buildDone: 1.5, treatySeal: 2, famine: 8, letter: 3, folio: 0.15 };
 
 export class EconSounds {
   constructor(
@@ -127,5 +129,22 @@ export class EconSounds {
     choir.releaseAll(t + 2.2, 1.4);
     choir.stop(t + 5);
     k.airSwell(t + 0.3, 1.8, 900, 220, 0.05 * g, k.hall);
+  }
+
+  /** An AI trade letter arrives: the envelope unfolds and a short rising call asks for an answer. */
+  letter(t: number, key: Key, g: number): void {
+    const k = this.kit;
+    k.paper(this.bank.paper.unfold, t, 0.45 * g, 0.25, 1.05, k.dry);
+    const b = degreeAtOrAbove(key, 67);
+    k.harp(degreeToMidi(key, b), t + 0.18, 0.13 * g, -0.2, k.hall);
+    k.harp(degreeToMidi(key, b + 2), t + 0.34, 0.12 * g, 0.1, k.hall);
+    k.chime(degreeToMidi(key, b + 4), t + 0.52, 0.06 * g, 0.3, k.hall);
+  }
+
+  /** A detail window (good, building, Feira) opens: a light page flick and one soft harp note. */
+  folio(t: number, key: Key, g: number): void {
+    const k = this.kit;
+    k.paper(this.bank.paper.rustle, t, 0.22 * g, this.rng.range(-0.3, 0.3), this.rng.range(1.15, 1.3), k.dry);
+    k.harp(degreeToMidi(key, degreeAtOrAbove(key, 72) + Math.floor(this.rng.range(0, 3)) * 2), t + 0.05, 0.07 * g, 0.15, k.hall);
   }
 }

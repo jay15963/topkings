@@ -5,11 +5,14 @@
  *  - subsidises (−50 %) grão and armas at war when short, clears the subsidy in peace;
  *  - at most one treaty proposal a year: shortage of a survival/strategic good → the neighbouring
  *    realm at peace with the cheapest price for it (letter to the player when it is the player);
- *  - lot orders (build / method) go through the same applyOrder once construction.ts installs them.
+ *  - full-detail neighbours (tier ≥ 1) commission one crown building a year in the capital (shortage-led);
+ *    their lot methods and private investment run in econ-core (construction.ts investSlot).
  */
 import type { PolityId } from "../types";
-import { GOOD, type GoodId } from "../economy/types";
-import type { EconomyDepsExt, EconomyImpl } from "../economy/index";
+import { GOOD, LOTS_BY_STAGE, MAX_LOTS, type GoodId } from "../economy/types";
+import type { EconomyDepsExt, EconomyImpl, EconRealm } from "../economy/index";
+
+type EconRealmView = EconRealm;
 
 const WANTED: readonly GoodId[] = [GOOD.grao, GOOD.sal, GOOD.armas, GOOD.cavalos, GOOD.estanho, GOOD.ferro, GOOD.tecidos];
 const AT_WAR_SUBSIDY: readonly GoodId[] = [GOOD.grao, GOOD.armas];
@@ -34,8 +37,12 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
       const want = atWar && short && treasury > 3 * upkeep ? -50 : 0;
       if (r.goodTax[g] !== want) econ.applyOrder({ kind: "setGoodTax", polityId: p, good: g, rate: want }, day, "ai");
     }
-    // 3. One treaty proposal a year when a wanted good is short.
+    // 3. Crown works (full-detail neighbours only, LOD §9): one building a year in the capital's first
+    //    free lot when the Tesouro holds a year of upkeep. Shortages pick the building; econ-core's
+    //    investSlot keeps choosing the methods of AI lots every month.
     const year = Math.floor(day / 360);
+    if (r.tier >= 1 && day % 360 < 30 && treasury > 12 * upkeep) crownBuild(p, r, day, atWar);
+    // 4. One treaty proposal a year when a wanted good is short.
     // Year of the last proposal lives in the realm ledger (saved by the economy codec).
     if (r.aiCooldown === year + 1 || !r.tier) return;
     let need = -1;
@@ -70,5 +77,32 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     const qty = Math.max(1, Math.round(r.dem[need] * 0.3 * 10) / 10);
     econ.applyOrder({ kind: "proposeTreaty", polityId: p, targetId: best, terms: { good: need, qty, price: Math.round(bestPrice * 1.15 * 100) / 100, months: 24, direction: "receive" } }, day, "ai");
   };
+  const short = (r: EconRealmView, g: GoodId) => r.cons[g] + r.dem[g] * 0.2 > r.prod[g] * 1.05;
+  const pick: string[] = [];
+  function crownBuild(p: PolityId, r: EconRealmView, day: number, atWar: boolean): void {
+    const capId = deps.capitalOf(p);
+    const cap = deps.settlement(capId);
+    if (!cap) return;
+    const st = econ.state();
+    const slot = capId >= 0 && capId < st.slotOf.length ? st.slotOf[capId] : -1;
+    if (slot < 0) return;
+    const lots = LOTS_BY_STAGE[Math.max(0, Math.min(4, cap.stage))];
+    let lot = -1;
+    for (let l = 0; l < lots; l++)
+      if (st.lotBuilding[slot * MAX_LOTS + l] < 0) {
+        lot = l;
+        break;
+      }
+    if (lot < 0) return;
+    pick.length = 0;
+    if (short(r, GOOD.grao)) pick.push("fazenda", "pesqueiro");
+    if (atWar && (short(r, GOOD.armas) || r.armySupply < 0.8)) pick.push("armeiro", "ferraria", "haras");
+    if (short(r, GOOD.ferramentas)) pick.push("ferraria");
+    if (short(r, GOOD.tecidos)) pick.push("tecelaria", "linhal", "pastagem");
+    if (short(r, GOOD.ceramica)) pick.push("olaria", "barreiro");
+    if (short(r, GOOD.pao)) pick.push("moinho");
+    pick.push("fazenda", "pastagem", "lenhadores", "pedreira", "armazem");
+    for (const key of pick) if (econ.applyOrder({ kind: "buildInLot", polityId: p, settlementId: capId, lot, buildingKey: key }, day, "ai") === null) return;
+  }
   econ.setAi(tick);
 }

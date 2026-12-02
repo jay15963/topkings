@@ -18,6 +18,8 @@ export const INSTR_SCALE = 100;
 const BASE_GROWTH = 0.0005;
 /** Share of savings a stratum may draw per month when its income cannot buy the survival basket. */
 const SAVINGS_DRAW = 0.25;
+/** Migration key of a realm without Feiras (market not wired): above any real Feira id. */
+const MIG_REALM_BASE = 4096;
 
 const SCR_SAT = new Float64Array(9);
 const SCR_STRATUM_POP = new Float64Array(S);
@@ -213,13 +215,14 @@ export function popsSlot(st: EconCore, slot: number, s: EconSettlementView, ctx:
   st.strataShare[so + 1] = n1;
   st.strataShare[so + 2] = n2;
 
-  // --- Migration inside the Feira toward the best SoL with room.
-  const f = st.feira[slot];
+  // --- Migration inside the Feira toward the best SoL with room (no Feira yet: inside the realm,
+  // keyed MIG_REALM_BASE + polity bucket; a bucket shared by two realms only loses moves — dest.polity).
+  const f = st.feira[slot] > 0 ? st.feira[slot] : MIG_REALM_BASE + (polity & 1023);
   if (f > 0) {
     ensureFeira(st, f);
     const best = st.feiraBestSlot[f];
     const fresh = st.feiraBestDay[f] >= day - 30;
-    if (fresh && best >= 0 && best !== slot && st.slotId[best] >= 0 && st.feira[best] === f) {
+    if (fresh && best >= 0 && best !== slot && st.slotId[best] >= 0 && (st.feira[best] > 0 ? st.feira[best] : MIG_REALM_BASE + (st.polity[best] & 1023)) === f) {
       const gap = st.feiraBestSol[f] - meanSol - 1;
       if (gap > 0) {
         const dest = deps.settlement(st.slotId[best]);

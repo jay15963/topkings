@@ -13,7 +13,7 @@ import type { CityEconView, DepositView, EconHistory, EconOrder, EconSnapshot } 
 import { ORDER_REJECT_TEXT, type Order } from "@/game/sim/types";
 import type { CrownStore } from "../crown/crownStore";
 import { FakeEcon } from "./fake";
-import { BUILDINGS_UI } from "./meta";
+import { BUILDINGS_UI, GOODS_UI } from "./meta";
 
 export type LedgerTab = "geral" | "estoque" | "producao" | "mercado" | "impostos" | "populacao" | "orcamento" | "tratados";
 export const LEDGER_TABS: { key: LedgerTab; label: string }[] = [
@@ -27,7 +27,12 @@ export const LEDGER_TABS: { key: LedgerTab; label: string }[] = [
   { key: "tratados", label: "Tratados" },
 ];
 
-export type EconSfx = "ledger" | "coins" | "buildDone" | "treatySeal" | "famine";
+export type EconSfx = "ledger" | "coins" | "buildDone" | "treatySeal" | "famine" | "letter" | "folio";
+
+/** Detail windows (Paradox-style): a good, a building type (with its method table) or a Feira. */
+export type EconWindow = { kind: "good"; id: number } | { kind: "building"; id: number; settlementId?: number; lot?: number } | { kind: "feira"; id: number };
+/** History ranges in months for every chart. */
+export const HISTORY_RANGES: readonly number[] = [10, 50, 120];
 
 export function econSfx(bus: Bus, name: EconSfx | SfxName): void {
   bus.emit("sfx", { name: name as SfxName });
@@ -50,6 +55,12 @@ export class EconStore {
   good = 0;
   feira = 0;
   cityId = 0;
+  /** Open detail windows, newest last (max 3 stacked); chart range in months. */
+  windows: EconWindow[] = [];
+  range = 50;
+  /** Propose-treaty dialog (opened from letters, the Good window or the Tratados tab). */
+  proposeOpen = false;
+  proposeGood = -1;
   /** Toasts (method unlocked, building done…). */
   toasts: { id: number; text: string; tone: "gold" | "ink" | "vermilion" }[] = [];
   private toastSeq = 1;
@@ -111,7 +122,7 @@ export class EconStore {
     if (prev && e.month !== prev.month && e.treasury > prev.treasury + 1) econSfx(this.bus, "coins");
     const waiting = e.treaties.filter((t) => t.awaitingPlayer).length;
     const waitingBefore = prev ? prev.treaties.filter((t) => t.awaitingPlayer).length : 0;
-    if (waiting > waitingBefore) econSfx(this.bus, "letter" as SfxName);
+    if (waiting > waitingBefore) econSfx(this.bus, "letter");
     if (prev && prev.cities && e.cities) {
       for (const c of e.cities) {
         const pc = prev.cities.find((x) => x.settlementId === c.settlementId);
@@ -168,6 +179,42 @@ export class EconStore {
     if (id && id !== this.cityId) econSfx(this.bus, "open");
     this.cityId = id;
     this.notify();
+  }
+
+  openWindow(w: EconWindow): void {
+    const same = (x: EconWindow) => x.kind === w.kind && x.id === w.id;
+    const rest = this.windows.filter((x) => !same(x));
+    this.windows = [...rest.slice(-2), w];
+    econSfx(this.bus, "folio");
+    this.notify();
+  }
+  closeWindow(w?: EconWindow): void {
+    if (!this.windows.length) return;
+    this.windows = w ? this.windows.filter((x) => x !== w) : this.windows.slice(0, -1);
+    econSfx(this.bus, "close");
+    this.notify();
+  }
+  setRange(m: number): void {
+    if (m === this.range) return;
+    this.range = m;
+    econSfx(this.bus, "tick");
+    this.notify();
+  }
+  setPropose(open: boolean, good = -1): void {
+    this.proposeOpen = open;
+    // Guard: an out-of-range good would crash ProposeForm (GOODS_UI[good] undefined).
+    this.proposeGood = Number.isInteger(good) && good >= 0 && good < GOODS_UI.length ? good : -1;
+    econSfx(this.bus, open ? "open" : "close");
+    this.notify();
+  }
+  /** Esc: the topmost economic surface closes (window → propose → city card → ledger). */
+  escape(): boolean {
+    if (this.windows.length) this.closeWindow();
+    else if (this.proposeOpen) this.setPropose(false);
+    else if (this.cityId) this.setCity(0);
+    else if (this.open) this.setOpen(false);
+    else return false;
+    return true;
   }
 
   async order(o: EconOrder, okSfx: EconSfx | SfxName | "letter" | null = "orderGiven"): Promise<boolean> {

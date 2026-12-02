@@ -115,7 +115,17 @@ function Hover({ n, height, xLabel, rows, children }: HoverProps) {
   );
 }
 
-export function LineChart({ series, height = 180, fmt = defFmt, xLabel, zero = true }: { series: Series[]; height?: number; fmt?: Fmt; xLabel?: (i: number) => string; zero?: boolean }) {
+/** Last `tail` samples of every series (history range 10/50/120 months); xLabel shifted to match. */
+function tailOf(series: Series[], tail: number | undefined, xLabel?: (i: number) => string): [Series[], ((i: number) => string) | undefined] {
+  const n = series[0]?.values.length ?? 0;
+  if (!tail || tail >= n) return [series, xLabel];
+  const off = n - tail;
+  const cut = series.map((s) => ({ ...s, values: Array.prototype.slice.call(s.values, off) as number[] }));
+  return [cut, xLabel ? (i: number) => xLabel(i + off) : undefined];
+}
+
+export function LineChart({ series: all, height = 180, fmt = defFmt, xLabel: xl, zero = true, tail }: { series: Series[]; height?: number; fmt?: Fmt; xLabel?: (i: number) => string; zero?: boolean; tail?: number }) {
+  const [series, xLabel] = useMemo(() => tailOf(all, tail, xl), [all, tail, xl]);
   const W = 1000;
   const H = 400;
   const n = series[0]?.values.length ?? 0;
@@ -151,7 +161,8 @@ export function LineChart({ series, height = 180, fmt = defFmt, xLabel, zero = t
   );
 }
 
-export function StackedArea({ series, height = 200, fmt = defFmt, xLabel }: { series: Series[]; height?: number; fmt?: Fmt; xLabel?: (i: number) => string }) {
+export function StackedArea({ series: all, height = 200, fmt = defFmt, xLabel: xl, tail }: { series: Series[]; height?: number; fmt?: Fmt; xLabel?: (i: number) => string; tail?: number }) {
+  const [series, xLabel] = useMemo(() => tailOf(all, tail, xl), [all, tail, xl]);
   const W = 1000;
   const H = 400;
   const n = series[0]?.values.length ?? 0;
