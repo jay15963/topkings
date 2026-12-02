@@ -132,7 +132,14 @@ function emptyState(): IdeasState {
   };
 }
 
+const effectCache = new Map<number, IdeaEffect>();
+/** Effects of a mask (pure; memoised per mask: callers treat the result as read-only). */
 function sumEffects(mask: number): IdeaEffect {
+  let c = effectCache.get(mask);
+  if (!c) effectCache.set(mask, (c = computeEffects(mask)));
+  return c;
+}
+function computeEffects(mask: number): IdeaEffect {
   const e: Required<IdeaEffect> = { growth: 0, quality: 0, loyalty: 0, lume: 0, march: 0, reach: 0 };
   if (!mask) return e;
   for (const d of IDEAS) {
@@ -223,6 +230,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     };
 
     // ---- 3. invention where the conditions exist ----
+    let weights: Float64Array | null = null; // one buffer reused by every Idea rolled this year
     for (const d of IDEAS) {
       if (s.inventions[d.index] >= MAX_ORIGINS || yearAS > d.fromYearAS) continue;
       const rng = createRng(mixSeed(deps.seed, "ideas", "inv", d.index, year));
@@ -230,7 +238,8 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       const bit = 1 << d.index;
       const need = NEEDS_MASK[d.index];
       let total = 0;
-      const weights = new Float64Array(n);
+      if (!weights) weights = new Float64Array(n);
+      else weights.fill(0);
       for (let i = 0; i < n; i++) {
         const x = list[i];
         if (masks[i] & bit || (masks[i] & need) !== need || stage[i] < d.minStage) continue;
@@ -287,6 +296,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       return r;
     };
     const gain = new Int32Array(n);
+    const near9Cache = new Map<number, { lists: number[][]; total: number }>();
     const rng = createRng(mixSeed(deps.seed, "ideas", "spread", year));
     const cults = new Map<number, number>();
     for (let i = 0; i < n; i++) {
@@ -301,20 +311,28 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       const bx = Math.floor((x.lon + 180) / BUCKET_DEG);
       const by = Math.floor((x.lat + 90) / BUCKET_DEG);
       const cosLat = Math.cos((x.lat * Math.PI) / 180);
-      // The 3×3 bucket neighbourhood (wrapping in longitude) as one list to sample contacts from.
-      const near9: number[][] = [];
-      let total9 = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const cy = by + dy;
-        if (cy < 0 || cy >= BH) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const arr = buckets.get(cy * BW + ((((bx + dx) % BW) + BW) % BW));
-          if (arr) {
-            near9.push(arr);
-            total9 += arr.length;
+      // The 3×3 bucket neighbourhood (wrapping in longitude) as one list to sample contacts from
+      // (built once per bucket per year: settlements of a bucket share it).
+      const nkey = by * (BW + 2) + bx;
+      let nb = near9Cache.get(nkey);
+      if (!nb) {
+        const lists: number[][] = [];
+        let tot = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const cy = by + dy;
+          if (cy < 0 || cy >= BH) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const arr = buckets.get(cy * BW + ((((bx + dx) % BW) + BW) % BW));
+            if (arr) {
+              lists.push(arr);
+              tot += arr.length;
+            }
           }
         }
+        near9Cache.set(nkey, (nb = { lists, total: tot }));
       }
+      const near9 = nb.lists;
+      const total9 = nb.total;
       for (let k = 0; k < contacts; k++) {
         let pick = Math.floor(rng.next() * total9);
         const rollU = rng.next();

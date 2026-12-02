@@ -47,6 +47,9 @@ interface DynastyRec {
   /** "Seguir o herdeiro?" (realm split): the realms to choose from and when the offer lapses. */
   heirChoices: PolityId[];
   heirUntil: number;
+  /** M3: where the realm's capital last stood (war-LOD centre after the line ends; absent in old saves). */
+  lastLon?: number;
+  lastLat?: number;
 }
 
 const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV"];
@@ -225,7 +228,17 @@ export class Dynasty {
       r.heirChoices = [];
       r.heirUntil = -1;
     }
-    if (this.sh.isAlive(r.polityId)) return;
+    if (this.sh.isAlive(r.polityId)) {
+      // Cheap (capital lookup): keep the war-LOD centre for after the line's end.
+      if ((day & 31) === 0) {
+        const pl = this.sh.placeOf(r.polityId, day);
+        if (pl.lon || pl.lat) {
+          r.lastLon = pl.lon;
+          r.lastLat = pl.lat;
+        }
+      }
+      return;
+    }
     const sh = this.sh;
     sh.dirtyPolities();
     let best = 0;
@@ -337,6 +350,7 @@ export class Dynasty {
       h = fnvWord(h, r.ruler.ordinal);
     }
     for (const c of r.heirChoices) h = fnvWord(h, c);
+    if (r.lastLon !== undefined) h = fnvWord(h, Math.round((r.lastLon + 360) * 100) ^ (Math.round((r.lastLat ?? 0) * 100) << 16));
     return fnvWord(h, r.heirUntil | 0);
   }
 

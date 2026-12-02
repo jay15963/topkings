@@ -86,6 +86,8 @@ export const PEACE_NO_BATTLE_DAYS = 2 * 365;
  * player's realm so the map near the dynasty is alive with hosts, battles and sieges.
  */
 export const REAL_LOD_DAYS = 75;
+/** M3: share of the LOD reach used around the extinct line's last capital (lodPoint). */
+export const REAL_LOD_POINT_SHARE = 0.5;
 /** After an offer (answered, refused or lapsed) the same side waits this long before the next. */
 export const OFFER_COOLDOWN_DAYS = 150;
 /** … and this long before another letter to the PLAYER (each letter is a fixed pause). */
@@ -252,11 +254,28 @@ export class Diplomacy {
   /** M3: LOD anchor when there is no player realm (the extinct line's last realm; 0 = none). */
   lodAnchor: () => PolityId = () => 0;
 
+  /**
+   * M3: LOD centre when there is no player realm nor anchor realm (the line's last capital, so the
+   * world around the followed land keeps fighting real wars after the line ends; null = none).
+   */
+  lodPoint: () => { lon: number; lat: number } | null = () => null;
+
   lodMode(att: PolityId, def: PolityId, player: PolityId, day: number): WarMode {
     if (!player) player = this.lodAnchor();
-    if (!player) return "abstract";
-    if (att === player || def === player) return "real";
     const b = this.sh.bridge;
+    if (!player) {
+      const pt = b ? this.lodPoint() : null;
+      if (!pt || !b) return "abstract";
+      // Narrower than a living realm's reach: enough real wars around the old land, within perf budget.
+      const reachKm = REAL_LOD_POINT_SHARE * REAL_LOD_DAYS * marchKmPerDay(yearASOf(day));
+      for (const p of [att, def]) {
+        const cap = b.capitalOf(p);
+        const cs = cap ? b.settlement(cap) : null;
+        if (cs && kmBetween(cs.lon, cs.lat, pt.lon, pt.lat) <= reachKm) return "real";
+      }
+      return "abstract";
+    }
+    if (att === player || def === player) return "real";
     if (!b) return "abstract";
     const reachKm = REAL_LOD_DAYS * marchKmPerDay(yearASOf(day));
     const mine = b.settlementsOf(player);

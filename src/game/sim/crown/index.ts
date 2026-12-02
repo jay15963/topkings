@@ -198,6 +198,10 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     const r = dyn.rec;
     return r && r.status === "extinct" && sh.isAlive(r.polityId) ? r.polityId : 0;
   };
+  dip.lodPoint = () => {
+    const r = dyn.rec;
+    return r && r.status === "extinct" && r.lastLon !== undefined ? { lon: r.lastLon, lat: r.lastLat ?? 0 } : null;
+  };
   dip.onWarStarted = (w) => {
     if (w.mode === "real") stats.warsReal++;
     else stats.warsAbstract++;

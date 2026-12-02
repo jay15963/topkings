@@ -361,6 +361,8 @@ export class Strategy {
     if (POLITY_STAGE_INDEX[q.stage] < 1 || !q.capitalId) return (st.stage++, 0);
     const last = dip.lastWarEnd.get(q.id) ?? -1e9;
     if ((day - last) / 365 < BOT_WAR_COOLDOWN_YEARS) return (st.cooldown++, 0);
+    // One war at a time: never open a second front (the line died fighting two wars at once).
+    if (dip.warsOf(q.id) > 0) return (st.cooldown++, 0);
     if (!sh.rngFor("botIntent", q.id, day).chance(BOT_WAR_CHANCE)) return (st.roll++, 0);
     const borders = h.borders(day);
     let best = 0;
@@ -408,7 +410,7 @@ export class Strategy {
     }
     const si = POLITY_STAGE_INDEX[q.stage];
     if (si < 1 || !q.capitalId) return 0;
-    const near = !!h.playerPolity && dip.lodMode(q.id, q.id, h.playerPolity, day) === "real";
+    const near = dip.lodMode(q.id, q.id, h.playerPolity, day) === "real";
     const g = near ? NEAR_GATES : FAR_GATES;
     if (si < g.minStage || q.legitimacy < g.legitimacy) return 0;
     const last = dip.lastWarEnd.get(q.id) ?? -1e9;
