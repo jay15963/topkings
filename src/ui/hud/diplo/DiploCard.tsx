@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { SimClient } from "@/game/sim/SimClient";
-import { ORDER_COST, PEACE_TERMS_LABEL, POLITY_STAGE_LABEL, type PeaceTerms, type PolityDetail, type PolityId } from "@/game/sim/types";
+import { ORDER_COST, ORDER_REJECT_TEXT, PEACE_TERMS_LABEL, POLITY_STAGE_LABEL, type PeaceTerms, type PolityDetail, type PolityId } from "@/game/sim/types";
 import { areaKm2, fmtArea } from "../CivCard";
 import { CITY_FLY_WIDTH_KM } from "../fly";
 import Flag from "../flags/Flag";
@@ -43,6 +43,13 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
   const hud = useMemo(() => attachSimHud(bus), [bus]);
   useSimWorld(hud);
   const [armed, setArmed] = useState<string>("");
+  /** Last refusal of an order sent from this card, shown inside the card (not only at the cursor). */
+  const [fail, setFail] = useState<{ text: string; at: number } | null>(null);
+  useEffect(() => {
+    if (!fail) return;
+    const t = window.setTimeout(() => setFail(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [fail]);
   const [detail, setDetail] = useState<PolityDetail | null>(null);
   const id = m5.diploId;
 
@@ -73,12 +80,22 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
   const myAllies = m5.allies().filter((a) => a !== id);
   const isBand = p.stage === "band";
   const meBand = hud.polity(pid)?.stage === "band";
+  /** Why diplomacy with this realm is closed right now ("" = open): shown before any click. */
+  const block = meBand
+    ? "Seu povo ainda é um bando nômade: assente uma aldeia para enviar embaixadas e fazer tratados."
+    : isBand
+      ? "Bandos nômades não fazem diplomacia: só reinos assentados (com aldeia ou cidade)."
+      : !known
+        ? "Vocês ainda não se conhecem: explore até as terras deles."
+        : "";
   const pending = war ? crown.data.peaceOffers.find((o) => o.warId === war.id && o.from === pid) : undefined;
 
   const send = (o: Record<string, unknown>, sfx: Parameters<CrownStore["submit"]>[1], note?: string) => {
     haptic(10);
     void crown.submit(M5Store.order({ polityId: pid, ...o }), sfx).then((r) => {
       if (r.ok && note) crown.say(note, "gold", 2800);
+      if (r.ok) setFail(null);
+      else setFail({ text: ORDER_REJECT_TEXT[r.reason as keyof typeof ORDER_REJECT_TEXT] ?? "A ordem foi recusada.", at: Date.now() });
     });
   };
   const arm = (key: string, run: () => void) => {
@@ -181,17 +198,31 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
             </ul>
           )}
           {rel.canEnter === false && !war && <p className={styles.allies} data-bad>Fronteira fechada: nossas tropas não entram nessas terras.</p>}
+          {block && (
+            <p className={styles.blockNote} role="note">
+              <b>Diplomacia fechada.</b> {block}
+            </p>
+          )}
+          {fail && (
+            <p key={fail.at} className={styles.failNote} role="alert">
+              <b>Recusado:</b> {fail.text}
+            </p>
+          )}
           <button
             type="button"
             className={styles.gold}
-            disabled={!!war || !known || m5.envoy?.targetId === id}
+            disabled={!!war || !!block || m5.envoy?.targetId === id}
             onClick={() => send({ kind: "improveRelations", targetId: id }, "seal", `Um enviado parte para ${p.shortName}.`)}
           >
             {m5.envoy?.targetId === id ? "Enviado na corte deles" : "Melhorar relações"}
             <small>
               {m5.envoy?.targetId === id
                 ? `+3 de relação por mês · ${Math.max(0, Math.ceil((m5.envoy.untilDay - crown.data.day) / 30))} meses`
-                : m5.envoy
+                : block
+                  ? isBand ? "bandos não recebem enviados" : meBand ? "um bando não envia embaixadas" : "reino ainda desconhecido"
+                  : war
+                    ? "em guerra: faça a paz primeiro"
+                    : m5.envoy
                   ? `troca o enviado que está em ${hud.polity(m5.envoy.targetId)?.shortName ?? "outra corte"}`
                   : "um enviado: +3 de relação por mês, por 24 meses"}
             </small>
@@ -213,7 +244,7 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
                     <b>{TREATY_LABEL[t]}</b>
                   </Tip>
                   <small>
-                    {on ? "Em vigor" : will === undefined ? "Aceita se relação + interesse passarem da relutância" : will >= 0 ? "Devem aceitar" : `Relutantes (faltam ${Math.ceil(-will)})`}
+                    {on ? "Em vigor" : block ? (isBand ? "Bandos não assinam tratados" : meBand ? "Assente uma aldeia primeiro" : "Reino desconhecido") : war ? "Em guerra: faça a paz primeiro" : will === undefined ? "Aceita se relação + interesse passarem da relutância" : will >= 0 ? "Devem aceitar" : `Relutantes (faltam ${Math.ceil(-will)})`}
                   </small>
                 </span>
                 {on ? (
@@ -224,7 +255,7 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
                   <button
                     type="button"
                     className={styles.ink}
-                    disabled={!!war || !known}
+                    disabled={!!war || !!block}
                     data-hint={will !== undefined && will < 0 ? true : undefined}
                     onClick={() => send({ kind: "proposePact", targetId: id, treaty: t }, "seal")}
                   >

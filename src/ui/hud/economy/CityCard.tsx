@@ -258,7 +258,12 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
             >
               <b>{b.name}</b>
               <small>{io(m0, dep?.good ?? -1)}</small>
-              <small className={styles.muted}>{ok ? need(b) : `precisa de ${need(b)}`} · {b.cost.goods.map((x) => `${x.qty} ${GOODS_UI[x.good].name.toLowerCase()}`).join(" + ")}</small>
+              {need(b) && (
+                <span className={styles.needChip} data-ok={ok} title={ok ? "Esta cidade tem o que a obra precisa" : "Esta cidade não tem o que a obra precisa"}>
+                  {ok ? "✓" : "✗"} {need(b)}
+                </span>
+              )}
+              <small className={styles.muted}>custo: {b.cost.goods.map((x) => `${x.qty} ${GOODS_UI[x.good].name.toLowerCase()}`).join(" + ")}</small>
               {idea && <span className={styles.ideaSeal} style={{ borderColor: idea.color }}>{idea.name}</span>}
             </button>
           );

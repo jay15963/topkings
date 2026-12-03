@@ -491,7 +491,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (!to || to === from || !sh.isAlive(to)) return "invalid";
     const ti = sh.polity(to, day);
     const fi = sh.polity(from, day);
-    if (!ti || !fi || ti.stage === "band" || fi.stage === "band") return "invalid";
+    if (!ti || !fi) return "invalid";
+    if (fi.stage === "band") return "selfBand";
+    if (ti.stage === "band") return "targetBand";
     if (byPlayer && !knows(from, to)) return "unknownRealm";
     return null;
   }

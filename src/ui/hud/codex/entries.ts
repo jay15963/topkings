@@ -945,7 +945,7 @@ const HAND: CodexEntry[] = [
     category: "diplomacia",
     summary: "Relações de −100 a +100, tratados, alianças e guerra, no cartão de cada reino.",
     body:
-      "Cada par de reinos tem [[relacoes|relações]] de −100 a +100. Pelo [[cartao-diplomatico|cartão diplomático]] você melhora relações, propõe [[tratados]], forma [[alianca|alianças]] e declara [[guerra]]. A IA tem interesses próprios (vizinhança, rivalidade, fé, cultura, poder) e muda as relações sozinha.",
+      "Só **reinos assentados** fazem diplomacia: um bando nômade não recebe enviados nem assina tratados, e enquanto o seu povo for bando a diplomacia fica fechada (o cartão diz o motivo). Cada par de reinos tem [[relacoes|relações]] de −100 a +100. Pelo [[cartao-diplomatico|cartão diplomático]] você melhora relações, propõe [[tratados]], forma [[alianca|alianças]] e declara [[guerra]]. A IA tem interesses próprios (vizinhança, rivalidade, fé, cultura, poder) e muda as relações sozinha.",
   },
   {
     id: "relacoes",

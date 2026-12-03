@@ -480,6 +480,24 @@
   border-radius: 2px;
   transform: rotate(45deg);
 }
+.needChip {
+  display: inline-block;
+  align-self: flex-start;
+  margin: 3px 0 1px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: normal;
+  color: #3f6b2a;
+  background: rgba(150, 200, 110, 0.22);
+  border: 1.5px solid rgba(90, 140, 60, 0.55);
+}
+.needChip[data-ok="false"] {
+  color: #9a2e1c;
+  background: rgba(220, 110, 80, 0.14);
+  border-color: rgba(170, 60, 40, 0.5);
+}
 .ideaSeal {
   display: inline-block;
   padding: 1px 8px;
@@ -1399,8 +1417,11 @@
 }
 .method[data-locked="true"],
 .buildItem:disabled {
-  opacity: 0.5;
   cursor: not-allowed;
+}
+/* Greyed, but the requirement chip stays legible: it says what is missing. */
+.buildItem:disabled > :not(.needChip) {
+  opacity: 0.5;
   filter: grayscale(0.6);
 }
 .method small,
