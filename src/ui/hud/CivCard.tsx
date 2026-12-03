@@ -29,7 +29,7 @@ import { attachSimHud, fmtAge, fmtPeople, fmtYear, useSimState, useSimWorld } fr
 import { attachCrown, useCrownView } from "./crown/crownStore";
 import RealmSection, { RealmDock } from "./crown/RealmSection";
 import { attachEcon } from "./economy/econStore";
-import { CITY_TAP_MAX_KM, CITY_TAP_PX, mapTapBusy, nearestSettlement, routeRealmTap } from "./mapClick";
+import { CITY_TAP_MAX_KM, CITY_TAP_PX, mapTapBusy, nearestSettlement, routeRealmTap, teiaTap } from "./mapClick";
 import styles from "./CivCard.module.css";
 
 export interface CivCardProps {
@@ -162,6 +162,12 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           if (crown.player) {
             const sid = near ? nearestSettlement(store.settlements, lon, lat, CITY_TAP_PX * kmPerPx) : 0;
             routeRealmTap(bus, crown.player, r.hit, sid, !!idRef.current, store.settlements);
+            return;
+          }
+          // Spectator in the Teia mode: a Feira medallion opens its window too.
+          const feira = teiaTap(bus, r.hit.lon, r.hit.lat);
+          if (feira) {
+            attachEcon(bus).openWindow({ kind: "feira", id: feira });
             return;
           }
           // Spectator: the old charter, with the tapped settlement on its cartouche.

@@ -153,6 +153,9 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     deposits: () => deposits,
     area: (s, out, off) => areaPotentials(host.grid, s.cell, s.stage, deps.saharaGreen(), out, off),
     army: ARMY_NEED,
+    // M5 Teia: crown builds draw from the towns of the same Feira (and, asked, the national stock).
+    sourcing: (p, sid) => econ.sourcing(p, sid),
+    onBuildingDone: (p, b, level) => econ.noteBuildingDone(p, b, level),
   });
   const revealBit = deposits.map((d) => ideaBit(d.revealIdea));
   const initReserve = deposits.map((d) => d.reserve);
@@ -238,6 +241,17 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
   installEconomyAi(econ, deps);
 }
 
+/** pt-BR reason a Rota da Coroa stopped (Chronicle). */
+const CROWN_ROUTE_REASON_TEXT: Readonly<Record<string, string>> = {
+  ok: "nada a impede",
+  paused: "a Coroa a pausou",
+  noSurplus: "a feira de origem não tem sobra do bem",
+  noPath: "não há caminho aberto pela Teia entre as feiras",
+  noWealth: "o Tesouro não tem moedas para o frete",
+  war: "a guerra fechou o caminho",
+  gone: "uma das feiras deixou de ser sua",
+};
+
 /** EconEvent → Chronicle event (pt-BR text, cause "market"). Null = not chronicled. */
 export function econEventToChronicle(
   e: EconEvent,
@@ -310,15 +324,55 @@ export function econEventToChronicle(
       break;
     }
     case "treaty": {
-      if (e.state !== "active" && e.state !== "broken") return null;
+      if (e.state !== "active" && e.state !== "broken" && e.state !== "refused") return null;
+      // A refusal only matters to the player who proposed it (the Livro de Contas row alone was too quiet).
+      if (e.state === "refused" && e.polityId !== player) return null;
       polity = e.polityId;
       const cap = w.raw ? w.raw(w.capitalOf(e.polityId)) : null;
       lon = cap ? cap.lon : 0;
       lat = cap ? cap.lat : 0;
       type = "tradeTreaty";
-      title = e.state === "active" ? "Tratado comercial assinado" : "Tratado comercial rompido";
-      text = e.state === "active" ? `${pname(e.polityId)} e ${pname(e.otherId)} assinam um tratado de comércio.` : `O tratado de comércio entre ${pname(e.polityId)} e ${pname(e.otherId)} é rompido.`;
+      title = e.state === "active" ? "Tratado comercial assinado" : e.state === "refused" ? "Tratado comercial recusado" : "Tratado comercial rompido";
+      text =
+        e.state === "active"
+          ? `${pname(e.polityId)} e ${pname(e.otherId)} assinam um tratado de comércio.`
+          : e.state === "refused"
+            ? `${pname(e.otherId)} recusa o tratado de comércio proposto por ${pname(e.polityId)}: o preço ou a quantidade não lhe servem. Tente outro preço, outro bem ou outro povo no Livro de Contas.`
+            : `O tratado de comércio entre ${pname(e.polityId)} e ${pname(e.otherId)} é rompido.`;
       if (e.polityId === player || e.otherId === player) importance = 2;
+      break;
+    }
+    case "crownRoute": {
+      // M5 Teia: only the player's Rotas da Coroa reach the Chronicle.
+      if (e.polityId !== player) return null;
+      polity = e.polityId;
+      lon = e.lon;
+      lat = e.lat;
+      const g = e.good !== undefined ? GOOD_NAME[e.good] ?? "bens" : "bens";
+      const leg = e.fromName && e.toName ? ` de ${e.fromName} para ${e.toName}` : e.fromName ? ` de ${e.fromName}` : "";
+      if (e.state === "paused") {
+        type = "routeClosed";
+        title = "Rota da Coroa parada";
+        text = `A Rota da Coroa de ${g}${leg} parou: ${CROWN_ROUTE_REASON_TEXT[e.reason] ?? "algo a impede"}. Veja a aba Rotas do Livro de Contas.`;
+      } else {
+        type = "tradeTreaty";
+        title = "Rota da Coroa retomada";
+        text = `A Rota da Coroa de ${g}${leg} voltou a andar.`;
+      }
+      importance = 2;
+      break;
+    }
+    case "feiraHub": {
+      if (e.polityId !== player) return null;
+      polity = e.polityId;
+      lon = e.lon;
+      lat = e.lat;
+      type = "tradeTreaty";
+      const fname = e.name ?? "";
+      const what = e.hubTier >= 2 ? "centro mundial" : "centro regional";
+      title = `${fname || "Uma feira sua"} vira ${what}`;
+      text = `${fname || "Uma feira sua"} vira ${what} do comércio: mercadores de muitas feiras passam por ela e deixam pedágio e imposto.`;
+      importance = 2;
       break;
     }
     default:

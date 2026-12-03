@@ -194,6 +194,26 @@
   }
 }
 
+.option[data-mode="teia"] svg {
+  color: #8a6421;
+}
+
+/* M5 Teia: nine modes do not fit a single column on short screens (mobile landscape): two columns. */
+@media (max-height: 640px) {
+  .fan {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    gap: 5px;
+  }
+  .option {
+    min-height: 40px;
+    min-width: 158px;
+  }
+  .optionHint {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .root,
   .pillIcon {

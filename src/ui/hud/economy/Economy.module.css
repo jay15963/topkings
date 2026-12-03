@@ -1492,12 +1492,40 @@
   flex-wrap: wrap;
   gap: 4px;
 }
-.areaChips span {
+.areaChip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
   padding: 1px 8px;
   border-radius: 9px;
   font-size: 11.5px;
+  cursor: help;
   background: rgba(63, 122, 58, calc(0.1 + var(--a) * 0.55));
   box-shadow: inset 0 0 0 1px rgba(63, 122, 58, 0.5);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.25s ease;
+}
+.areaChip b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.areaChip:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 0 0 1px rgba(63, 122, 58, 0.85), 0 2px 6px rgba(40, 60, 30, 0.25);
+}
+/* Potential 0: the building is refused; struck and greyed so it never reads as "a little". */
+.areaChip[data-none] {
+  background: rgba(120, 110, 100, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(120, 110, 100, 0.35);
+  color: rgba(80, 70, 60, 0.6);
+  text-decoration: line-through;
+  text-decoration-color: rgba(150, 60, 50, 0.55);
+}
+.areaChip[data-none] b {
+  text-decoration: none;
+}
+.areaChips[data-compact] .areaChip {
+  font-size: 11px;
+  padding: 1px 6px;
 }
 .celeiro {
   display: grid;
@@ -2587,4 +2615,477 @@
   color: #5b3a12;
   background: rgba(236, 196, 110, 0.22);
   border: 1.5px solid rgba(176, 128, 40, 0.55);
+}
+
+/* Colonizar preview (ArmyBar tooltip and the unit panel). */
+.colonyPreview {
+  display: grid;
+  gap: 5px;
+  max-width: 300px;
+  animation: colonyIn 0.28s ease-out both;
+}
+.colonyHead {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(90, 60, 20, 0.85);
+}
+.colonyDeps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 11.5px;
+}
+.colonyDeps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.colonyDeps i {
+  font-style: normal;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes colonyIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ------------------------------------------------------------------ M5 Teia de Comércio */
+/* Tables that may be wider than a phone: scroll sideways, never break the ledger. */
+.scrollX {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.routeCell {
+  white-space: nowrap;
+}
+.routeCell .linkBtn {
+  font-size: 13px;
+  color: var(--ink);
+  text-decoration: underline dotted rgba(31, 58, 138, 0.5);
+  text-underline-offset: 3px;
+}
+.routeArrow {
+  font-style: normal;
+  color: var(--lapis);
+  font-weight: 700;
+  margin: 0 2px;
+  display: inline-block;
+  animation: routeArrowDrift 2.4s ease-in-out infinite;
+}
+@keyframes routeArrowDrift {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(2px);
+  }
+}
+.routeRow {
+  animation: routeRowIn 0.42s cubic-bezier(0.2, 0.85, 0.3, 1.1) both;
+  transition: background 0.3s;
+}
+.routeRow[data-status="ok"] {
+  background: linear-gradient(90deg, rgba(31, 58, 138, 0.07), transparent 60%);
+}
+.routeRow[data-leaving] {
+  pointer-events: none;
+  animation: routeRowOut 0.42s ease-in both;
+}
+@keyframes routeRowIn {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+@keyframes routeRowOut {
+  to {
+    opacity: 0;
+    transform: translateX(18px) scaleY(0.6);
+  }
+}
+.qtyEdit {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.qtyEdit input {
+  width: 70px;
+  margin: 0;
+}
+.qtyEdit .goldBtn {
+  padding: 3px 9px;
+}
+.reasonChip {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  color: #fff;
+  background: #a8321e;
+}
+.reasonChip[data-status="ok"] {
+  background: linear-gradient(180deg, #2f56b0, #1f3a8a);
+  box-shadow: inset 0 0 0 1px #d4a94a;
+}
+.reasonChip[data-status="paused"] {
+  color: var(--ink);
+  background: rgba(107, 82, 53, 0.18);
+}
+.reasonChip[data-status="noSurplus"],
+.reasonChip[data-status="noWealth"] {
+  color: #241503;
+  background: #e0b23c;
+}
+.feiraFixed {
+  padding: 4px 0;
+  font-style: italic;
+  color: var(--ink-soft);
+}
+.freightNote {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  color: #1c2f66;
+  background: rgba(31, 58, 138, 0.08);
+  border: 1.5px solid rgba(31, 58, 138, 0.3);
+  animation: cardIn 0.35s both;
+}
+.freightNote[data-dear] {
+  color: #8a2414;
+  background: rgba(220, 100, 70, 0.1);
+  border-color: rgba(170, 56, 36, 0.4);
+}
+/* A tiny cart wheel that turns: freight in motion. */
+.freightIcon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  background:
+    linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat,
+    linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat;
+  opacity: 0.75;
+  animation: wheelTurn 3s linear infinite;
+}
+@keyframes wheelTurn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* City card: the town's Feira and the national-stock box of the build menu. */
+.feiraTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  padding: 1px 10px 1px 6px;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  background: rgba(255, 250, 230, 0.8);
+  box-shadow: inset 0 0 0 1px #b69a62;
+  transition: transform 0.15s, box-shadow 0.2s;
+}
+.feiraTag:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 0 0 1px #8a6421, 0 2px 5px rgba(60, 37, 8, 0.25);
+}
+.feiraTag i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #f6d98a, #a8792a);
+  box-shadow: 0 0 0 1px #6b4a1c;
+}
+.upgradeSource {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 8px 0 2px;
+}
+.nationalBox {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 8px 0 4px;
+  padding: 5px 12px 5px 8px;
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(255, 250, 230, 0.7);
+  box-shadow: inset 0 0 0 1px #b69a62;
+  transition: background 0.25s, box-shadow 0.25s;
+}
+.nationalBox input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.nationalBox small {
+  font-weight: 400;
+  font-style: italic;
+  color: var(--ink-soft);
+}
+.nationalTick {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: #fffaf0;
+  box-shadow: inset 0 0 0 1.5px #8a6421;
+  transition: background 0.2s;
+}
+.nationalTick::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 1px;
+  width: 6px;
+  height: 11px;
+  border: solid #fff1c0;
+  border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg) scale(0);
+  transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.nationalBox[data-on] {
+  background: rgba(31, 58, 138, 0.1);
+  box-shadow: inset 0 0 0 1.5px var(--lapis);
+}
+.nationalBox[data-on] .nationalTick {
+  background: linear-gradient(180deg, #2f56b0, #1f3a8a);
+  box-shadow: inset 0 0 0 1.5px #d4a94a;
+}
+.nationalBox[data-on] .nationalTick::after {
+  transform: rotate(45deg) scale(1);
+}
+.nationalBox:focus-within {
+  outline: 2px solid var(--lapis);
+  outline-offset: 2px;
+}
+.sourceChip {
+  display: inline-block;
+  align-self: flex-start;
+  margin: 2px 0 1px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  white-space: normal;
+  color: #3f6b2a;
+  background: rgba(150, 200, 110, 0.16);
+  border: 1px solid rgba(90, 140, 60, 0.4);
+  animation: cardIn 0.3s both;
+}
+.sourceChip[data-freight] {
+  color: #1c2f66;
+  background: rgba(31, 58, 138, 0.08);
+  border-color: rgba(31, 58, 138, 0.35);
+}
+.sourceChip[data-ok="false"] {
+  color: #9a2e1c;
+  background: rgba(220, 110, 80, 0.14);
+  border: 1.5px solid rgba(170, 60, 40, 0.5);
+}
+
+/* Feira window: centrality block. */
+.teiaEmpty {
+  margin: 4px 18px 8px;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--ink-soft);
+}
+.teiaBlock {
+  margin: 2px 16px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 250, 230, 0.72);
+  box-shadow: inset 0 0 0 1px #b69a62;
+  animation: cardIn 0.45s both;
+}
+.teiaBlock[data-hub="2"] {
+  box-shadow: inset 0 0 0 1.5px #d4a94a, 0 0 18px rgba(240, 190, 80, 0.35);
+}
+.teiaStats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+.teiaStat {
+  display: inline-flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+.teiaStat small {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gold-deep);
+}
+.teiaStat b {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.teiaStat em {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+.hubSeal {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px 3px 6px;
+  border-radius: 14px;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: #2b2f36;
+  background: linear-gradient(180deg, #f4f6f9, #c7ccd4);
+  box-shadow: 0 0 0 1px #6f7680, 0 2px 5px rgba(20, 20, 30, 0.25);
+  overflow: hidden;
+}
+.hubSeal i {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2.5px solid currentColor;
+}
+.hubSeal[data-tier="2"] {
+  color: #3a2408;
+  background: linear-gradient(180deg, #ffe7a0, #d4a94a 60%, #a8792a);
+  box-shadow: 0 0 0 1px #6b4a1c, 0 0 12px rgba(240, 190, 80, 0.55);
+}
+.hubSeal[data-tier="2"] i {
+  animation: hubPulse 2.6s ease-in-out infinite;
+}
+.hubSeal::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 40%, rgba(255, 255, 255, 0.55) 50%, transparent 60%);
+  transform: translateX(-120%);
+  animation: sealSheen 4.5s ease-in-out infinite;
+}
+@keyframes hubPulse {
+  50% {
+    transform: scale(1.25);
+    box-shadow: 0 0 8px rgba(255, 220, 120, 0.9);
+  }
+}
+@keyframes sealSheen {
+  60%,
+  100% {
+    transform: translateX(120%);
+  }
+}
+.linkList {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.linkItem {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.4fr) auto minmax(60px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  animation: routeRowIn 0.4s both;
+}
+.linkItem .linkBtn {
+  font-size: 12.5px;
+  color: var(--ink);
+  text-align: left;
+}
+.modeGlyph {
+  display: inline-block;
+  width: 18px;
+  font-style: normal;
+  text-align: center;
+  color: #a8792a;
+}
+.linkItem[data-mode="rio"] .modeGlyph {
+  color: #3f7fc0;
+}
+.linkItem[data-mode="mar"] .modeGlyph {
+  color: #5f7f9a;
+}
+.linkBar {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(138, 100, 33, 0.15);
+  overflow: hidden;
+}
+.linkBar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #d4a94a, #8a6421);
+  transition: width 0.8s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.linkItem[data-open="false"] .linkBar i {
+  background: repeating-linear-gradient(90deg, #a8321e 0 5px, transparent 5px 9px);
+}
+@media (max-width: 900px), (max-height: 520px) {
+  .linkItem {
+    grid-template-columns: 1fr auto auto;
+  }
+  .linkBar {
+    display: none;
+  }
+  .teiaStat b {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .routeArrow,
+  .freightIcon,
+  .hubSeal::after,
+  .hubSeal[data-tier="2"] i {
+    animation: none;
+  }
+}
+
+/* M5 Teia: the propose / new-route forms gained fields; let them wrap on narrow screens. */
+@media (max-width: 1100px), (max-height: 520px) {
+  .propose {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+  .propose input,
+  .propose select {
+    width: 100%;
+    max-width: 100%;
+  }
 }

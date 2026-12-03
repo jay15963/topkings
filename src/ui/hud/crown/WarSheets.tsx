@@ -32,6 +32,7 @@ import { haptic } from "../hudStore";
 import { attachSimHud, useSimWorld } from "../simHud";
 import { type CrownStore, useCrownData, useCrownView } from "./crownStore";
 import { fmtK } from "./format";
+import ColonyPreview from "./ColonyPreview";
 import { ATTRITION_REASON_TEXT, ATTRITION_TIER_TEXT, UNIT_DEFS } from "@/game/sim/war/units";
 import sheet from "./Sheet.module.css";
 import styles from "./WarSheets.module.css";
@@ -702,6 +703,7 @@ export function ArmyUnits({ bus, store, army: a }: Props & { army: ArmyInfo }) {
           </button>
         )}
       </div>
+      {colono && <ColonyPreview bus={bus} army={a} coastal={colono.coastal} />}
     </section>
   );
 }

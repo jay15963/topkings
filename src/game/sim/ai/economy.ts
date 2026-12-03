@@ -9,13 +9,16 @@
  *    their lot methods and private investment run in econ-core (construction.ts investSlot).
  */
 import type { PolityId } from "../types";
-import { GOOD, LOTS_BY_STAGE, MAX_LOTS, type GoodId } from "../economy/types";
+import { AREA_POTENTIAL, GOOD, LOTS_BY_STAGE, MAX_LOTS, type GoodId, type TreatyTerms } from "../economy/types";
+import { BUILDINGS } from "../economy/catalog";
 import { defaultGoodRate, type EconomyDepsExt, type EconomyImpl, type EconRealm } from "../economy/index";
 
 type EconRealmView = EconRealm;
 
 const WANTED: readonly GoodId[] = [GOOD.grao, GOOD.sal, GOOD.armas, GOOD.cavalos, GOOD.estanho, GOOD.ferro, GOOD.tecidos];
 const AT_WAR_SUBSIDY: readonly GoodId[] = [GOOD.grao, GOOD.armas];
+/** M5: build orders an AI realm may send per month (capital + one other town). */
+const AI_BUILD_ORDERS_PER_MONTH = 3;
 
 export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void {
   const tick = (p: PolityId, day: number): void => {
@@ -46,7 +49,31 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     //    (≥ 120 months) every month.
     if (r.tier >= 1) {
       const month = Math.floor(day / 30);
-      if ((day % 360 < 30 && treasury > 12 * upkeep) || treasury > 120 * upkeep || (treasury > 48 * upkeep && p % 3 === month % 3)) crownBuild(p, r, day, atWar);
+      ordersLeft = AI_BUILD_ORDERS_PER_MONTH;
+      // A capital still missing a basic (forge, wood, stone, clay) with a free lot builds it the same
+      // month: level 1 is labour and a little Riqueza only (GDD §6c 2026-12-03).
+      const capId = deps.capitalOf(p);
+      const capSlot = slotOfSid(capId);
+      if ((day % 360 < 30 && treasury > 12 * upkeep) || treasury > 120 * upkeep || (treasury > 48 * upkeep && p % 3 === month % 3) || (treasury > 2 * upkeep && wantsBasics(capSlot)))
+        townBuild(p, r, capId, day, atWar);
+      // M5 (audit 2026-12-03): the other towns build too, one a month in rotation (slot order), so a
+      // non-capital town gets its own wood and stone. Same priorities; never more than
+      // AI_BUILD_ORDERS_PER_MONTH orders a month per realm. Same-Feira goods come free (construction.ts).
+      if (ordersLeft > 0 && deps.treasury(p) > 6 * upkeep) {
+        const st = econ.state();
+        let n = 0;
+        for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0 && st.pol[i] === p && st.sid[i] !== capId) n++;
+        if (n > 0) {
+          let k = (month + p) % n;
+          for (let i = 0; i < st.n; i++) {
+            if (st.sid[i] < 0 || st.pol[i] !== p || st.sid[i] === capId) continue;
+            if (k-- === 0) {
+              townBuild(p, r, st.sid[i], day, atWar);
+              break;
+            }
+          }
+        }
+      }
     }
     // 4. One treaty proposal a year when a wanted good is short.
     // Year of the last proposal lives in the realm ledger (saved by the economy codec).
@@ -83,7 +110,32 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     if (!best) return;
     r.aiCooldown = year + 1;
     const qty = Math.max(1, Math.round(r.dem[need] * 0.3 * 10) / 10);
-    econ.applyOrder({ kind: "proposeTreaty", polityId: p, targetId: best, terms: { good: need, qty, price: Math.round(bestPrice * 1.15 * 100) / 100, months: 24, direction: "receive" } }, day, "ai");
+    // M5 Teia (spec §6): receive at its own Feira with the least of the good; ship from the partner's
+    // Feira with the most to spare (cluster realms: their Feira). Absent = capital Feira.
+    const terms: TreatyTerms = { good: need, qty, price: Math.round(bestPrice * 1.15 * 100) / 100, months: 24, direction: "receive" };
+    let fi = 0;
+    let fiStock = Infinity;
+    for (const f of econ.feirasOf(p)) {
+      const v = econ.feiraSurplus(f, p, need);
+      if (v < fiStock) {
+        fiStock = v;
+        fi = f;
+      }
+    }
+    if (fi > 0) terms.importFeira = econ.feiraSeat(fi);
+    let fe = 0;
+    let feSur = -1;
+    const theirs = econ.feirasOf(best);
+    if (theirs.length === 0 && econ.feiraOf(best) > 0) theirs.push(econ.feiraOf(best));
+    for (const f of theirs) {
+      const v = econ.feiraSurplus(f, best, need);
+      if (v > feSur) {
+        feSur = v;
+        fe = f;
+      }
+    }
+    if (fe > 0) terms.exportFeira = econ.feiraSeat(fe);
+    econ.applyOrder({ kind: "proposeTreaty", polityId: p, targetId: best, terms }, day, "ai");
   };
   // Treaty partner candidates: each polity's first live economy slot (slot order) and its position.
   // Rebuilt only when the economy's slot table changes (slotsVersion), so the cache is a pure function
@@ -136,41 +188,125 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
   }
   const short = (r: EconRealmView, g: GoodId) => r.cons[g] + r.dem[g] * 0.2 > r.prod[g] * 1.05;
   const pick: string[] = [];
-  function crownBuild(p: PolityId, r: EconRealmView, day: number, atWar: boolean): void {
-    const capId = deps.capitalOf(p);
-    const cap = deps.settlement(capId);
-    if (!cap) return;
+  const want = (...ks: string[]): void => {
+    for (const k of ks) if (pick.indexOf(k) < 0) pick.push(k);
+  };
+  const BASICS = ["lenhadores", "pedreira", "ferraria", "barreiro"];
+  const BASIC_IDS = BASICS.map((k) => BUILDINGS.findIndex((d) => d.key === k));
+  const BUILDING_ID = new Map<string, number>(BUILDINGS.map((d, i) => [d.key, i]));
+  /** Build orders the realm may still send this month (refused ones count too). */
+  let ordersLeft = 0;
+  function slotOfSid(id: number): number {
     const st = econ.state();
-    const slot = capId >= 0 && capId < st.slotOf.length ? st.slotOf[capId] : -1;
+    return id >= 0 && id < st.slotOf.length ? st.slotOf[id] : -1;
+  }
+  /** Town (by slot) has a free lot and lacks a basic its land allows (area potential > 0; ferraria always). */
+  function wantsBasics(slot: number): boolean {
+    if (slot < 0) return false;
+    const st = econ.state();
+    const s = deps.settlement(st.sid[slot]);
+    if (!s) return false;
+    const lots = LOTS_BY_STAGE[Math.max(0, Math.min(4, s.stage))];
+    const lo = slot * MAX_LOTS;
+    let free = false;
+    for (let l = 0; l < lots; l++) if (st.lotBuilding[lo + l] < 0) free = true;
+    if (!free) return false;
+    const area = econ.areaOf(slot);
+    for (let k = 0; k < BASIC_IDS.length; k++) {
+      const b = BASIC_IDS[k];
+      let has = false;
+      for (let l = 0; l < lots; l++) if (st.lotBuilding[lo + l] === b) has = true;
+      if (has) continue;
+      const src = BUILDINGS[b].source;
+      if (src && src.type === "area" && area && area[AREA_POTENTIAL[src.potential]] === 0) continue;
+      return true;
+    }
+    return false;
+  }
+  /** One build order (counted against the month's budget; refusals feed the harness stat). */
+  function order(p: PolityId, sid: number, lot: number, key: string, day: number): boolean {
+    if (ordersLeft <= 0) return false;
+    ordersLeft--;
+    const res = econ.applyOrder({ kind: "buildInLot", polityId: p, settlementId: sid, lot, buildingKey: key }, day, "ai");
+    if (res !== null) {
+      econ.stats.aiBuildRefused++;
+      econ.stats.aiRefusedBy[`${res}:${key}`] = (econ.stats.aiRefusedBy[`${res}:${key}`] ?? 0) + 1;
+    }
+    return res === null;
+  }
+  /** The level's Riqueza alone already exceeds the Tesouro: skip without an order. */
+  function tooDear(p: PolityId, b: number, level: number): boolean {
+    // Riqueza + goods value, exactly as startBuild checks an order.
+    return econ.buildMoney(BUILDINGS[b].key, level) > deps.treasury(p);
+  }
+  /**
+   * Crown works in one town: a new building in its first free lot (shortage-led, basics first), else
+   * +1 level of a crown lot that can still rise. Only orders that pass the cheap checks (free lot, land
+   * or deposit, stage, Idea, level cap, Riqueza) are sent.
+   */
+  function townBuild(p: PolityId, r: EconRealmView, sid: number, day: number, atWar: boolean): void {
+    if (ordersLeft <= 0) return;
+    const town = deps.settlement(sid);
+    if (!town || town.polity !== p) return;
+    const st = econ.state();
+    const slot = slotOfSid(sid);
     if (slot < 0) return;
-    const lots = LOTS_BY_STAGE[Math.max(0, Math.min(4, cap.stage))];
+    const lots = LOTS_BY_STAGE[Math.max(0, Math.min(4, town.stage))];
+    const lo = slot * MAX_LOTS;
+    const has = (key: string): boolean => {
+      const b = BUILDING_ID.get(key) ?? -1;
+      for (let l = 0; l < lots; l++) if (st.lotBuilding[lo + l] === b) return true;
+      return false;
+    };
     let lot = -1;
     for (let l = 0; l < lots; l++)
-      if (st.lotBuilding[slot * MAX_LOTS + l] < 0) {
+      if (st.lotBuilding[lo + l] < 0) {
         lot = l;
         break;
       }
-    if (lot < 0) return;
     pick.length = 0;
-    if (short(r, GOOD.grao)) pick.push("fazenda", "pesqueiro");
-    if (atWar && (short(r, GOOD.armas) || r.armySupply < 0.8)) pick.push("armeiro", "ferraria", "haras");
-    if (short(r, GOOD.ferramentas)) pick.push("ferraria");
-    if (short(r, GOOD.tecidos)) pick.push("tecelaria", "linhal", "pastagem");
-    if (short(r, GOOD.ceramica)) pick.push("olaria", "barreiro");
-    if (short(r, GOOD.pao)) pick.push("moinho");
-    if (short(r, GOOD.madeira)) pick.push("lenhadores");
-    if (short(r, GOOD.pedra)) pick.push("pedreira");
-    if (short(r, GOOD.bronze) || short(r, GOOD.cobre) || short(r, GOOD.estanho)) pick.push("mina", "fundicao");
-    if (short(r, GOOD.piche)) pick.push("carvoaria");
-    if (short(r, GOOD.incenso)) pick.push("templo", "incensal");
-    if (short(r, GOOD.papel)) pick.push("papelaria", "linhal");
-    if (short(r, GOOD.joias)) pick.push("ourivesaria", "mina");
-    if (short(r, GOOD.tinturas)) pick.push("corantes");
-    if (short(r, GOOD.especiarias)) pick.push("especiaria");
-    if (short(r, GOOD.seda)) pick.push("sericultura");
-    // A balanced crown: food, materials, a forge, then a temple and the granary.
-    pick.push("fazenda", "pastagem", "lenhadores", "pedreira", "ferraria", "mina", "templo", "armazem");
-    for (const key of pick) if (econ.applyOrder({ kind: "buildInLot", polityId: p, settlementId: capId, lot, buildingKey: key }, day, "ai") === null) return;
+    // Basics first (GDD §6c 2026-12-03): wood and stone, then the stone-tool forge they feed (tools gate
+    // every level after the first), then clay, where the land allows (refusals fall to the next one).
+    for (const key of BASICS) if (!has(key)) want(key);
+    if (short(r, GOOD.grao)) want("fazenda", "pesqueiro");
+    if (atWar && (short(r, GOOD.armas) || r.armySupply < 0.8)) want("armeiro", "ferraria", "haras");
+    if (short(r, GOOD.ferramentas)) want("ferraria");
+    if (short(r, GOOD.tecidos)) want("tecelaria", "linhal", "pastagem");
+    if (short(r, GOOD.ceramica)) want("olaria", "barreiro");
+    if (short(r, GOOD.pao)) want("moinho");
+    if (short(r, GOOD.madeira)) want("lenhadores");
+    if (short(r, GOOD.pedra)) want("pedreira");
+    if (short(r, GOOD.bronze) || short(r, GOOD.cobre) || short(r, GOOD.estanho)) want("mina", "fundicao");
+    if (short(r, GOOD.piche)) want("carvoaria");
+    if (short(r, GOOD.incenso)) want("templo", "incensal");
+    if (short(r, GOOD.papel)) want("papelaria", "linhal");
+    if (short(r, GOOD.joias)) want("ourivesaria", "mina");
+    if (short(r, GOOD.tinturas)) want("corantes");
+    if (short(r, GOOD.especiarias)) want("especiaria");
+    if (short(r, GOOD.seda)) want("sericultura");
+    // A balanced crown: food, materials, a forge, then a temple and the granary (one starting farm is enough).
+    if (!has("fazenda")) want("fazenda");
+    want("pastagem", "lenhadores", "pedreira", "ferraria", "mina", "templo", "armazem");
+    // A second Ferraria in a new lot only starves the first of stone and hafts: raise the one it has.
+    const forge = has("ferraria");
+    if (lot >= 0)
+      for (const key of pick) {
+        if (forge && key === "ferraria") continue;
+        const b = BUILDING_ID.get(key) ?? -1;
+        if (b < 0 || !econ.canStartBuild(slot, key) || tooDear(p, b, 1) || !econ.goodsReady(slot, key, 1)) continue;
+        if (order(p, sid, lot, key, day)) return;
+        if (ordersLeft <= 0) return;
+      }
+    // Nothing new fits: raise a crown lot one level, wanted buildings first — only lots that can rise.
+    for (const key of pick) {
+      const b = BUILDING_ID.get(key) ?? -1;
+      if (b < 0) continue;
+      for (let l = 0; l < lots; l++)
+        if (st.lotBuilding[lo + l] === b && st.lotOwner[lo + l] === 0 && econ.canRaise(slot, l) && !tooDear(p, b, st.lotLevel[lo + l] + 1) && econ.goodsReady(slot, key, st.lotLevel[lo + l] + 1)) {
+          if (order(p, sid, l, key, day)) return;
+          if (ordersLeft <= 0) return;
+        }
+    }
   }
   econ.setAi(tick);
 }

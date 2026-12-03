@@ -597,6 +597,9 @@ function economyLines(sim: Simulation): string[] {
   {
     const m = e.marketStats();
     out.push(`   M4 market: ${m.feiras} Feiras over ${realms} realms · ${m.routes} routes (${m.blocked} closed by war) · last month ${m.flows} organic flows, ${fmt(m.volume, 1)} units, tariffs ${fmt(m.tariffs, 2)}`);
+    // M5 Teia: web size, multi-hop flows, transit and tolls, hubs; Rotas da Coroa and AI build refusals.
+    const ex = e as unknown as { crownRouteCount?: () => number; stats?: { aiBuildRefused?: number } };
+    out.push(`     Teia: ${m.nodes ?? m.feiras} nodes · ${m.edges ?? m.routes} edges (${m.closed ?? m.blocked} closed) · multi-hop flows ${m.multiHop ?? 0} · transit ${fmt(m.transit ?? 0, 1)} units · tolls ${fmt(m.tolls ?? 0, 2)} · hubs ${m.hubs ?? 0} · rotas da Coroa ${ex.crownRouteCount ? ex.crownRouteCount() : 0} · IA obras recusadas ${ex.stats?.aiBuildRefused ?? 0}`);
   }
   const p = sim.crown.playerPolity;
   if (p) {

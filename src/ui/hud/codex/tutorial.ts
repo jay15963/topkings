@@ -50,7 +50,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Cuide da primeira cidade",
     lead: "Abra a janela da cidade e construa nos lotes.",
     body:
-      "Clique na sua aldeia para abrir a **janela da cidade** (ou use **Construir unidades** e a lista de cidades no cartão do reino). Clicar no território, longe da aldeia, abre o cartão do reino: veja [[clicar-no-mapa|Clicar no mapa]]. Veja as [[camadas]] e o [[padrao-de-vida|padrão de vida]], o [[celeiro]] e os [[lotes]] livres.\n\nComece pela comida (Fazenda, Pesqueiro) e por materiais (Lenhadores, Pedreira): toda obra pede pedra, madeira e ferramentas. Escolha o [[foco]] **Crescer** no começo.",
+      "Clique na sua aldeia para abrir a **janela da cidade** (ou use **Construir unidades** e a lista de cidades no cartão do reino). Clicar no território, longe da aldeia, abre o cartão do reino: veja [[clicar-no-mapa|Clicar no mapa]]. Veja as [[camadas]] e o [[padrao-de-vida|padrão de vida]], o [[celeiro]] e os [[lotes]] livres.\n\nComece pela comida (Fazenda, Pesqueiro) e por materiais (Lenhadores, Pedreira, depois a Ferraria): o **1º nível** dessas obras sai só com obra e um pouco de Riqueza, mas do nível 2 em diante toda obra pede pedra, madeira e **ferramentas**, tiradas do celeiro da própria cidade. Escolha o [[foco]] **Crescer** no começo.",
     entry: "assentamentos",
   },
   {
@@ -60,6 +60,14 @@ export const TUTORIAL: readonly TutorialStep[] = [
     body:
       "Abra o [[livro-de-contas|Livro de Contas]] na barra abaixo do cartão do reino. Em **Impostos**, mantenha níveis moderados: impostos altos derrubam a [[lealdade]]. Em **Orçamento**, veja as entradas e saídas do [[tesouro|Tesouro]] e os controles por setor.\n\nNo começo, deixe **educação** e **construção** altas e o **exército** médio; corte a **corte** se o dinheiro apertar.",
     entry: "orcamento",
+  },
+  {
+    id: "teia-rotas",
+    title: "Teia e Rotas da Coroa",
+    lead: "Feiras ligadas, pedágios e rotas internas.",
+    body:
+      "Abra o botão **Mapa** (ou tecla M) e escolha **Teia**: as [[feiras]] do mundo aparecem ligadas por terra, rio e mar. Ligações grossas levam mais mercadoria; anéis de prata e ouro marcam os [[centros-comerciais|centros comerciais]], que cobram [[pedagio|pedágio]] de quem passa. Clique numa feira para ver o que passa por ela.\n\nQuando o reino tiver **duas feiras** (uma cidade a mais de 250 km das outras sedes, ou com Mercado a mais de 100 km), crie na aba **Rotas** do [[livro-de-contas|Livro de Contas]] uma [[rotas-da-coroa|Rota da Coroa]]: leve a sobra de uma feira para a outra. O [[frete]] é barato perto e caro longe.\n\nNo menu **Construir**, a caixa **Usar estoque nacional** busca material em outras feiras com frete enorme: use só quando a obra for urgente.",
+    entry: "teia-de-comercio",
   },
   {
     id: "pesquisa",
@@ -130,7 +138,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Faça amigos (e rivais)",
     lead: "Relações, tratados e alianças.",
     body:
-      "Clique no território de um reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]], o cartão único daquele reino. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]]; quem navega quer [[portos-compartilhados|portos compartilhados]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.",
+      "Clique no território de um reino vizinho para abrir o [[cartao-diplomatico|cartão diplomático]], o cartão único daquele reino. Use **Melhorar relações** e depois proponha [[compartilhar-mapas|compartilhar mapas]] ou [[fronteiras-abertas|fronteiras abertas]]; quem navega quer [[portos-compartilhados|portos compartilhados]].\n\nUma [[alianca|aliança]] vale ouro: o aliado é chamado para as suas guerras, defensivas **e ofensivas**, mas precisa aceitar. Recusar custa relação, dos dois lados.\n\nO [[painel-diplomacia|painel de diplomacia]], sob o de unidades, resume guerras, pactos, tratados e relações que estão mudando.",
     entry: "diplomacia",
   },
   {

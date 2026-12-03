@@ -90,3 +90,8 @@ Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval,
 - Desempenho de render no celular (fps) não medido desde a M2.
 
 - 2026-12-02 (tribos): bando-jogador não tem botão para recrutar Guerreiros no acampamento (o jogador vira tribo na cerimônia, então quase nunca é bando). Remapeamento de jazidas ao carregar não filtra território (a produção zera mesmo assim).
+- 2026-12-03 (Teia de Comércio, UI): modo de mapa Teia, aba Rotas, De → Para nos tratados, caixa Usar estoque nacional e bloco de centralidade da feira escritos sem navegador: falta conferir na tela (desktop e celular paisagem). A prévia de frete e de estoque nacional na UI é aproximada (celeiros a cada ~10 dias; km pela linha `ownKm` da teia: entre duas feiras estrangeiras sem linha própria não há prévia). (O texto de recusa do limite de rotas já é próprio: "Limite de 12 Rotas da Coroa alcançado".)
+- 2026-12-03 (Teia de Comércio): o **cerco** ainda não fecha ligações da teia (o gancho `besieged` do `FeiraNetHost` não está ligado no index; só a guerra fecha). O GDD §6d pede guerra **ou cerco**; a Enciclopédia e as dicas falam só da guerra até isso ser ligado.
+- **Desempenho da economia (2026-12-03):** o assert M4 do `npm run sim --verify` (≤ 0,08 ms/dia) já falhava antes da Teia (0,137 em 400 anos); com a Teia fica em 0,10–0,13 em 300 anos. Otimizar o núcleo da economia numa passada própria.
+- **Tratados da IA mais raros:** com frete pago pelo importador, a IA assinou 18 tratados em 300 anos (antes 102). Rever o equilíbrio depois de jogar.
+- **Cerco ainda não fecha trechos da Teia** (só a guerra fecha).

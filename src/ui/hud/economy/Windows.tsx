@@ -20,11 +20,14 @@ import { yearASFromDay } from "@/game/time/calendar";
 import { fmtYear } from "../simHud";
 import { LineChart, PairBars, Sparkline, type Series } from "./charts";
 import GoodIcon from "./GoodIcon";
-import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
+import { GOODS_UI, KIND_COLOR, KIND_LABEL, buildCostLabel, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import { HISTORY_RANGES, type EconStore, type EconWindow } from "./econStore";
 import styles from "./Economy.module.css";
 import { attachM5 } from "../diplo/m5View";
 import { attachSimHud } from "../simHud";
+import { Tip } from "../codex/Tip";
+import CountUp from "./CountUp";
+import type { FeiraView, TeiaNodeView } from "@/game/sim/economy/types";
 
 // ------------------------------------------------------------------ shared helpers
 
@@ -313,7 +316,7 @@ function BuildingWindow({ store, s, w }: { store: EconStore; s: EconSnapshot; w:
           <span className={styles.ledgerKicker}>{city ? `${city.name} · lote ${(w.lot ?? 0) + 1}` : "prédio"}{idea ? ` · requer ${idea.name}` : ""}</span>
           <h2>{b.name}</h2>
           <span className={styles.muted}>
-            até nível {b.maxLevel} · custo por nível {b.cost.goods.map((c) => `${c.qty} ${GOODS_UI[c.good].name.toLowerCase()}`).join(" + ")} + {b.cost.obra} de obra
+            até nível {b.maxLevel} · custo {buildCostLabel(b)}
             {b.coastal ? " · só no litoral" : ""}
           </span>
         </div>
@@ -429,9 +432,13 @@ export function realmShort(store: EconStore, polityId: number, me: number): stri
 }
 
 function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: number }) {
-  const f = s.feiras.find((x) => x.id === id) ?? s.feiras[0];
+  const node = store.teia?.nodes.find((n) => n.id === id) ?? null;
+  const exact = s.feiras.find((x) => x.id === id);
+  const f = exact ?? (node ? undefined : s.feiras[0]);
   const [hover, setHover] = useState(-1);
   const capital = s.feiras[0]?.id === f?.id;
+  // A Feira of the web we have no prices for (far away): the centrality folio only.
+  if (!f && node) return <TeiaNodeFolio store={store} s={s} n={node} />;
   if (!f) return <p className={styles.muted}>Feira desfeita.</p>;
   const maxV = Math.max(1, ...Array.from(f.supply), ...Array.from(f.demand));
   const L = (v: number) => Math.log10(1 + v) / Math.log10(1 + maxV);
@@ -455,9 +462,13 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
           >
             ◎ Ver no mapa
           </button>
+          <button type="button" className={styles.reachBtn} onClick={() => store.showOnTeia(f.lon, f.lat)}>
+            ✦ Ver na Teia
+          </button>
         </div>
         <RangePicker store={store} />
       </header>
+      <TeiaBlock store={store} s={s} f={f} node={node} />
       <div className={styles.folioBody}>
         <div className={styles.folioCol}>
           <h4>Oferta × demanda</h4>
@@ -543,3 +554,135 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
 }
 
 export type { Series };
+
+// ------------------------------------------------------------------ M5 Teia: Feira centrality
+
+const HUB_LABEL = ["", "Centro regional", "Centro mundial"] as const;
+const MODE_GLYPH: Record<string, string> = { terra: "⛰", rio: "≈", mar: "⛵" };
+const MODE_NAME: Record<string, string> = { terra: "terra", rio: "rio", mar: "mar" };
+
+/**
+ * Centrality of a Feira (GDD §6d "Centralidade"): hub seal, what passes through it, toll income, origin
+ * and destination volume, links (mode, km, open/closed, volume), variety and merchants' capacity, and
+ * "Ver na Teia". Reads FeiraView extras (SIM-WEB) and falls back to the web node.
+ */
+function TeiaBlock({ store, s, f, node }: { store: EconStore; s: EconSnapshot; f: FeiraView | null; node: TeiaNodeView | null }) {
+  const teia = store.teia;
+  const hub = f?.hubTier ?? node?.hubTier ?? 0;
+  const through = f?.throughput ?? node?.throughput;
+  const toll = f?.tollIncome ?? node?.tollIncome;
+  if (through === undefined && toll === undefined && f?.variety === undefined) {
+    return (
+      <p className={styles.teiaEmpty}>
+        A <Tip term="teia-de-comercio"><u>Teia de Comércio</u></Tip> ainda está se formando: no próximo mês esta feira mostra o que passa por ela, o pedágio e as ligações.
+      </p>
+    );
+  }
+  const fid = f?.id ?? node?.id ?? 0;
+  const links = (teia?.edges ?? [])
+    .filter((e) => e.a === fid || e.b === fid)
+    .map((e) => ({ e, other: teia?.nodes.find((n) => n.id === (e.a === fid ? e.b : e.a)) }))
+    .filter((x) => x.other)
+    .sort((x, y) => y.e.volume - x.e.volume || x.e.km - y.e.km);
+  const maxV = Math.max(1, ...links.map((x) => x.e.volume));
+  const m5 = attachM5(store.bus);
+  return (
+    <div className={styles.teiaBlock} data-hub={hub || undefined}>
+      <div className={styles.teiaStats}>
+        {hub > 0 && (
+          <Tip term="centros-comerciais">
+            <span className={styles.hubSeal} data-tier={hub}>
+              <i aria-hidden />
+              {HUB_LABEL[hub]}
+            </span>
+          </Tip>
+        )}
+        <Tip text="Mercadoria que atravessa esta feira a caminho de outra (último mês). Cada feira de passagem ganha volume e cobra [[pedagio|pedágio]].">
+          <span className={styles.teiaStat}>
+            <small>passam por aqui</small>
+            <b><CountUp value={through ?? 0} format={(v) => fmtNum(v)} /></b>
+            <em>/mês</em>
+          </span>
+        </Tip>
+        <Tip text="O que o dono desta feira cobrou no último mês: [[pedagio|pedágio]] de 3% sobre o valor da mercadoria estrangeira de passagem, mais metade do imposto sobre bens.">
+          <span className={styles.teiaStat}>
+            <small>pedágio</small>
+            <b><CountUp value={toll ?? 0} format={fmtMoney} /></b>
+            <em>moedas/mês</em>
+          </span>
+        </Tip>
+        {f?.originVol !== undefined && (
+          <Tip text="Unidades que saíram desta feira para outras (origem) e que chegaram de outras (destino), no último mês.">
+            <span className={styles.teiaStat}>
+              <small>origem · destino</small>
+              <b>
+                <CountUp value={f.originVol} format={(v) => fmtNum(v)} /> · <CountUp value={f.destVol ?? 0} format={(v) => fmtNum(v)} />
+              </b>
+            </span>
+          </Tip>
+        )}
+        {f?.variety !== undefined && (
+          <Tip term="variedade">
+            <span className={styles.teiaStat}>
+              <small>variedade</small>
+              <b><CountUp value={f.variety} format={(v) => fmtNum(v)} /></b>
+              <em>bens</em>
+            </span>
+          </Tip>
+        )}
+        {f?.merchantCap !== undefined && (
+          <Tip text="Quanto os mercadores desta feira conseguem levar por mês. Cresce com a população e com a [[variedade]] de bens em estoque.">
+            <span className={styles.teiaStat}>
+              <small>mercadores</small>
+              <b><CountUp value={f.merchantCap} format={(v) => fmtNum(v)} /></b>
+              <em>/mês</em>
+            </span>
+          </Tip>
+        )}
+      </div>
+      {links.length > 0 && (
+        <ul className={styles.linkList}>
+          {links.slice(0, 8).map(({ e, other }, i) => {
+            const n = other!;
+            const known = n.polityId === s.polityId || m5.knows(n.polityId) || n.memberPolities.some((p) => m5.knows(p));
+            return (
+              <li key={`${e.a}-${e.b}`} className={styles.linkItem} data-open={e.open} data-mode={e.mode} style={{ animationDelay: `${i * 40}ms` }}>
+                <Tip text={`Ligação por ${MODE_NAME[e.mode]}: ${fmtNum(e.km)} km, capacidade ${fmtNum(e.cap)} por mês, ${fmtNum(e.volume)} passaram no último mês. ${e.open ? "Aberta." : "Fechada pela guerra entre os donos: o comércio desvia."}`}>
+                  <button type="button" className={styles.linkBtn} disabled={!known} onClick={() => known && store.openWindow({ kind: "feira", id: n.id })}>
+                    <i className={styles.modeGlyph} aria-hidden>{MODE_GLYPH[e.mode]}</i>
+                    {known ? n.name : "feira desconhecida"}
+                  </button>
+                </Tip>
+                <span className={styles.muted}>{fmtNum(e.km)} km</span>
+                <span className={styles.linkBar}>
+                  <i style={{ width: `${Math.round((100 * e.volume) / maxV)}%` }} />
+                </span>
+                <span className={e.open ? styles.good : styles.bad}>{e.open ? "aberta" : "fechada"}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** A far Feira of the web (no prices known): header + centrality. */
+function TeiaNodeFolio({ store, s, n }: { store: EconStore; s: EconSnapshot; n: TeiaNodeView }) {
+  return (
+    <>
+      <header className={styles.folioHead}>
+        <span className={styles.feiraBadge} style={{ background: hex(n.color) }} />
+        <div>
+          <span className={styles.ledgerKicker}>Feira · {n.seat === "regiao" ? `${n.memberPolities.length} povos` : realmShort(store, n.polityId, s.polityId)}</span>
+          <h2>{n.name}</h2>
+          <span className={styles.muted}>preços desta feira chegam só por tratados ou vizinhança</span>
+          <button type="button" className={styles.reachBtn} onClick={() => store.showOnTeia(n.lon, n.lat)}>
+            ✦ Ver na Teia
+          </button>
+        </div>
+      </header>
+      <TeiaBlock store={store} s={s} f={null} node={n} />
+    </>
+  );
+}

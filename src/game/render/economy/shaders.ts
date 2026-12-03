@@ -158,6 +158,14 @@ void main() {
   float land = landMask(ll, max(kmpp * 1.5, 4.0));
   if (land < 0.01) discard;
   float time = uAnimTime;
+  if (uMode > 3.5) {
+    // Teia: a dusky sepia veil over the land (realm colours fade back, the web reads above them)
+    float g = worldFbm(xz, 1.0, 557);
+    vec3 veil = vec3(0.075, 0.058, 0.042) * (0.85 + 0.3 * g);
+    float va = 0.68 * uK * land * (1.0 - smoothstep(0.2, 0.7, gessoAt(ll)));
+    gl_FragColor = vec4(veil * va, va);
+    return;
+  }
   vec2 uv = lonLatToUv(ll);
   vec2 tx = vec2(1.0 / 1024.0, 1.0 / 512.0);
   vec2 warp = vec2(worldNoise(xz, 0.5, 313), worldNoise(xz, 0.5, 347)) - 0.5;
@@ -209,8 +217,9 @@ export const RIBBON_VERT =
   WORLD_GLSL +
   /* glsl */ `
 attribute vec4 iP;  // ax, az, bx, bz (scene km, b on the shortest wrap)
-attribute vec4 iQ;  // segment index, segment count, width px, kind (0 terra, 1 rio, 2 mar, 3 tratado)
-attribute vec2 iR;  // blocked, speed phase
+attribute vec4 iQ;  // segment index, segment count, width px, kind (0 terra, 1 rio, 2 mar, 3 tratado, 4 Rota da Coroa)
+attribute vec2 iR;  // blocked, dim (0 = full, 1 = faded: a paused Rota da Coroa)
+varying float vDim;
 varying float vU;
 varying float vV;
 varying float vLen;
@@ -240,6 +249,7 @@ void main() {
   vLen = length(b - a);
   vKind = iQ.w;
   vBlocked = iR.x;
+  vDim = iR.y;
   vLL = xzToLonLat(p);
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }
@@ -249,6 +259,7 @@ export const RIBBON_FRAG =
   WORLD_GLSL +
   /* glsl */ `
 uniform float uK;
+varying float vDim;
 varying float vU;
 varying float vV;
 varying float vLen;
@@ -265,6 +276,13 @@ void main() {
   if (vBlocked > 0.5) {
     c = vec3(0.85, 0.12, 0.08);
     dash = step(0.45, fract(vU / (kmpp * 14.0)));
+  } else if (vKind > 3.5) {
+    // M5 Rota da Coroa: royal lapis-lazuli band with a drifting gold thread at its heart
+    float thread = 1.0 - smoothstep(0.1, 0.24, abs(vV));
+    float f = fract(vU / (kmpp * 18.0) - t * 0.6);
+    float spark = smoothstep(0.55, 0.95, f);
+    c = mix(vec3(0.1, 0.2, 0.62), vec3(1.0, 0.82, 0.34), thread * (0.55 + 0.45 * spark));
+    dash = 1.0;
   } else if (vKind > 2.5) {
     c = vec3(1.0, 0.78, 0.3);
     float f = fract(vU / (kmpp * 10.0) - t * 0.5);
@@ -275,7 +293,7 @@ void main() {
     dash = 0.45 + 0.55 * smoothstep(0.6, 0.95, f);
   }
   float fog = 1.0 - smoothstep(0.3, 0.7, gessoAt(vLL));
-  float a = edge * dash * uK * fog * 0.9;
+  float a = edge * dash * uK * fog * 0.9 * (1.0 - 0.68 * vDim);
   vec3 rgb = srgb2lin(c) * (0.7 + 0.6 * core);
   if (a < 0.004) discard;
   gl_FragColor = vec4(rgb * a, a);

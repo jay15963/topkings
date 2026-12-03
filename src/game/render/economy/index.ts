@@ -9,6 +9,8 @@
  *  - Map-mode washes (one fullscreen ray-cast pass, below the cloud sea): Feiras (pigment field per
  *    market with ink borders + an animated market tent at each hub), Prosperidade (SoL halos, red
  *    ochre → green gold), Instrução (ink-blue halos), Recursos (pigment stains round the deposits).
+ *  - M5 Teia (docs/M5-TEIA-SPEC.md §11): the web of Feiras, its tolls hubs and the Rotas da Coroa in
+ *    the map mode "Teia" only (TeiaLayer, teia.ts); the flow movers give way to the web's own there.
  * Data: SimSnapshot.economy (deposits / map are null when unchanged: cached). Until it exists — or
  * with ?econfake=1 — fakes derived from the settlements fill the econ map modes.
  * Dev: window.__topkingsEconRender.state().
@@ -28,6 +30,8 @@ import { getMapOverlay, releaseMapOverlay, type MapOverlay } from "../armies/map
 import type { CityEconView } from "../../sim/economy/types";
 import { realmFlows, realmHubs, type RealmFeiraHub } from "./realmFeiras";
 import { FeiraLabels, type LabelItem } from "./labels";
+import { TEIA_MOVER_STRIDE, TeiaLayer } from "./teia";
+import type { TeiaView } from "../../sim/economy/types";
 
 const ECON_MODES = ["recursos", "feiras", "prosperidade", "instrucao"] as const;
 type EconMode = (typeof ECON_MODES)[number];
@@ -152,6 +156,8 @@ class EconomyLayer implements RenderLayer {
   private accG = new Float32Array(SIM_W * SIM_H);
   private accB = new Float32Array(SIM_W * SIM_H);
   private builtMode: EconMode | null = null;
+  /** The wash pass is showing the Teia veil (uMode 4) instead of an economy mode. */
+  private veilOn = false;
   private washDirty = true;
   private sinceWash = 1e9;
   private vp = new THREE.Matrix4();
@@ -218,6 +224,9 @@ class EconomyLayer implements RenderLayer {
   private bldN = 0;
   private bldF = new Float32Array(0);
   private bldRgb: [number, number, number][] = [];
+  // M5 Teia: the web layer (own map mode) and the last non-null web the snapshot sent
+  private teiaLayer: TeiaLayer;
+  private teiaView: TeiaView | null = null;
 
   constructor(ctx: LayerContext) {
     this.ctx = ctx;
@@ -305,6 +314,8 @@ class EconomyLayer implements RenderLayer {
     this.object.add(this.icons);
     this.labels = new FeiraLabels(u, RENDER_ORDER.labels - 1);
     this.object.add(this.labels.mesh);
+    this.teiaLayer = new TeiaLayer(u);
+    this.object.add(this.teiaLayer.object);
     this.forceFake = fakeWanted();
     (window as unknown as { __topkingsEconRender?: unknown }).__topkingsEconRender = {
       state: () => ({
@@ -316,6 +327,7 @@ class EconomyLayer implements RenderLayer {
         movers: this.batches[KIT.caravan].n + this.batches[KIT.barge].n + this.batches[KIT.ship].n,
         scalars: this.scalars?.ids.length ?? 0,
         mode: this.builtMode,
+        teia: { k: this.teiaLayer.k, nodes: this.teiaView?.nodes.length ?? 0, edges: this.teiaView?.edges.length ?? 0, movers: this.teiaLayer.moverN },
         wash: this.kWash,
         drawn: this.batches.map((b) => b.n),
       }),
@@ -344,10 +356,19 @@ class EconomyLayer implements RenderLayer {
       return Math.abs(n - to) < 0.003 ? to : n;
     };
     // the wash crossfades through 0 when switching between two econ modes
-    const washTarget = econMode && this.builtMode === econMode ? 1 : 0;
+    // Teia mode: the same pass becomes a dusky veil over the land so the web reads above the realms.
+    const teiaOn = mode === "teia";
+    if (teiaOn && !this.veilOn && this.kWash < 0.02) {
+      this.veilOn = true;
+      this.builtMode = null;
+      this.washMat.uniforms.uMode.value = 4;
+    } else if (!teiaOn && this.veilOn && this.kWash < 0.02) {
+      this.veilOn = false;
+    }
+    const washTarget = teiaOn ? (this.veilOn ? 1 : 0) : !this.veilOn && econMode && this.builtMode === econMode ? 1 : 0;
     this.kWash = ease(this.kWash, washTarget, 3.4);
     this.sinceWash += f.dt;
-    if (econMode && (this.builtMode !== econMode ? this.kWash < 0.02 : this.washDirty && this.sinceWash > 2.5)) {
+    if (!this.veilOn && econMode && (this.builtMode !== econMode ? this.kWash < 0.02 : this.washDirty && this.sinceWash > 2.5)) {
       this.buildWash(econMode, snap);
     }
     this.washMat.uniforms.uK.value = this.kWash;
@@ -373,6 +394,8 @@ class EconomyLayer implements RenderLayer {
     const cv = f.renderer.domElement;
     this.kLabel = ease(this.kLabel, econMode === "feiras" ? 1 : 0, 3);
     this.labels.update(this.kLabel, cv.width, cv.height);
+    // M5 Teia: only in its own map mode
+    this.teiaLayer.update(f.dt, mode === "teia" && real, cv.width, cv.height);
     // miniatures
     for (const b of this.batches) b.begin();
     if (f.view.widthKm < MINIATURE_MAX_WIDTH_KM && this.kWorld > 0) this.instance(f);
@@ -478,6 +501,8 @@ class EconomyLayer implements RenderLayer {
         this.washDirty = true;
       }
       this.feiras = e.feiras;
+      if (e.teia) this.teiaView = e.teia;
+      this.teiaLayer.setData(this.teiaView, e.crownRoutes ?? [], e.polityId, snap.known);
       if (e.cities) this.setBuildings(e.cities, snap);
       // the sim still prices one virtual Feira per realm (no Feira partition, no organic flows):
       // show exactly that, from live data, until econ-market fills `map.feira` / `flows`
@@ -928,8 +953,10 @@ class EconomyLayer implements RenderLayer {
         for (const off of f.view.wrapOffsets) if (inView(tx + off, tz)) this.batches[KIT.tent].push(tx + off, tz, KIT_FOOTPRINT_KM[KIT.tent], this.kTents, 0.4, 1, 0, 0, this.hubRgb[i]);
       }
     }
-    // caravans / barges / ships along the flows (gentle bow, there and back)
+    // caravans / barges / ships along the flows (gentle bow, there and back); they give way to the
+    // web's own movers in the Teia mode
     const t = f.uniforms.uAnimTime.value;
+    const flowK = 1 - this.teiaLayer.k;
     const F = this.flowF;
     for (let k = 0; k < this.flowN; k++) {
       const o = k * 8;
@@ -964,7 +991,46 @@ class EconomyLayer implements RenderLayer {
         const fade = Math.min(1, ss * 12, (1 - ss) * 12);
         for (const off of f.view.wrapOffsets) {
           if (!inView(x + off, z)) continue;
-          batch.push(x + off, z, km, fade * wk, yaw, 1, 0, 0, rgb);
+          batch.push(x + off, z, km, fade * wk * flowK, yaw, 1, 0, 0, rgb);
+        }
+      }
+    }
+    // M5 Teia: caravans, barges and ships along every edge of the web with volume (Teia mode only)
+    const tk = this.teiaLayer.k;
+    if (tk > 0.01) {
+      const T = this.teiaLayer.movers;
+      for (let k = 0; k < this.teiaLayer.moverN; k++) {
+        const o = k * TEIA_MOVER_STRIDE;
+        const ax = T[o], az = T[o + 1], dx = T[o + 2], dz = T[o + 3], len = T[o + 4];
+        const kit = T[o + 5], speed = T[o + 6], m = T[o + 7];
+        const minX = Math.min(ax, ax + dx) - len * 0.1, maxX = Math.max(ax, ax + dx) + len * 0.1;
+        const minZ = Math.min(az, az + dz) - len * 0.1, maxZ = Math.max(az, az + dz) + len * 0.1;
+        let any = false;
+        for (const off of f.view.wrapOffsets) if (maxX + off > vb.minX - pad && minX + off < vb.maxX + pad && maxZ > vb.minZ - pad && minZ < vb.maxZ + pad) any = true;
+        if (!any) continue;
+        const nx = -dz, nz = dx;
+        const rgb = this.teiaLayer.moverRgb[k];
+        const batch = this.batches[kit];
+        const km = KIT_FOOTPRINT_KM[kit];
+        for (let j = 0; j < m; j++) {
+          let s = (t * speed) / len + j / m + k * 0.211;
+          s -= Math.floor(s);
+          const back = j % 2 === 1;
+          const ss = back ? 1 - s : s;
+          const x = ax + dx * ss + nx * 0.08 * Math.sin(Math.PI * ss);
+          const z = az + dz * ss + nz * 0.08 * Math.sin(Math.PI * ss);
+          const dbow = 0.08 * Math.PI * Math.cos(Math.PI * ss);
+          let hx = dx + nx * dbow, hz = dz + nz * dbow;
+          if (back) {
+            hx = -hx;
+            hz = -hz;
+          }
+          const yaw = Math.atan2(hz, hx);
+          const fade = Math.min(1, ss * 12, (1 - ss) * 12);
+          for (const off of f.view.wrapOffsets) {
+            if (!inView(x + off, z)) continue;
+            batch.push(x + off, z, km, fade * wk * tk, yaw, 1, 0, 0, rgb);
+          }
         }
       }
     }
@@ -984,6 +1050,7 @@ class EconomyLayer implements RenderLayer {
     this.iconMat.dispose();
     this.iconTex?.dispose();
     this.labels.dispose();
+    this.teiaLayer.dispose();
     if (this.overlay) releaseMapOverlay(this.ctx.three.renderer.domElement);
     this.overlay = null;
     delete (window as unknown as { __topkingsEconRender?: unknown }).__topkingsEconRender;

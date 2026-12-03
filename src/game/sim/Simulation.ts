@@ -15,6 +15,7 @@ import {
   SIM_CELLS,
   SIM_W,
   SETTLEMENT_FLAG,
+  SETTLEMENT_STAGE_POP,
   simCellOf,
   simLatOf,
   simLonOf,
@@ -67,6 +68,7 @@ import { IDEAS } from "./ideas/catalog";
 import { createIdeas, isResearchOrder, type IdeasApi, type IdeaSettlement } from "./ideas";
 import { createEconomy, type EconomyImpl } from "./economy";
 import { wireEconomy, isEconOrder, econEventToChronicle } from "./economy/wire";
+import { areaPotentials } from "./economy/deposits";
 import { WAR_REACH_DAYS } from "./crown/reach";
 import { TimelapseRecorder } from "../../ui/hud/silence/timelapse";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
@@ -145,6 +147,8 @@ export interface SimProfile {
 
 /** Cells per checksum slice of a stepped checkpoint (1/16 of the field). */
 const CHECKSUM_BLOCK_CELLS = 32768;
+/** Harness only (TOPKINGS_STRICT_RESTORE=1): a restore whose state checksum differs throws instead of warning. */
+const STRICT_RESTORE_CHECKSUM = typeof process !== "undefined" && process.env?.TOPKINGS_STRICT_RESTORE === "1";
 
 /** Sight (km) of a new player realm around its own settlements when it starts (fog + who it knows). */
 const START_SIGHT_KM = 220;
@@ -869,9 +873,14 @@ export class Simulation {
     // Replay records already applied live inside the state: keep only the later ones.
     this.replay = this.replay.filter((r) => r.beforeDay > h.day);
     this.replayAt = 0;
+    // Every module decoded with matching codec versions (byte damage fails above). A different state
+    // checksum here means a newer build re-derived data on load (land potentials, the Teia, tiers...),
+    // which is expected after an update: keep the player's game instead of throwing it away.
     const sum = this.stateChecksum();
-    if (sum !== cp.checksum >>> 0)
-      throw new CheckpointError("corrupt", `checkpoint: state checksum ${sum.toString(16)} ≠ saved ${(cp.checksum >>> 0).toString(16)}`);
+    if (sum !== cp.checksum >>> 0) {
+      console.warn(`[sim] restore: state checksum ${sum.toString(16)} ≠ saved ${(cp.checksum >>> 0).toString(16)} (re-derived by a newer build; game kept)`);
+      if (STRICT_RESTORE_CHECKSUM) throw new CheckpointError("corrupt", `checkpoint: state checksum ${sum.toString(16)} ≠ saved ${(cp.checksum >>> 0).toString(16)}`);
+    }
     this.pendingEvents.length = 0;
     this.pendingTransfers.length = 0;
     this.pendingAlerts = [];
@@ -1131,6 +1140,40 @@ export class Simulation {
    * M2a snapshot fields (docs/M2-SPEC.md §3.2). The occupation plane travels only when it changed
    * (and never while the stub's rev stays 0 after the first one is skipped: no dead 1 MB per snapshot).
    */
+  /**
+   * "Terra ao redor" preview for the player's hosts carrying a colono (view only): the 7 area
+   * potentials the village founded where the host stands would get. Read-only on the grid; cached by
+   * army (cell, stage, Saara Verde) so a standing host costs nothing and a marching one ~(2r+1)² cells
+   * per new cell. Never touches sim state or checksums.
+   */
+  private colonistAreaPreview(armies: import("./types").ArmyInfo[], player: PolityId): void {
+    let green = -1;
+    const live = new Set<number>();
+    for (const a of armies) {
+      if (a.polityId !== player) continue;
+      const col = a.units?.find((u) => u.kind === "colono");
+      if (!col && a.kind !== "colonists") continue;
+      live.add(a.id);
+      const men = col ? col.men : a.men;
+      let stage = 0;
+      while (stage < 4 && men >= SETTLEMENT_STAGE_POP[stage + 1]) stage++;
+      const cell = simCellOf(a.lon, a.lat);
+      if (green < 0) green = this.eras.view(this.day).saaraGreen || 0;
+      let c = this.areaPreview.get(a.id);
+      if (!c || c.cell !== cell || c.stage !== stage || c.green !== green) {
+        areaPotentials(this.grid, cell, stage, green, this.areaBuf, 0);
+        const v: number[] = [];
+        for (let k = 0; k < 7; k++) v.push(this.areaBuf[k] / 255);
+        c = { cell, stage, green, v };
+        this.areaPreview.set(a.id, c);
+      }
+      a.areaHere = c.v;
+    }
+    if (this.areaPreview.size > live.size) for (const id of this.areaPreview.keys()) if (!live.has(id)) this.areaPreview.delete(id);
+  }
+  private readonly areaPreview = new Map<number, { cell: number; stage: number; green: number; v: number[] }>();
+  private readonly areaBuf = new Uint8Array(7);
+
   private crownSnapshot(take: (bytes: number) => ArrayBuffer | null): Partial<SimSnapshot> {
     const war = this.war;
     const crown = this.crown;
@@ -1151,6 +1194,7 @@ export class Simulation {
     const seenByAi = crown.takeViewDeltas();
     const armies = war.armies(crown.playerLineage || this.followLineage);
     if (seenByAi.names.size) for (const a of armies) if (!a.name) a.name = seenByAi.names.get(a.id) ?? "";
+    if (player) this.colonistAreaPreview(armies, player);
     let battles = war.battles();
     if (seenByAi.ended.length) {
       battles = battles.slice();

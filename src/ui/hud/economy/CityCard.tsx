@@ -21,19 +21,20 @@ import { attachSimHud } from "../simHud";
 import { Term, Tip } from "../codex/Tip";
 import { IDEAS } from "@/game/sim/ideas/catalog";
 import { M5Store, UNIT_DEFAULT_GLYPH, UNIT_GLYPH, attachM5, useM5, type UnitCost } from "../diplo/m5View";
-import { BUILDINGS, DEPOSIT_GOOD } from "@/game/sim/economy/catalog";
+import { BUILDINGS, DEPOSIT_GOOD, costAt } from "@/game/sim/economy/catalog";
+import { previewSourcing } from "./teiaPick";
 import { AREA_POTENTIAL, DEPOSIT_REACH_KM, GOOD_COUNT, STRATUM_LABEL, type BuildingDef, type BuildingKind, type CityEconView, type LotView, type MethodDef } from "@/game/sim/economy/types";
 import { Meter } from "./charts";
 import GoodIcon from "./GoodIcon";
-import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
+import { GOODS_UI, KIND_COLOR, KIND_LABEL, buildCostLabel, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import type { EconStore } from "./econStore";
 import { methodMarginUi, realmShort } from "./Windows";
 import styles from "./Economy.module.css";
 import ShipShop from "../navy/ShipShop";
+import AreaChips, { AREA_LABEL } from "./AreaChips";
 import { CITY_FLY_WIDTH_KM } from "../fly";
 import { unitDef } from "@/game/sim/war/units";
 
-const AREA_LABEL = ["Campos", "Pasto", "Pomar", "Pesca", "Mata", "Rocha", "Barro"];
 const STRATA_COLOR = ["#7fa35a", "#c9804a", "#5d7fa3"];
 
 export default function CityCard({ store }: { store: EconStore }) {
@@ -53,6 +54,21 @@ export default function CityCard({ store }: { store: EconStore }) {
           <span className={styles.ledgerKicker}>Lotes e celeiro</span>
           <h2>{c.name}</h2>
           <span className={styles.muted}>{fmtNum(pop)} habitantes · obra {fmtNum(c.obraCap)}/mês · {c.lots.filter((l) => l.building >= 0).length}/{c.lotsMax} lotes</span>
+          {c.feiraName && (
+            <Tip text={`Esta cidade compra e vende na ${c.feiraName}. As obras da Coroa usam o celeiro daqui e, sem frete, o das outras cidades da mesma feira. Veja [[feiras]] e [[teia-de-comercio|Teia de Comércio]].`}>
+              <button
+                type="button"
+                className={styles.feiraTag}
+                onClick={() => {
+                  const id = c.feiraNode ?? 0;
+                  if (id && (store.snap?.feiras.some((f) => f.id === id) || store.teia?.nodes.some((n) => n.id === id))) store.openWindow({ kind: "feira", id });
+                }}
+              >
+                <i aria-hidden />
+                {c.feiraName}
+              </button>
+            </Tip>
+          )}
         </div>
         <button type="button" className={styles.closeBtn} aria-label="Fechar" onClick={close}>✕</button>
       </header>
@@ -79,12 +95,12 @@ export default function CityCard({ store }: { store: EconStore }) {
           ))}
           <h3>Instrução</h3>
           <div className={styles.instr}><Meter value={c.instrucao} color="#5d7fa3" /><b>{Math.round(c.instrucao * 100)}%</b></div>
-          <h3>Terra ao redor</h3>
-          <div className={styles.areaChips}>
-            {c.area.map((v, i) => (
-              <span key={AREA_LABEL[i]} style={{ ["--a" as string]: v }}>{AREA_LABEL[i]}</span>
-            ))}
-          </div>
+          <h3>
+            <Tip text="Quanto da terra num raio em volta da cidade serve a cada Extração. 0% (riscado) recusa a obra; o nível máximo é o % ÷ 20 arredondado para cima e a produção sai × % × 1,5. Veja [[terra-ao-redor]].">
+              <span>Terra ao redor</span>
+            </Tip>
+          </h3>
+          <AreaChips values={c.area} />
           <Deposits store={store} c={c} />
           <h3>Celeiro</h3>
           <div className={styles.celeiro}>
@@ -154,6 +170,7 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
   const b = BUILDINGS[l.building];
   const pid = store.player;
   const [confirmDemolish, setConfirm] = useState(false);
+  const [national, setNational] = useState(false);
   const depGood = l.depositId >= 0 ? (store.deposits.find((d) => d.id === l.depositId)?.good ?? -1) : -1;
   const f = store.snap?.feiras.find((x) => x.id === c.feira) ?? store.snap?.feiras[0];
   const price = (g: number) => f?.price[g] ?? GOODS_UI[g].basePrice;
@@ -194,9 +211,19 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
           );
         })}
       </div>
+      {l.level < b.maxLevel && l.progress >= 1 && (
+        <div className={styles.upgradeSource}>
+          <NationalBox on={national} set={setNational} />
+          <SourcingInfo store={store} c={c} goods={costAt(b, l.level + 1).goods} national={national} />
+        </div>
+      )}
       <div className={styles.lotActions}>
         {l.level < b.maxLevel && (
-          <button type="button" className={styles.goldBtn} onClick={() => void store.order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot: l.lot, buildingKey: b.key }, "cityGrow")}>
+          <button
+            type="button"
+            className={styles.goldBtn}
+            onClick={() => void store.order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot: l.lot, buildingKey: b.key, national: national || undefined }, "cityGrow")}
+          >
             Ampliar para nível {l.level + 1}
           </button>
         )}
@@ -214,6 +241,8 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
 
 function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconView; lot: number; onDone: () => void }) {
   const [kind, setKind] = useState<BuildingKind>("extracao");
+  // M5 Teia: "Usar estoque nacional" starts unchecked every time the menu opens (GDD §6d).
+  const [national, setNational] = useState(false);
   const pid = store.player;
   const nearDeps = depositsNear(store, c);
   // Usable = cached for this town, not exhausted, within reach and inside our land (GDD §6c 2026-12-02).
@@ -225,7 +254,7 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
     if (small(b)) return false;
     const src = b.source;
     if (!src) return true;
-    if (src.type === "area") return (c.area[AREA_POTENTIAL[src.potential]] ?? 0) > 0.05;
+    if (src.type === "area") return (c.area[AREA_POTENTIAL[src.potential]] ?? 0) > 0;
     return !!depositFor(b);
   };
   const need = (b: BuildingDef) => {
@@ -250,6 +279,7 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
           <button type="button" key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{KIND_LABEL[k]}</button>
         ))}
       </div>
+      <NationalBox on={national} set={setNational} />
       <div className={styles.buildList}>
         {BUILDINGS.filter((b) => b.kind === kind).map((b) => {
           const ok = avail(b);
@@ -263,7 +293,11 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
               className={styles.buildItem}
               disabled={!ok}
               style={{ ["--k" as string]: KIND_COLOR[b.kind] }}
-              onClick={() => void store.order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot, buildingKey: b.key, depositId: dep?.id }, "cityGrow").then((r) => r && onDone())}
+              onClick={() =>
+                void store
+                  .order({ kind: "buildInLot", polityId: pid, settlementId: c.settlementId, lot, buildingKey: b.key, depositId: dep?.id, national: national || undefined }, "cityGrow")
+                  .then((r) => r && onDone())
+              }
               onContextMenu={(e) => {
                 e.preventDefault();
                 store.openWindow({ kind: "building", id: b.id });
@@ -276,14 +310,76 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
                   {ok ? "✓" : "✗"} {need(b)}
                 </span>
               )}
-              <small className={styles.muted}>custo: {b.cost.goods.map((x) => `${x.qty} ${GOODS_UI[x.good].name.toLowerCase()}`).join(" + ")}</small>
+              <small className={styles.muted}>custo {buildCostLabel(b)}</small>
+              {ok && <SourcingInfo store={store} c={c} goods={costAt(b, 1).goods} national={national} compact />}
               {idea && <span className={styles.ideaSeal} style={{ borderColor: idea.color }}>{idea.name}</span>}
             </button>
           );
         })}
       </div>
-      <p className={styles.muted}>Custo por nível em bens do celeiro e pontos de obra. Botão direito num prédio: tabela de métodos.</p>
+      <p className={styles.muted}>Os bens saem do celeiro desta cidade, depois das outras cidades da mesma feira (sem frete); com <b>Usar estoque nacional</b>, também de cidades de outras feiras, com frete enorme. A Riqueza sai do Tesouro. O 1º nível de extração é só obra e Riqueza. Botão direito num prédio: tabela de métodos.</p>
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ M5 Teia: national stock for crown builds
+
+/** "Usar estoque nacional" (GDD §6d): off by default; on = missing goods may come from other Feiras with freight. */
+function NationalBox({ on, set }: { on: boolean; set: (v: boolean) => void }) {
+  return (
+    <Tip term="estoque-nacional">
+      <label className={styles.nationalBox} data-on={on || undefined}>
+        <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
+        <span className={styles.nationalTick} aria-hidden />
+        <span>Usar estoque nacional</span>
+        <small>{on ? "busca o que falta em outras feiras, com frete enorme" : "só este celeiro e a mesma feira"}</small>
+      </label>
+    </Tip>
+  );
+}
+
+/**
+ * Where a build's goods would come from (approximate preview of the sim's planSourcing): "celeiro ·
+ * feira · outras feiras (frete F)", or the refusal reason with what the national stock has and costs.
+ */
+function SourcingInfo({ store, c, goods, national, compact }: { store: EconStore; c: CityEconView; goods: readonly { good: number; qty: number }[]; national: boolean; compact?: boolean }) {
+  if (!goods.length) return compact ? null : <span className={styles.sourceChip} data-ok="true">sem bens: só obra e Riqueza</span>;
+  const capital = store.teia?.ownIds[0] ?? store.snap?.feiras[0]?.id ?? 0;
+  const plan = previewSourcing(c, store.cities, goods, store.teia, capital, national);
+  let own = 0, same = 0, nat = 0;
+  for (const ln of plan.lines) {
+    own += ln.own;
+    same += ln.sameFeira;
+    nat += ln.national;
+  }
+  if (!plan.ok) {
+    const miss = plan.lines.filter((ln) => ln.missing > 0);
+    const text = miss
+      .map((ln) => {
+        const name = GOODS_UI[ln.good]?.name.toLowerCase() ?? "?";
+        const there = ln.nationalAvail > 0.05 ? ` No reino há ${fmtNum(ln.nationalAvail, 0)} em outras feiras` : " O reino não tem em outras feiras";
+        return `Faltam ${fmtNum(ln.missing, ln.missing < 10 ? 1 : 0)} de ${name}.${there}`;
+      })
+      .join(" ");
+    const canNat = !national && miss.some((ln) => ln.nationalAvail > 0.05);
+    const tail = canNat ? `; o frete custaria ≈ ${fmtMoney(plan.freightIfNational)} moedas. Marque Usar estoque nacional.` : ".";
+    return (
+      <span className={styles.sourceChip} data-ok="false">
+        ✗ {text}
+        {tail}
+      </span>
+    );
+  }
+  const parts: string[] = [];
+  if (own > 0.01) parts.push("celeiro");
+  if (same > 0.01) parts.push("feira");
+  if (nat > 0.01) parts.push(`outras feiras (frete ≈ ${fmtMoney(plan.freightTotal)})`);
+  return (
+    <Tip text={`De onde vêm os bens (prévia ≈, os celeiros chegam a cada ~10 dias): ${plan.lines.map((ln) => `${GOODS_UI[ln.good]?.name.toLowerCase()} ${fmtNum(ln.need, 0)} = celeiro ${fmtNum(ln.own, 0)} + mesma feira ${fmtNum(ln.sameFeira, 0)}${ln.national > 0 ? ` + outras feiras ${fmtNum(ln.national, 0)}` : ""}`).join("; ")}. Veja [[estoque-nacional]].`}>
+      <span className={styles.sourceChip} data-ok="true" data-freight={nat > 0.01 || undefined}>
+        ≈ {parts.join(" · ") || "celeiro"}
+      </span>
+    </Tip>
   );
 }
 
@@ -353,6 +449,7 @@ function CityActions({ store, sid, name }: { store: EconStore; sid: number; name
               {queue.map((q, i) => (
                 <span key={i} className={styles.queueItem}>
                   {m5.unitCatalog().find((u) => u.kind === q.kind)?.label ?? q.kind}
+                  {q.daysLeft !== undefined && <small> · {q.daysLeft > 0 ? `${q.daysLeft} d` : "pronta"}</small>}
                   <i style={{ width: `${Math.round(q.progress * 100)}%` }} />
                 </span>
               ))}

@@ -4,7 +4,7 @@
  * The sim catalog (src/game/sim/economy/catalog.ts, econ-data) is the source of truth for the numbers;
  * this file only carries what the ledger needs to label things, so the UI works before data flows.
  */
-import { GOOD_COUNT, type BuildingKind, type GoodGroup, type GoodId } from "@/game/sim/economy/types";
+import { GOOD_COUNT, type BuildingDef, type BuildingKind, type GoodGroup, type GoodId } from "@/game/sim/economy/types";
 import { IDEAS } from "@/game/sim/ideas/catalog";
 
 export interface GoodMeta {
@@ -128,6 +128,19 @@ export const BUILDINGS_UI: readonly BuildingMeta[] = (
 
 export const KIND_LABEL: Record<BuildingKind, string> = { extracao: "Extração", oficina: "Oficina", instituicao: "Instituição" };
 export const KIND_COLOR: Record<BuildingKind, string> = { extracao: "#7fa35a", oficina: "#c9804a", instituicao: "#5d7fa3" };
+
+/** "20 madeira + 5 ferramentas + 40 de obra" for a cost line (goods, obra, extra Riqueza). */
+function costText(c: { goods: readonly { good: GoodId; qty: number }[]; obra: number; riqueza?: number }): string {
+  const parts = c.goods.map((x) => `${x.qty} ${GOODS_UI[x.good].name.toLowerCase()}`);
+  parts.push(`${c.obra} de obra`);
+  if (c.riqueza) parts.push(`${c.riqueza} de Riqueza`);
+  return parts.join(" + ");
+}
+/** Build cost of a building for tooltips/cards: the bare-hands first level (cost1) and the levels after it. */
+export function buildCostLabel(b: BuildingDef): string {
+  if (!b.cost1) return `por nível: ${costText(b.cost)}`;
+  return `1º nível: ${costText(b.cost1)} · depois, por nível: ${costText(b.cost)}`;
+}
 
 export function ideaLabel(key: string | null): { name: string; color: string } | null {
   if (!key) return null;

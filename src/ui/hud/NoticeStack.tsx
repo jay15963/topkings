@@ -38,7 +38,7 @@ export interface NoticeStackProps {
   time: TimeController;
 }
 
-type Leaving = null | "swipe" | "next" | "expire" | "silence";
+type Leaving = null | "swipe" | "next" | "expire" | "silence" | "pop";
 
 /** A rolling card: several distant events of one kind folded together. */
 interface Roll {
@@ -505,6 +505,14 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
               haptic(6);
               dismiss(id, "swipe");
             }}
+            onDismiss={(id) => {
+              // Right click: notices are news only (decisions live in Decisions/DecisionModal and
+              // never come through here), so nothing the sim waits for can be lost.
+              bus.emit("sfx", { name: "close" });
+              haptic(6);
+              lifeRef.current.delete(id);
+              dismiss(id, "pop");
+            }}
             onLongPress={silence}
             onGone={gone}
           />
@@ -560,6 +568,8 @@ interface CardProps {
   left: boolean;
   onTap: (n: Notice) => void;
   onSwipe: (id: number) => void;
+  /** Right click: dismiss at once (the whole card, every folded event with it). */
+  onDismiss: (id: number) => void;
   onLongPress: (n: Notice) => void;
   onGone: (id: number) => void;
 }
@@ -619,7 +629,7 @@ const KIND_MOMENT: Record<string, string> = {
   lacuna: "void",
 };
 
-function NoticeCard({ item, rollCount, left, onTap, onSwipe, onLongPress, onGone }: CardProps) {
+function NoticeCard({ item, rollCount, left, onTap, onSwipe, onDismiss, onLongPress, onGone }: CardProps) {
   const { n, leaving } = item;
   const uid = svgId(useId());
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -661,6 +671,16 @@ function NoticeCard({ item, rollCount, left, onTap, onSwipe, onLongPress, onGone
           { transform: `translateX(${from + dir * 24}px)`, opacity: 0, filter: "blur(3px) sepia(1)" },
         ],
         { duration: 650, easing: "ease-in", fill: "forwards" },
+      );
+    } else if (leaving === "pop") {
+      // Right-click dismiss: a short swell, then the seal shrinks away in a gold flash.
+      exit = card.animate(
+        [
+          { transform: `translateX(${from}px) scale(1)`, opacity: 1, filter: "brightness(1)" },
+          { transform: `translateX(${from}px) scale(1.18)`, opacity: 1, filter: "brightness(1.5) drop-shadow(0 0 6px #f6d98a)", offset: 0.3 },
+          { transform: `translateX(${from}px) scale(0.2) rotate(${dir * 25}deg)`, opacity: 0, filter: "brightness(1) blur(1px)" },
+        ],
+        { duration: 340, easing: "cubic-bezier(.4,0,.6,1)", fill: "forwards" },
       );
     } else if (leaving === "silence") {
       exit = card.animate(
@@ -816,7 +836,15 @@ function NoticeCard({ item, rollCount, left, onTap, onSwipe, onLongPress, onGone
         onPointerMove={onPointerMove}
         onPointerUp={(e) => onPointerUp(e)}
         onPointerCancel={(e) => onPointerUp(e, true)}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          // A touch long-press also fires contextmenu on some browsers: that gesture silences (onLongPress).
+          if (leaving || dragRef.current?.long) return;
+          if (dragRef.current) window.clearTimeout(dragRef.current.timer);
+          dragRef.current = null;
+          setPressing(false);
+          onDismiss(n.id);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") onTap(n);
           else if (e.key === "Delete" || e.key === "Backspace") onSwipe(n.id);
@@ -862,6 +890,7 @@ function NoticeCard({ item, rollCount, left, onTap, onSwipe, onLongPress, onGone
             )}
           </span>
           {n.body && <span className={styles.body}>{n.body}</span>}
+          <span className={styles.hint}>Clique direito: dispensar</span>
         </span>
         {n.paused && (
           <span className={styles.seal} aria-label="Pausou o jogo" title="Pausou o jogo">

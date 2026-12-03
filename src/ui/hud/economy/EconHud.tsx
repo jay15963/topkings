@@ -80,7 +80,10 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
     const off = bus.on("chronicleEvent", (e) => {
       const ours = store.player > 0 && e.actors.includes(store.player);
       if (e.type === "famineEcon" && ours) store.famine(e.place.name);
-      if (e.type === "tradeTreaty" && ours) econSfx(bus, "treatySeal");
+      if (e.type === "tradeTreaty" && ours) {
+        if (e.title.includes("assinado")) econSfx(bus, "treatySeal");
+        else bus.emit("sfx", { name: "orderRejected" }); // refused or broken
+      }
     });
     // Dev handle for screenshots and checks.
     (window as unknown as { __topkingsEcon?: EconStore }).__topkingsEcon = store;

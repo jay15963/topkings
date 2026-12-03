@@ -491,6 +491,11 @@ export function loadDepositState(st: DepositState, r: StateReader): void {
 // Area potentials (§2 A)
 // ---------------------------------------------------------------------------------------------
 
+function smooth(a: number, b: number, x: number): number {
+  const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a);
+  return t * t * (3 - 2 * t);
+}
+
 /** Radius of a settlement's lands, km: 30 × √(stage + 1). */
 export function areaRadiusKm(stage: number): number {
   return 30 * Math.sqrt(stage + 1);
@@ -515,6 +520,8 @@ export function areaPotentials(grid: SimGrid, cell: number, stage: number, sahar
   let barro = 0;
   let maxRiver = 0;
   let coastal = false;
+  let minE = 32767;
+  let maxE = -32768;
   for (let dy = -ry; dy <= ry; dy++) {
     const y = y0 + dy;
     if (y < 0 || y >= SIM_H) continue;
@@ -542,14 +549,39 @@ export function areaPotentials(grid: SimGrid, cell: number, stage: number, sahar
       if (tc === TERRAIN.desert && green > 0) f = Math.max(f, 0.15 * green);
       fert += f;
       const ice = grid.ice[c] / 255;
+      const rv = grid.river[c];
+      const e = grid.elevM[c];
+      if (e < minE) minE = e;
+      if (e > maxE) maxE = e;
+      // Pasture (GDD §6c 2026-12-03): open grass with a soft moisture window; woods graze a little,
+      // and desert river banks (the Nile's) feed herds too.
       const grassy = tc === TERRAIN.plain || tc === TERRAIN.hills || (tc === TERRAIN.desert && green > 0.3);
-      if (grassy && m >= 0.2 && m <= 0.6) pasto += 1 - ice;
+      if (grassy) pasto += (1 - ice) * Math.max(smooth(0.12, 0.22, m) * (1 - smooth(0.75, 0.92, m)), rv >= 3 ? 0.3 : 0);
+      else if (tc === TERRAIN.forest) pasto += 0.2 * (1 - ice);
+      else if (tc === TERRAIN.desert && rv >= 3) pasto += 0.3;
       const tC = grid.tempC[c];
-      if (tC >= 12 && tC <= 28 && (m >= 0.35 || grid.river[c] >= 3)) pomar += 1;
-      if (tc === TERRAIN.forest) mata += 1;
-      else if (tc === TERRAIN.marsh) mata += 0.5;
-      if (tc === TERRAIN.hills || tc === TERRAIN.mountain) rocha += 1;
-      if (grid.river[c] >= 2 || tc === TERRAIN.marsh) barro += 1;
+      if (tC >= 12 && tC <= 28 && (m >= 0.35 || rv >= 3)) pomar += 1;
+      // Wood: forest; woodland/scrub in damp open land; riverside trees (palm, acacia, sycamore).
+      let w = 0;
+      if (tc === TERRAIN.forest) w = 1;
+      else if (tc === TERRAIN.marsh) w = 0.5;
+      else if (tc === TERRAIN.plain || tc === TERRAIN.hills || tc === TERRAIN.tundra || tc === TERRAIN.mountain)
+        w = 0.7 * smooth(0.25, 0.7, m) * (tc === TERRAIN.mountain ? 0.6 : 1);
+      if (rv >= 3) w = Math.max(w, 0.1 + 0.005 * rv);
+      mata += w;
+      // Stone: hills/mountains; desert rock (hamada, limestone, sandstone); slopes anywhere.
+      const slopeDeg = grid.slope[c] / 4;
+      let r = 0;
+      if (tc === TERRAIN.hills || tc === TERRAIN.mountain) r = 1;
+      else if (tc === TERRAIN.desert) r = e >= 1000 || slopeDeg >= 1.4 ? 1 : 0.55;
+      else if (tc === TERRAIN.tundra) r = 0.35;
+      else if (tc !== TERRAIN.marsh) r = Math.max(0.06, Math.min(0.5, slopeDeg / 2.8)); // field stone, boulders
+      rocha += r;
+      // Clay: rivers and marsh; some in damp plains and woods; a trace in desert wadis.
+      let bw = rv >= 2 || tc === TERRAIN.marsh ? 1 : 0;
+      if (tc === TERRAIN.plain || tc === TERRAIN.forest) bw += 0.3 * smooth(0.2, 0.5, m);
+      else if (tc === TERRAIN.desert) bw += 0.05;
+      barro += bw > 1 ? 1 : bw;
     }
   }
   const P = AREA_POTENTIAL;
@@ -564,6 +596,8 @@ export function areaPotentials(grid: SimGrid, cell: number, stage: number, sahar
   out[off + P.pomar] = q(pomar / nLand);
   out[off + P.pesca] = coastal ? 255 : q(maxRiver / 12);
   out[off + P.mata] = q(mata / nLand);
-  out[off + P.rocha] = q(rocha / nLand);
+  // Escarpments and cut valleys (the Nile's limestone cliffs): relief across the lands means quarries.
+  const relief = Math.max(0, Math.min(1, (maxE - minE - 150) / 700));
+  out[off + P.rocha] = q(Math.max(rocha / nLand, 0.8 * relief));
   out[off + P.barro] = q(barro / nLand);
 }

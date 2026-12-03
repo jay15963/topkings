@@ -9,13 +9,13 @@
 import { useSyncExternalStore } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { SfxName } from "@/game/core/types";
-import type { CityEconView, DepositView, EconHistory, EconOrder, EconSnapshot } from "@/game/sim/economy/types";
+import type { CityEconView, CrownRouteView, DepositView, EconHistory, EconOrder, EconSnapshot, TeiaView } from "@/game/sim/economy/types";
 import { ORDER_REJECT_TEXT, type Order } from "@/game/sim/types";
 import type { CrownStore } from "../crown/crownStore";
 import { FakeEcon } from "./fake";
 import { BUILDINGS_UI, GOODS_UI } from "./meta";
 
-export type LedgerTab = "geral" | "estoque" | "producao" | "mercado" | "impostos" | "populacao" | "orcamento" | "tratados";
+export type LedgerTab = "geral" | "estoque" | "producao" | "mercado" | "impostos" | "populacao" | "orcamento" | "tratados" | "rotas";
 export const LEDGER_TABS: { key: LedgerTab; label: string }[] = [
   { key: "geral", label: "Visão geral" },
   { key: "estoque", label: "Estoque" },
@@ -25,6 +25,8 @@ export const LEDGER_TABS: { key: LedgerTab; label: string }[] = [
   { key: "populacao", label: "População" },
   { key: "orcamento", label: "Orçamento" },
   { key: "tratados", label: "Tratados" },
+  // M5 Teia (docs/M5-TEIA-SPEC.md §13): Rotas da Coroa between our own Feiras
+  { key: "rotas", label: "Rotas" },
 ];
 
 export type EconSfx = "ledger" | "coins" | "buildDone" | "treatySeal" | "famine" | "letter" | "folio";
@@ -48,6 +50,10 @@ export class EconStore {
   cities: CityEconView[] = [];
   deposits: DepositView[] = [];
   history: EconHistory | null = null;
+  /** M5 Teia: the last non-null web of Feiras (the snapshot sends null while unchanged). */
+  teia: TeiaView | null = null;
+  /** Camera width in km (the Teia medallion tap needs km per pixel). */
+  viewKm = 40000;
   fake: FakeEcon | null = null;
   /** View state. */
   open = false;
@@ -74,6 +80,9 @@ export class EconStore {
 
   constructor(readonly bus: Bus) {
     this.offs.push(
+      bus.on("camera", (c) => {
+        this.viewKm = c.widthKm;
+      }),
       bus.on("simSnapshot", (s) => {
         const e = s.economy;
         if (!e) return;
@@ -113,6 +122,15 @@ export class EconStore {
     if (e.cities) this.cities = e.cities;
     if (e.deposits) this.deposits = e.deposits;
     if (e.history) this.history = e.history;
+    if (e.teia) this.teia = e.teia;
+    // A Rota da Coroa that stopped moving: a soft ink note (the Chronicle tells the reason too).
+    if (prev?.crownRoutes && e.crownRoutes) {
+      for (const r of e.crownRoutes) {
+        const pr = prev.crownRoutes.find((x) => x.id === r.id);
+        if (pr && pr.status === "ok" && r.status !== "ok" && r.status !== "paused") econSfx(this.bus, "crack");
+        else if (pr && pr.status !== "ok" && r.status === "ok") econSfx(this.bus, "coins");
+      }
+    }
     for (const u of e.unlocked) this.toast(`Novo método desbloqueado: ${methodName(u.building, u.method)}`, "gold");
     // Sounds: a coin purse once a month when the Tesouro grew; a letter seal when the AI writes.
     if (prev && e.month !== prev.month && e.treasury > prev.treasury + 1) econSfx(this.bus, "coins");
@@ -233,6 +251,18 @@ export class EconStore {
 
   get player(): number {
     return this.snap?.polityId ?? 0;
+  }
+
+  /** M5 Teia: the viewer's Rotas da Coroa (empty before the sim sends them). */
+  get crownRoutes(): CrownRouteView[] {
+    return this.snap?.crownRoutes ?? [];
+  }
+
+  /** M5 Teia: switch the map to the Teia mode and fly to a Feira ("Ver na Teia"). */
+  showOnTeia(lon: number, lat: number): void {
+    this.bus.emit("mapMode", { mode: "teia" });
+    this.bus.emit("sfx", { name: "rustle" });
+    this.bus.emit("flyTo", { lon, lat, widthKm: 2600 });
   }
 
   // ---------------------------------------------------------------- subscription

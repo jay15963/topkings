@@ -19,7 +19,8 @@ import {
   type EconomyDeps,
 } from "./types";
 import type { OrderRejectReason, StateCodec, StateReader, StateWriter } from "../types";
-import { BUILDINGS } from "./catalog";
+import { BUILDINGS, costAt } from "./catalog";
+import { planSourcing, type SourcingPlan } from "./freight";
 import {
   LOT_OWNER_CROWN,
   SCR_PRICE,
@@ -100,16 +101,15 @@ function minObraCost(): number {
   }
   return MIN_OBRA;
 }
-function levelCost(b: number): number {
-  const c = BUILDINGS[b].cost;
-  let v = c.obra * OBRA_PRICE;
+function levelCost(b: number, level: number): number {
+  const c = costAt(BUILDINGS[b], level);
+  let v = c.obra * OBRA_PRICE + c.riqueza;
   for (const g of c.goods) v += g.qty * SCR_PRICE[g.good];
   return v;
 }
 
 /** Take a level's goods from the stock/Feira; all-or-nothing (returns false and restores). */
-function payGoods(st: EconCore, slot: number, b: number, market: EconMarketPort): boolean {
-  const c = BUILDINGS[b].cost;
+function payGoods(st: EconCore, slot: number, c: { goods: readonly { good: number; qty: number }[] }, market: EconMarketPort): boolean {
   const go = slot * G;
   const f = st.feira[slot];
   let ok = true;
@@ -133,6 +133,28 @@ function payGoods(st: EconCore, slot: number, b: number, market: EconMarketPort)
       st.consumedCur[go + g.good] -= g.qty;
     }
   return ok;
+}
+
+/** The town's own celeiro holds every good of the level (the common case: no sourcing needed). */
+function ownCovers(st: EconCore, slot: number, goods: readonly { good: number; qty: number }[]): boolean {
+  const go = slot * G;
+  for (let i = 0; i < goods.length; i++) if (st.stock[go + goods[i].good] < goods[i].qty - 1e-6) return false;
+  return true;
+}
+
+/** Apply a validated sourcing plan: take each draw from its town (own celeiro first); used at the target. */
+function applyDraws(st: EconCore, slot: number, plan: SourcingPlan): void {
+  const go = slot * G;
+  for (let k = 0; k < plan.draws.length; k++) {
+    const d = plan.draws[k];
+    const ds = d.sid >= 0 && d.sid < st.slotOf.length ? st.slotOf[d.sid] : -1;
+    if (ds < 0) continue;
+    const i = ds * G + d.good;
+    const v = st.stock[i];
+    const got = v < d.qty ? (v > 0 ? v : 0) : d.qty;
+    st.stock[i] = v - got;
+    st.consumedCur[go + d.good] += got;
+  }
 }
 
 /**
@@ -173,13 +195,27 @@ export function startBuild(
     } else if (T.areaKey[b] >= 0 && st.area[slot * 7 + T.areaKey[b]] === 0) return "noDeposit";
     if (maxLevelAt(st, slot, b, dep) < 1) return "noDeposit";
   }
-  // Money first (no goods moved when it fails).
-  let money = 0;
-  for (const g of def.cost.goods) money += g.qty * SCR_PRICE[g.good];
+  // Money first (no goods moved when it fails). Level 1 of primitive buildings: no goods (costAt).
+  const cost = costAt(def, cur >= 0 ? st.lotLevel[li] + 1 : 1);
+  let money = cost.riqueza;
+  for (const g of cost.goods) money += g.qty * SCR_PRICE[g.good];
+  // M5 Teia (GDD §6d "Estoque nacional nas obras"): a crown build whose own celeiro falls short takes
+  // the rest from the other towns of its Feira (free) and, with `national`, from own towns of other
+  // Feiras paying the national freight. Organic builds keep using only their own granary.
+  let plan: SourcingPlan | null = null;
+  if (owner === LOT_OWNER_CROWN && ctx.sourcing && cost.goods.length > 0 && !ownCovers(st, slot, cost.goods)) {
+    const src = ctx.sourcing(s.polity, s.id);
+    if (src) {
+      plan = planSourcing(src.target, cost.goods, src.towns, src.webKm, ctx.national === true);
+      if (!plan.ok) return "noGoods";
+      money += plan.freightTotal;
+    }
+  }
   if (owner === LOT_OWNER_CROWN) {
     if (ctx.deps.treasury(s.polity) < money) return "noWealth";
   } else if (st.savings[slot * S + owner] < money) return "noWealth";
-  if (!payGoods(st, slot, b, ctx.market)) return "noGoods";
+  if (plan) applyDraws(st, slot, plan);
+  else if (!payGoods(st, slot, cost, ctx.market)) return "noGoods";
   if (owner === LOT_OWNER_CROWN) ctx.fiscal.pay(s.polity, "obras", money);
   else st.savings[slot * S + owner] -= money;
   if (cur < 0) {
@@ -193,7 +229,7 @@ export function startBuild(
     st.lotMethod[li] = m < 0 ? 0 : m;
     if (dep >= 0) st.depLot[dep] = li;
   }
-  st.lotBuild[li] = def.cost.obra > 0 ? def.cost.obra : 1;
+  st.lotBuild[li] = cost.obra > 0 ? cost.obra : 1;
   return null;
 }
 
@@ -271,6 +307,7 @@ export function constructSlot(st: EconCore, slot: number, s: EconSettlementView,
         lon: s.lon,
         lat: s.lat,
       });
+      if (ctx.onBuildingDone) ctx.onBuildingDone(s.polity, st.lotBuilding[li], st.lotLevel[li]);
     }
   }
 }
@@ -326,11 +363,13 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
       // Placement: a lot this owner already has with b, else the first free lot.
       let lot = -1;
       let dep = -1;
+      let nextLevel = 1;
       for (let l = 0; l < nLots; l++) {
         const li = lo + l;
         if (st.lotBuilding[li] === b && st.lotOwner[li] === owner && st.lotBuild[li] <= 0 && st.lotLevel[li] < maxLevelAt(st, slot, b, st.lotDeposit[li])) {
           lot = l;
           dep = st.lotDeposit[li];
+          nextLevel = st.lotLevel[li] + 1;
           break;
         }
       }
@@ -345,8 +384,14 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
       }
       const m = bestMethod(st, slot, b, dep, ideas, ctx.silenced, grid, s.cell);
       if (m < 0) continue;
-      const cost = levelCost(b);
+      const cost = levelCost(b, nextLevel);
       if (cost <= 0 || cost > savings) continue;
+      // The building goods must be in the town's own granary (startBuild takes them from there):
+      // never pick a level that can only fail with noGoods and block the cheaper ones.
+      const bc = costAt(def, nextLevel);
+      let goodsOk = true;
+      for (let k = 0; k < bc.goods.length; k++) if (st.stock[slot * G + bc.goods[k].good] < bc.goods[k].qty) goodsOk = false;
+      if (!goodsOk) continue;
       const mm = methodMargin(st, slot, b, m, dep, ideas, ctx.silenced);
       // Inputs must actually be on hand (own stock + last month's local output, any substitute).
       const md = def.methods[m];
@@ -509,6 +554,13 @@ export interface CoreParts {
   core(): EconCore;
   /** Fé / Lume / commerce outputs of institutions by slot (faith, Lume, trade capacity hooks). */
   templeFe(slot: number): number;
+  /** M5: highest level building b may reach in this slot with deposit `dep` (area / richness caps). */
+  maxLevel(slot: number, b: number, dep: number): number;
+  /**
+   * M5: a NEW building b could start in this town (stage, coast, Idea, land or a free deposit in reach),
+   * money and goods aside: the AI checks before ordering, instead of collecting refusals.
+   */
+  canStart(slot: number, s: EconSettlementView, b: number): boolean;
 }
 
 /**
@@ -528,6 +580,10 @@ export function createCoreParts(opts: {
   silenced?: () => boolean;
   area?: (s: EconSettlementView, out: Uint8Array, off: number) => void;
   army?: readonly (readonly [number, number, number?])[];
+  /** M5 Teia: build-goods sourcing for crown orders (index.ts econ.sourcing). */
+  sourcing?: (p: number, targetSid: number) => import("./production").EconSourcing | null;
+  /** M5 Teia: a level finished (index.ts marks the web dirty for Porto / Mercado). */
+  onBuildingDone?: (polity: number, building: number, level: number) => void;
 }): CoreParts {
   const core = createCore(16);
   let attachedDeposits: import("./types").Deposit[] | null = null;
@@ -541,6 +597,8 @@ export function createCoreParts(opts: {
   let pendingRemap: Int32Array | null = null;
   /** Set by load(): re-pick each town's deposit list on the next bind (see bind). */
   let recacheAll = false;
+  /** Set by load() for a save from before the 2026-12-03 area rule: recompute every bound town's potentials. */
+  let recomputeArea = false;
 
   const market: EconMarketPort = {
     price: (_slot, _f, g) => (realm ? realm.price[g] : coreTables().basePrice[g]),
@@ -604,6 +662,8 @@ export function createCoreParts(opts: {
     fiscal,
     events,
     silenced: false,
+    sourcing: opts.sourcing,
+    onBuildingDone: opts.onBuildingDone,
   };
 
   function bind(h: HostSlots): void {
@@ -677,6 +737,18 @@ export function createCoreParts(opts: {
       }
     }
     recacheAll = false;
+    if (recomputeArea) {
+      const dp = deps ?? opts.getDeps();
+      for (let slot = 0; slot < h.n && dp; slot++) {
+        const id = boundId[slot];
+        const st = id >= 0 ? dp.settlement(id) : null;
+        if (!st) continue;
+        core.area.fill(0, slot * 7, slot * 7 + 7);
+        if (opts.area) opts.area(st, core.area, slot * 7);
+        else defaultArea(dp, st, core.area, slot * 7);
+      }
+    }
+    recomputeArea = false;
   }
 
   /** After loading a save whose deposit list differs: remap / relink every lot's deposit (no crash). */
@@ -795,12 +867,18 @@ export function createCoreParts(opts: {
       const s = d.settlement((o as { settlementId: number }).settlementId);
       if (!s) return "notYours";
       if (!prep(h, slot, s, null)) return "invalid";
-      return applyLotOrder(core, slot, o, ctx);
+      ctx.national = o.kind === "buildInLot" && o.national === true;
+      try {
+        return applyLotOrder(core, slot, o, ctx);
+      } finally {
+        ctx.national = false;
+      }
     },
     codec: {
       version: 1,
       save(w: StateWriter) {
-        w.i32(core.cap);
+        // −(cap + 1) marks the 2026-12-03 area-potential rule (older saves recompute on load).
+        w.i32(-core.cap - 1);
         w.array(boundId);
         w.array(core.producedCur);
         w.array(core.consumedCur);
@@ -827,7 +905,9 @@ export function createCoreParts(opts: {
         w.array(core.feiraBestDay);
       },
       load(r: StateReader) {
-        const cap = r.i32();
+        const capRaw = r.i32();
+        const cap = capRaw < 0 ? -capRaw - 1 : capRaw;
+        recomputeArea = capRaw >= 0;
         const fresh = createCore(cap);
         for (const k of ["producedCur", "consumedCur", "area", "lotLoss", "income", "basketSat", "instPts", "fe", "lealdade", "armazem", "comercio", "obraBonus", "lume", "lastSlotDay", "months", "slotDeps"] as const)
           (core as unknown as Record<string, unknown>)[k] = fresh[k];
@@ -918,6 +998,28 @@ export function createCoreParts(opts: {
     },
     core: () => core,
     templeFe: (slot) => (slot >= 0 && slot < core.cap ? core.fe[slot] : 0),
+    canStart(slot, s, b) {
+      const d = opts.getDeps();
+      if (!d || b < 0 || b >= BUILDINGS.length || (slot + 1) * 7 > core.area.length) return false;
+      const T = coreTables();
+      const def = BUILDINGS[b];
+      if (s.stage < def.minStage) return false;
+      if (def.coastal && d.grid.coastKm[s.cell] > 15) return false;
+      const ideas = d.ideasMask(s.polity);
+      if (methodsMask(b, ideas, opts.silenced ? opts.silenced() : false) === 0) return false;
+      let dep = -1;
+      if (T.depositGoods[b] !== 0) {
+        if (core.deposits.length === 0) return false;
+        dep = pickDeposit(core, slot, b, ideas, d.saharaGreen(), -1, s.polity, d.cellOwner);
+        if (dep < 0) return false;
+      } else if (T.areaKey[b] >= 0 && core.area[slot * 7 + T.areaKey[b]] === 0) return false;
+      return maxLevelAt(core, slot, b, dep) >= 1;
+    },
+    maxLevel(slot, b, dep) {
+      if (slot < 0 || b < 0 || b >= BUILDINGS.length || (slot + 1) * 7 > core.area.length) return 0;
+      if (dep >= core.deposits.length) return 0;
+      return maxLevelAt(core, slot, b, dep);
+    },
   };
 }
 const EMPTY: import("./types").EconEvent[] = [];
@@ -934,8 +1036,8 @@ export function defaultArea(deps: EconomyDeps, s: EconSettlementView, out: Uint8
   out[off + 1] = to255(moist >= 0.2 && moist <= 0.6 ? 0.8 * (1 - slope) : 0.2);
   out[off + 2] = to255(g.tempC[c] >= 12 && g.tempC[c] <= 28 && moist >= 0.35 ? 0.7 : g.river[c] >= 3 ? 0.5 : 0);
   out[off + 3] = to255(g.coastKm[c] <= 15 ? 1 : g.river[c] / 12);
-  out[off + 4] = to255(moist > 0.45 ? moist : moist * 0.5);
-  out[off + 5] = to255(slope * 2);
+  out[off + 4] = to255(Math.max(moist > 0.45 ? moist : moist * 0.5, g.river[c] >= 3 ? 0.12 : 0));
+  out[off + 5] = to255(Math.max(0.06, slope * 2));
   out[off + 6] = to255(g.river[c] >= 2 ? 0.8 : 0.1);
 }
 

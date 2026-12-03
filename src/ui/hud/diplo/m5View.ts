@@ -23,10 +23,14 @@ export interface ResearchView {
   progress: number;
   cost: number;
   perMonth: number;
+  /** Points banked while nothing is being researched (spent on the next pick). */
+  banked?: number;
   known: number[];
   available: number[];
   spreadBonus: Record<number, number>;
   next?: number;
+  /** Why an Idea is closed beyond its prerequisites (stage too low, no Lume, realm leans to the Escolas). */
+  blocked?: Record<number, "stage" | "lume" | "lean">;
 }
 
 export interface RankRow {
@@ -130,6 +134,10 @@ function readResearch(s: Loose): ResearchView | null {
     progress: num(r.progress),
     cost: Math.max(1, num(r.cost, 1)),
     perMonth: num(r.perMonth),
+    banked: num(r.banked),
+    blocked: obj(r.blocked)
+      ? Object.fromEntries(Object.entries(r.blocked as Loose).filter(([, v]) => v === "stage" || v === "lume" || v === "lean")) as Record<number, "stage" | "lume" | "lean">
+      : undefined,
     known: arr(r.known).filter((x): x is number => typeof x === "number"),
     available: arr(r.available).filter((x): x is number => typeof x === "number"),
     spreadBonus: sb,
@@ -291,7 +299,7 @@ export class M5Store {
   sectors: Partial<Record<BudgetSector, number>> | null = null;
   units: UnitCost[] | null = null;
   /** City → queued unit builds, if the sim sends them ({ kind, progress }). */
-  queues = new Map<number, { kind: string; progress: number }[]>();
+  queues = new Map<number, { kind: string; progress: number; daysLeft?: number }[]>();
   player: PolityId = 0;
   private version = 0;
   private fns = new Set<() => void>();
@@ -346,7 +354,7 @@ export class M5Store {
         const sid = num(o.settlementId);
         const span = Math.max(1, num(o.doneDay) - num(o.startDay));
         const list = this.queues.get(sid) ?? [];
-        list.push({ kind: String(o.kind), progress: Math.max(0, Math.min(1, (day - num(o.startDay)) / span)) });
+        list.push({ kind: String(o.kind), progress: Math.max(0, Math.min(1, (day - num(o.startDay)) / span)), daysLeft: Math.max(0, Math.ceil(num(o.doneDay) - day)) });
         this.queues.set(sid, list);
       }
     }

@@ -252,6 +252,12 @@ export interface BuildingDef {
   coastal?: boolean;
   /** Build cost per level: goods + obra points (construction capacity spent). */
   cost: { goods: { good: GoodId; qty: number }[]; obra: number };
+  /**
+   * Cost of the FIRST level when it differs (GDD §6c 2026-12-03: bare hands and stone tools, so any
+   * new town can start wood, stone, clay, fields and a tool workshop); `riqueza` is extra money from
+   * the Tesouro / the investors' savings. Levels 2+ pay `cost`. Use costAt().
+   */
+  cost1?: { goods: { good: GoodId; qty: number }[]; obra: number; riqueza: number };
   /** Max levels allowed per settlement (also capped by area potential / deposit richness). */
   maxLevel: number;
   methods: MethodDef[];
@@ -333,7 +339,20 @@ export interface EconSlotLayout {
 
 export type EconOrder =
   /** Start a building (or +1 level when `buildingKey` is already in the lot). Pays goods from the settlement's stock / Tesouro. */
-  | { kind: "buildInLot"; polityId: PolityId; settlementId: SettlementId; lot: number; buildingKey: string; depositId?: number }
+  | {
+      kind: "buildInLot";
+      polityId: PolityId;
+      settlementId: SettlementId;
+      lot: number;
+      buildingKey: string;
+      depositId?: number;
+      /**
+       * M5 Teia (docs/M5-TEIA-SPEC.md §7): crown builds take missing goods from the town's celeiro, then
+       * from the other towns of its Feira (free); with `national` also from own towns of OTHER Feiras,
+       * paying nationalFreight (freight.ts) per line. Absent = false (old orders / replays).
+       */
+      national?: boolean;
+    }
   | { kind: "demolish"; polityId: PolityId; settlementId: SettlementId; lot: number }
   | { kind: "setMethod"; polityId: PolityId; settlementId: SettlementId; lot: number; method: number }
   /** −500..+500 (%), applied on market sales of the good inside the realm. */
@@ -348,7 +367,13 @@ export type EconOrder =
   /** Move moedas between the Tesouro Real and a settlement's coffers (+ fund, − collect). */
   | { kind: "fundTreasury"; polityId: PolityId; settlementId: SettlementId; amount: number }
   /** M5 Orçamento por setor: level 0..1 (0–100 %) of one state sector. */
-  | { kind: "setBudget"; polityId: PolityId; sector: BudgetSector; level: number };
+  | { kind: "setBudget"; polityId: PolityId; sector: BudgetSector; level: number }
+  // ---- M5 Teia de Comércio (docs/M5-TEIA-SPEC.md §5): Rotas da Coroa between the realm's own Feiras ----
+  /** `fromFeira` / `toFeira` = seat settlement ids of two own Feiras (FeiraView.hubSettlementId). */
+  | { kind: "createCrownRoute"; polityId: PolityId; good: GoodId; qty: number; fromFeira: SettlementId; toFeira: SettlementId }
+  /** New monthly quantity (> 0), or pause / resume. */
+  | { kind: "editCrownRoute"; polityId: PolityId; routeId: number; qty?: number; paused?: boolean }
+  | { kind: "cancelCrownRoute"; polityId: PolityId; routeId: number };
 export type EconOrderKind = EconOrder["kind"];
 export const ECON_ORDER_KINDS: readonly EconOrderKind[] = [
   "buildInLot",
@@ -362,6 +387,10 @@ export const ECON_ORDER_KINDS: readonly EconOrderKind[] = [
   "cancelTreaty",
   "fundTreasury",
   "setBudget",
+  // M5 Teia (append only)
+  "createCrownRoute",
+  "editCrownRoute",
+  "cancelCrownRoute",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -407,6 +436,13 @@ export interface TreatyTerms {
   months: number;
   /** Who ships: "send" = proposer exports, "receive" = proposer imports. */
   direction: "send" | "receive";
+  /**
+   * M5 Teia (docs/M5-TEIA-SPEC.md §6): seat settlement id of the EXPORTER's Feira the goods leave from
+   * and of the IMPORTER's Feira they arrive at (by role, not by proposer). Absent / no longer a Feira of
+   * that realm = the realm's capital Feira (old treaties). Bands: ignored (they ship from the camp).
+   */
+  exportFeira?: SettlementId;
+  importFeira?: SettlementId;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -513,7 +549,12 @@ export type EconEvent =
   | { type: "buildingDone"; polityId: PolityId; settlementId: SettlementId; building: number; level: number; organic: boolean; day: number; lon: number; lat: number }
   | { type: "workshopClosed"; polityId: PolityId; settlementId: SettlementId; building: number; day: number; lon: number; lat: number }
   | { type: "treaty"; polityId: PolityId; otherId: PolityId; treatyId: number; state: TreatyState; day: number }
-  | { type: "methodUnlocked"; polityId: PolityId; building: number; method: number; day: number };
+  | { type: "methodUnlocked"; polityId: PolityId; building: number; method: number; day: number }
+  // ---- M5 Teia (docs/M5-TEIA-SPEC.md §9) ----
+  /** A Rota da Coroa paused (no surplus / no path / no Tesouro for the freight / war) or resumed. */
+  | { type: "crownRoute"; polityId: PolityId; routeId: number; state: "paused" | "resumed"; reason: CrownRouteReason; day: number; lon: number; lat: number; good?: GoodId; fromName?: string; toName?: string }
+  /** A Feira rose to a regional (1) or world (2) trade hub. */
+  | { type: "feiraHub"; polityId: PolityId; feira: number; hubTier: 1 | 2; day: number; lon: number; lat: number; name?: string };
 
 // ---------------------------------------------------------------------------------------------
 // Snapshot (worker → main): SimSnapshot.economy
@@ -536,6 +577,14 @@ export interface TreatyView {
   /** Proposed by an AI to the player and waiting for answerTreaty. */
   awaitingPlayer: boolean;
   expiresDay: number;
+  /** M5 Teia: names of the exporter's / importer's Feira (resolved defaults included). */
+  exportFeiraName?: string;
+  importFeiraName?: string;
+  /** M5 Teia: web km (effective, freight.ts) between the two Feiras; −1 = no path (straight-line fallback used). */
+  freightKm?: number;
+  /** M5 Teia: freight paid last month by the importer (moedas), and the estimate at full qty. */
+  freightLast?: number;
+  freightPerMonth?: number;
 }
 
 export interface FeiraView {
@@ -552,6 +601,101 @@ export interface FeiraView {
   price: Float32Array;
   supply: Float32Array;
   demand: Float32Array;
+  // ---- M5 Teia (docs/M5-TEIA-SPEC.md §8); all optional: absent on old/fake data ----
+  /** "capital" = a realm's capital Feira, "sede" = another own Feira of a full-detail realm, "regiao" = a cluster of far realms. */
+  seat?: "capital" | "sede" | "regiao";
+  /** Realms trading in this Feira (cluster members; one for capital/sede). */
+  memberPolities?: PolityId[];
+  /** GOOD_COUNT: the Feira's store (seat celeiro or member ledgers) and what may leave it (store − keep). */
+  stock?: Float32Array;
+  surplus?: Float32Array;
+  /** Last full month: units passing THROUGH (transit), leaving (origin), arriving (destination). */
+  throughput?: number;
+  originVol?: number;
+  destVol?: number;
+  /** Last full month: tolls and transit taxes the owner collected here (moedas). */
+  tollIncome?: number;
+  /** Feira ids joined by an open edge. */
+  links?: number[];
+  /** 0 none, 1 regional hub, 2 world hub. */
+  hubTier?: 0 | 1 | 2;
+  /** Distinct goods in stock above the minimum (variety) and the merchants' monthly capacity (units). */
+  variety?: number;
+  merchantCap?: number;
+}
+
+/** Why a Rota da Coroa is not moving goods (or "ok"). */
+export type CrownRouteReason = "ok" | "paused" | "noSurplus" | "noPath" | "noWealth" | "war" | "gone";
+
+/** M5 Teia (docs/M5-TEIA-SPEC.md §5): one Rota da Coroa (internal route between two own Feiras). */
+export interface CrownRouteView {
+  id: number;
+  polityId: PolityId;
+  good: GoodId;
+  /** Units/month asked. */
+  qty: number;
+  fromFeira: SettlementId;
+  toFeira: SettlementId;
+  fromName: string;
+  toName: string;
+  fromLon: number;
+  fromLat: number;
+  toLon: number;
+  toLat: number;
+  /** Units moved / freight paid last run. */
+  lastMoved: number;
+  lastFreight: number;
+  /** Effective web km of the current path (−1 = none). */
+  km: number;
+  /** Feira ids of the path, origin first (map mode Teia). */
+  path: number[];
+  paused: boolean;
+  status: CrownRouteReason;
+  createdDay: number;
+  /** Created by the AI (its own realm only; the player never sees foreign routes). */
+  ai: boolean;
+}
+
+/** M5 Teia: a node of the web (every Feira of the world). */
+export interface TeiaNodeView {
+  id: number;
+  seatSettlementId: SettlementId;
+  name: string;
+  lon: number;
+  lat: number;
+  polityId: PolityId;
+  color: number;
+  seat: "capital" | "sede" | "regiao";
+  hubTier: 0 | 1 | 2;
+  throughput: number;
+  /** origin + destination + transit units, last full month. */
+  volume: number;
+  tollIncome: number;
+  memberPolities: PolityId[];
+}
+
+/** M5 Teia: an edge of the web. */
+export interface TeiaEdgeView {
+  a: number;
+  b: number;
+  mode: "terra" | "rio" | "mar";
+  km: number;
+  /** Units/month the edge carries before congestion. */
+  cap: number;
+  /** Units carried last full month (organic + Rotas da Coroa). */
+  volume: number;
+  open: boolean;
+}
+
+/** M5 Teia: the whole web for the map mode Teia and the UI previews (null in the snapshot = unchanged). */
+export interface TeiaView {
+  /** Bumped whenever nodes, edges, open flags or monthly volumes change. */
+  version: number;
+  nodes: TeiaNodeView[];
+  edges: TeiaEdgeView[];
+  /** Viewer's own Feira ids (capital first), and rows of effective web km own → every node: km[i × nodes.length + j] for ownIds[i] → nodes[j] (−1 = no path). */
+  ownIds: number[];
+  ownKm: Float32Array;
 }
 
 export interface TradeFlowView {
@@ -605,6 +749,9 @@ export interface CityEconView {
   area: number[];
   /** Deposits within reach (ids). */
   deposits: number[];
+  /** M5 Teia: id and name of the Feira this town belongs to (web node; 0 = none yet → capital Feira). */
+  feiraNode?: number;
+  feiraName?: string;
 }
 
 export interface BudgetView {
@@ -621,6 +768,8 @@ export interface BudgetView {
     manutencao?: number;
     /** M5: education sector spending (schools, masters, scribes). */
     educacao?: number;
+    /** M5 Teia: freight of Rotas da Coroa and of treaties this realm imports (freight.ts). National-stock build freight goes to "obras". */
+    fretes?: number;
   };
   /**
    * Tesouro moves outside the lines above, last month (moedas/month). Kept apart so the line maps stay
@@ -734,4 +883,8 @@ export interface EconSnapshot {
   msPerDay: number;
   /** M5 Orçamento por setor (BUDGET_SECTORS order); null for a spectator. */
   sectors?: BudgetSectorView[] | null;
+  /** M5 Teia: the web of Feiras (null / absent = unchanged since the previous snapshot). */
+  teia?: TeiaView | null;
+  /** M5 Teia: the viewer's Rotas da Coroa (every snapshot; few). */
+  crownRoutes?: CrownRouteView[];
 }

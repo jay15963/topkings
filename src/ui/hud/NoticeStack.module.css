@@ -1022,3 +1022,20 @@
   display: block;
   -webkit-line-clamp: unset;
 }
+
+/* "Clique direito: dispensar" — a quiet line at the foot of the balloon's hover folio (mouse only). */
+.hint {
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .root[data-realm] .card .text .hint {
+    display: block;
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(150, 110, 50, 0.25);
+    font-size: 10.5px;
+    font-style: italic;
+    letter-spacing: 0.04em;
+    opacity: 0.62;
+  }
+}

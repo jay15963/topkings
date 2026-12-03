@@ -246,6 +246,11 @@ export interface ArmyInfo {
   attrition?: import("./war/units").AttritionInfo;
   /** M5 sim-units: colono column standing on a coast (village would reach the sea). */
   coastal?: boolean;
+  /**
+   * VIEW ONLY (player's hosts carrying a colono): the 7 area potentials 0..1 (AREA_POTENTIAL order)
+   * the village founded here would get ("Terra ao redor" preview). Set at snapshot build, never stored.
+   */
+  areaHere?: number[];
 }
 
 export type ArmySupply = "home" | "supplied" | "cut";
@@ -683,7 +688,9 @@ export type OrderRejectReason =
   | "stageLow"
   | "bandWar"
   | "targetBand"
-  | "selfBand";
+  | "selfBand"
+  // ---- M5 Teia de Comércio ----
+  | "routeLimit";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -725,6 +732,7 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   notCoastal: "É preciso estar na costa.",
   bandWar: "Bandos só entram em guerra com o seu povo.",
   stageLow: "O assentamento ainda é pequeno demais para isso: veja o porte exigido.",
+  routeLimit: "Limite de 12 Rotas da Coroa alcançado: cancele uma para criar outra.",
   targetBand: "Bandos nômades não fazem diplomacia: só reinos assentados (com aldeia ou cidade).",
   selfBand: "Seu povo ainda é um bando nômade: assente uma aldeia para fazer diplomacia.",
 };

@@ -810,8 +810,9 @@ export const FIELD_FLAG = {
 
 /** Map modes (GDD §2 keyboard M; HUD toggle). */
 // M4 (render-econ): + recursos / feiras / prosperidade / instrucao (render/economy)
-export type MapMode = "reinos" | "culturas" | "lume" | "fe" | "recursos" | "feiras" | "prosperidade" | "instrucao";
-export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe", "recursos", "feiras", "prosperidade", "instrucao"];
+// M5 Teia (docs/M5-TEIA-SPEC.md §11): + teia (the web of Feiras, tolls and Rotas da Coroa)
+export type MapMode = "reinos" | "culturas" | "lume" | "fe" | "recursos" | "feiras" | "teia" | "prosperidade" | "instrucao";
+export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe", "recursos", "feiras", "teia", "prosperidade", "instrucao"];
 export const MAP_MODE_LABEL: Record<MapMode, string> = {
   reinos: "Reinos",
   culturas: "Culturas",
@@ -819,6 +820,7 @@ export const MAP_MODE_LABEL: Record<MapMode, string> = {
   fe: "Fé",
   recursos: "Recursos",
   feiras: "Feiras",
+  teia: "Teia",
   prosperidade: "Prosperidade",
   instrucao: "Instrução",
 };

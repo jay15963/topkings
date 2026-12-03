@@ -18,6 +18,8 @@ import { RangePicker } from "./Windows";
 import styles from "./Economy.module.css";
 import { attachM5, SECTOR_EFFECT, SECTOR_LABEL, useM5, type BudgetSector } from "../diplo/m5View";
 import { Tip } from "../codex/Tip";
+import CrownRoutesTab from "./CrownRoutesTab";
+import { feirasOfPolity, ownFeiras, pickTreatyFeiras, previewFreight, straightKm, teiaKm } from "./teiaPick";
 
 const STRATA_COLOR = ["#7fa35a", "#c9804a", "#5d7fa3"];
 const INCOME_LABEL: Record<string, [string, string]> = {
@@ -36,6 +38,7 @@ const EXPENSE_LABEL: Record<string, [string, string]> = {
   corte: ["Corte", "#5d3a6a"],
   manutencao: ["Manutenção", "#6b6f7a"],
   educacao: ["Educação", "#3f6fa0"],
+  fretes: ["Fretes", "#2f5d9a"],
 };
 
 type DonutItem = { label: string; color: string; value: number };
@@ -99,9 +102,10 @@ export default function Ledger({ store }: { store: EconStore }) {
                 store.setTab(t.key);
               }}
             >
-              <span className={styles.tabNum}>{["I", "II", "III", "IV", "V", "VI", "VII", "VIII"][i]}</span>
+              <span className={styles.tabNum}>{["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"][i]}</span>
               {t.label}
               {t.key === "tratados" && s.treaties.some((x) => x.awaitingPlayer) && <i className={styles.tabDot} />}
+              {t.key === "rotas" && (s.crownRoutes ?? []).some((x) => x.status !== "ok" && x.status !== "paused") && <i className={styles.tabDot} />}
             </button>
           ))}
         </nav>
@@ -143,6 +147,8 @@ function TabBody({ tab, store, s }: { tab: LedgerTab; store: EconStore; s: EconS
       return <Budget store={store} s={s} />;
     case "tratados":
       return <Treaties store={store} s={s} />;
+    case "rotas":
+      return <CrownRoutesTab store={store} s={s} />;
   }
 }
 
@@ -921,16 +927,17 @@ function Treaties({ store, s }: { store: EconStore; s: EconSnapshot }) {
     <div className={styles.grid2}>
       <Card title="Tratados comerciais" wide>
         <div className={styles.toolbar}>
-          <span className={styles.muted}>Bem, quantidade por mês, preço e duração. Guerra rompe a rota.</span>
+          <span className={styles.muted}>Bem, quantidade por mês, preço, duração e de qual feira para qual. Quem recebe paga o <Tip term="frete"><u>frete</u></Tip>. Guerra rompe a rota.</span>
           <button type="button" className={styles.goldBtn} onClick={() => setProposing((p) => !p)}>{proposing ? "Fechar" : "Propor tratado"}</button>
         </div>
         {proposing && <ProposeForm store={store} s={s} onDone={() => setProposing(false)} />}
+        <div className={styles.scrollX}>
         <table className={styles.table}>
           <thead>
-            <tr><th>Com</th><th>Bem</th><th>Sentido</th><th>Qtd/mês</th><th>Preço</th><th>Progresso</th><th>Estado</th><th /></tr>
+            <tr><th>Com</th><th>Bem</th><th>Sentido</th><th className={styles.nowrap}>De → Para</th><th>Qtd/mês</th><th>Preço</th><th>Frete</th><th>Progresso</th><th>Estado</th><th /></tr>
           </thead>
           <tbody>
-            {s.treaties.length === 0 && <tr><td colSpan={8} className={styles.muted}>Nenhum tratado ainda.</td></tr>}
+            {s.treaties.length === 0 && <tr><td colSpan={10} className={styles.muted}>Nenhum tratado ainda.</td></tr>}
             {s.treaties.map((t) => {
               const mine = t.fromId === s.polityId;
               const other = mine ? t.toName : t.fromName;
@@ -940,8 +947,22 @@ function Treaties({ store, s }: { store: EconStore; s: EconSnapshot }) {
                   <td>{other}</td>
                   <td className={styles.goodCell}><GoodIcon good={t.terms.good} size={18} />{GOODS_UI[t.terms.good].name}</td>
                   <td>{weSend ? "exportamos →" : "← importamos"}</td>
+                  <td className={styles.routeCell}>
+                    <Tip text={`Sai da ${t.exportFeiraName ?? "feira da capital de quem vende"} e chega à ${t.importFeiraName ?? "feira da capital de quem compra"}${t.freightKm !== undefined ? (t.freightKm >= 0 ? `, ${fmtNum(t.freightKm)} km pela [[teia-de-comercio|teia]]` : ", sem caminho pela teia (frete pela linha reta × 1,5)") : ""}. Bandos trocam do acampamento.`}>
+                      <span>{t.exportFeiraName ?? "capital"} <i className={styles.routeArrow}>→</i> {t.importFeiraName ?? "capital"}</span>
+                    </Tip>
+                  </td>
                   <td>{fmtNum(t.terms.qty, 1)}</td>
                   <td>{fmtNum(t.terms.price, 2)}</td>
+                  <td className={styles.num}>
+                    {t.freightPerMonth !== undefined ? (
+                      <Tip text={`[[frete|Frete]] estimado na quantidade cheia: ${fmtMoney(t.freightPerMonth)} moedas/mês${t.freightLast ? ` (no último mês: ${fmtMoney(t.freightLast)})` : ""}. Paga ${weSend ? "quem compra (eles)" : "quem recebe: nós"}; se quem recebe é um bando, paga quem vende.`}>
+                        <span>{fmtMoney(t.freightPerMonth)}</span>
+                      </Tip>
+                    ) : (
+                      <span className={styles.muted}>—</span>
+                    )}
+                  </td>
                   <td><Meter value={t.monthsDone} max={t.terms.months} color="#c99a2e" /> <small className={styles.muted}>{t.monthsDone}/{t.terms.months}</small></td>
                   <td><span className={styles.stateChip} data-state={t.state}>{STATE_LABEL[t.state]}</span></td>
                   <td>
@@ -959,6 +980,7 @@ function Treaties({ store, s }: { store: EconStore; s: EconSnapshot }) {
             })}
           </tbody>
         </table>
+        </div>
       </Card>
     </div>
   );
@@ -996,6 +1018,15 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
   const [months, setMonths] = useState(24);
   const [dir, setDir] = useState<"send" | "receive">("send");
   const marketPrice = s.feiras[0]?.price[good] ?? GOODS_UI[good].basePrice;
+  // M5 Teia: "Sua feira" / "Feira deles" (seat settlement ids), pre-filled by teiaPick, editable.
+  const teia = store.teia;
+  const mine = useMemo(() => ownFeiras(s, teia), [s, teia]);
+  const theirs = useMemo(() => (target ? feirasOfPolity(s, teia, target) : []), [s, teia, target]);
+  const auto = pickTreatyFeiras(mine, theirs, good, dir === "receive");
+  const [ownPick, setOwnPick] = useState<number | null>(null);
+  const [theirPick, setTheirPick] = useState<number | null>(null);
+  const ownSeat = ownPick !== null && mine.some((o) => o.seat === ownPick) ? ownPick : auto.own;
+  const theirSeat = theirPick !== null && theirs.some((o) => o.seat === theirPick) ? theirPick : auto.their;
   const [price, setPrice] = useState<number | null>(null);
   const p = price ?? Math.round(marketPrice * 100) / 100;
   /** What a realm's Feiras do with a good last month: supply, demand, surplus (+) or shortage (−). */
@@ -1015,6 +1046,11 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
   const tName = partners.find(([id]) => id === target)?.[1] ?? "";
   const tPol = target ? hud.polity(target) : null;
   const tBand = tPol?.stage === "band";
+  const ownOpt = mine.find((o) => o.seat === ownSeat) ?? mine[0];
+  const theirOpt = theirs.find((o) => o.seat === theirSeat) ?? theirs[0];
+  const fKm = ownOpt && theirOpt ? teiaKm(teia, ownOpt.id, theirOpt.id) : -1;
+  const fStraight = ownOpt && tPol ? straightKm(ownOpt.lon, ownOpt.lat, theirOpt?.lon ?? tPol.capitalLon, theirOpt?.lat ?? tPol.capitalLat) : 0;
+  const fMonth = previewFreight(qty, tBand ? -1 : fKm, fStraight);
   const tb = target ? balanceOf(target, good) : null;
   // A band has no Feira: it sells its herds and hunt (1 per 200 people a month) and buys at a fair price.
   const bandSup = tBand && tPol ? (BAND_GOODS.includes(good) ? tPol.pop / 200 : 0) : 0;
@@ -1054,7 +1090,10 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
       className={styles.propose}
       onSubmit={(e) => {
         e.preventDefault();
-        void store.order({ kind: "proposeTreaty", polityId: s.polityId, targetId: target, terms: { good, qty, price: p, months, direction: dir } }, "letter").then((ok) => ok && onDone());
+        // Feiras by role: the exporter's Feira the goods leave from, the importer's they arrive at.
+        const exportFeira = dir === "send" ? ownOpt?.seat : tBand ? undefined : theirOpt?.seat;
+        const importFeira = dir === "send" ? (tBand ? undefined : theirOpt?.seat) : ownOpt?.seat;
+        void store.order({ kind: "proposeTreaty", polityId: s.polityId, targetId: target, terms: { good, qty, price: p, months, direction: dir, exportFeira, importFeira } }, "letter").then((ok) => ok && onDone());
       }}
     >
       <label>Reino<select value={target} onChange={(e) => setTarget(Number(e.target.value))}>{partners.map(([id, name]) => {
@@ -1072,6 +1111,38 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
       <label>Qtd/mês<input type="number" min={1} max={500} value={qty} onChange={(e) => setQty(Math.max(1, Number(e.target.value)))} /></label>
       <label>Preço<input type="number" min={0.1} step={0.1} value={p} onChange={(e) => setPrice(Number(e.target.value))} /><small className={styles.muted}>Feira: {fmtNum(marketPrice, 2)}</small></label>
       <label>Meses<input type="number" min={6} max={120} value={months} onChange={(e) => setMonths(Number(e.target.value))} /></label>
+      {mine.length > 0 && (
+        <label>
+          <Tip text={dir === "receive" ? "A feira nossa onde o bem chega. Já vem marcada a que mais precisa dele; dá para trocar." : "A feira nossa de onde o bem sai. Já vem marcada a que tem mais sobra; dá para trocar."}>
+            <span>Sua feira</span>
+          </Tip>
+          <select value={ownOpt?.seat ?? 0} onChange={(e) => setOwnPick(Number(e.target.value))}>
+            {mine.map((o) => <option key={o.seat} value={o.seat}>{o.name}</option>)}
+          </select>
+        </label>
+      )}
+      <label>
+        <Tip text={tBand ? "Um bando não tem feira: troca do próprio acampamento." : dir === "receive" ? "A feira deles de onde o bem sai. Já vem marcada a que tem mais sobra." : "A feira deles onde o bem chega. Já vem marcada a que mais precisa dele."}>
+          <span>Feira deles</span>
+        </Tip>
+        {tBand || theirs.length === 0 ? (
+          <span className={styles.feiraFixed}>{tBand ? "o acampamento" : "feira da capital deles"}</span>
+        ) : (
+          <select value={theirOpt?.seat ?? 0} onChange={(e) => setTheirPick(Number(e.target.value))}>
+            {theirs.map((o) => <option key={o.seat} value={o.seat}>{o.name}</option>)}
+          </select>
+        )}
+      </label>
+      <p className={styles.freightNote}>
+        <i className={styles.freightIcon} aria-hidden />
+        <Tip term="frete">
+          <span>
+            Frete ≈ <b>{fmtMoney(fMonth)}</b> moedas/mês, pago por quem recebe{tBand ? (dir === "receive" ? " (nós)" : " — como quem recebe é o acampamento, pagamos nós") : dir === "receive" ? " (nós)" : " (eles)"}
+            {" · "}
+            {fKm >= 0 ? `${fmtNum(fKm)} km pela teia` : `${fmtNum(fStraight * 1.5)} km (linha reta × 1,5)`}
+          </span>
+        </Tip>
+      </p>
       {tb && (
         <p className={styles.fitNote} data-ok={fit ? "true" : "false"}>
           <GoodIcon good={good} size={18} />

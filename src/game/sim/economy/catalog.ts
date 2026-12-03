@@ -178,6 +178,25 @@ export const DEFAULT_COST: Record<BuildingKind, BuildingDef["cost"]> = {
   instituicao: { goods: [{ good: G.pedra, qty: 60 }, { good: G.madeira, qty: 30 }, { good: G.ferramentas, qty: 15 }], obra: 120 },
 };
 
+/** First level of a primitive building (see BuildingDef.cost1): labour and a little money, no goods. */
+const BARE_HANDS: NonNullable<BuildingDef["cost1"]> = { goods: [], obra: 40, riqueza: 10 };
+/** First level of the stone-age workshops (Ferraria "Pedra e osso", Olaria "Fogueira"): a knapping
+ *  floor or an open fire, no goods, so tools always have a source (no wood/stone/tools dead end). */
+const FIRST_WORKSHOP: NonNullable<BuildingDef["cost1"]> = { goods: [], obra: 60, riqueza: 15 };
+/** Extraction buildings whose level 1 is BARE_HANDS (no Ideia needed, wood/stone/clay/food/basics). */
+const BARE_HANDS_KEYS = new Set(["fazenda", "pomar", "pastagem", "pesqueiro", "linhal", "lenhadores", "pedreira", "barreiro", "salina", "carvoaria", "incensal", "especiaria", "corantes"]);
+const FIRST_WORKSHOP_KEYS = new Set(["ferraria", "olaria"]);
+/** Starting goods of a new town's granary (GDD §6c 2026-12-03): wood, stone and village stone tools. */
+export const START_MADEIRA = 20;
+export const START_PEDRA = 10;
+export const START_FERRAMENTAS = 3;
+
+/** Cost of raising `def` to `level` (1 = the first build). */
+export function costAt(def: BuildingDef, level: number): { goods: readonly { good: GoodId; qty: number }[]; obra: number; riqueza: number } {
+  if (level <= 1 && def.cost1) return def.cost1;
+  return { goods: def.cost.goods, obra: def.cost.obra, riqueza: 0 };
+}
+
 type In = MethodDef["inputs"][number];
 type Out = MethodDef["outputs"][number];
 const i = (good: GoodId, qty: number, alt?: GoodId[]): In => (alt ? { good, qty, alt } : { good, qty });
@@ -324,9 +343,9 @@ const BUILDING_ROWS: BRow[] = [
     ],
   },
   {
-    key: "ferraria", name: "Ferraria", kind: "oficina", idea: null, minStage: 1, model: "forge", color: 0x6d7f8c,
+    key: "ferraria", name: "Ferraria", kind: "oficina", idea: null, minStage: 0, model: "forge", color: 0x6d7f8c,
     methods: [
-      m("pedra", "Pedra e osso", null, [i(G.pedra, 2), i(G.madeira, 1)], [o(G.ferramentas, 1)], [50, 80, 0], 0, "Lâminas lascadas presas em cabos."),
+      m("pedra", "Pedra e osso", null, [i(G.pedra, 2), i(G.madeira, 1, [G.gado])], [o(G.ferramentas, 1)], [50, 80, 0], 0, "Lâminas lascadas presas em cabos de madeira ou de osso."),
       m("cobre", "Cobre batido", "cobre", [i(G.cobre, 1), i(G.madeira, 1)], [o(G.ferramentas, 2)], [50, 100, 0], 0, "Cobre martelado a frio."),
       m("bronze", "Bronze", "bronze", [i(G.bronze, 1), i(G.madeira, 1)], [o(G.ferramentas, 3)], [50, 120, 0], 0.5, "Moldes de bronze: ferramentas iguais e duras."),
       m("ferro", "Ferro", "ferro", [i(G.ferro, 1), i(G.piche, 1)], [o(G.ferramentas, 4)], [50, 140, 0], 0.5, "Ferro batido no carvão: barato e para todos."),
@@ -461,6 +480,7 @@ export const BUILDINGS: readonly BuildingDef[] = BUILDING_ROWS.map((r, id) => ({
   ...r,
   id,
   cost: r.cost ?? DEFAULT_COST[r.kind],
+  ...(BARE_HANDS_KEYS.has(r.key) ? { cost1: BARE_HANDS } : FIRST_WORKSHOP_KEYS.has(r.key) ? { cost1: FIRST_WORKSHOP } : {}),
   maxLevel: r.maxLevel ?? 5,
 }));
 export const BUILDING_COUNT = BUILDINGS.length; // 33 (M5: + estaleiro)

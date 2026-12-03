@@ -23,6 +23,7 @@ const HINT: Record<MapMode, string> = {
   fe: "Numes e seus fiéis",
   recursos: "jazidas e rotas de comércio",
   feiras: "mercados e seus preços",
+  teia: "feiras, pedágios e Rotas da Coroa",
   prosperidade: "padrão de vida do povo",
   instrucao: "escolas e letrados",
 };
@@ -74,6 +75,18 @@ function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
           <path d="M-9 -1 L0 -9 L9 -1 Z" fill="currentColor" fillOpacity={0.3} />
           <path d="M-7 -1 L-7 8 M7 -1 L7 8 M-9 8 L9 8" />
           <path d="M-3 8 L-3 3 L3 3 L3 8" strokeWidth={1.2} />
+        </g>
+      );
+    // ---- M5 Teia: linked nodes (a small web with a bright hub) ----
+    case "teia":
+      return (
+        <g fill="none" stroke="currentColor" strokeLinecap="round">
+          <path d="M-7 -6 L1 -1 L7 -7 M1 -1 L-6 6 M1 -1 L8 5 M-7 -6 L-6 6" strokeWidth={1.3} />
+          <circle cx={1} cy={-1} r={3} fill="currentColor" fillOpacity={0.35} strokeWidth={1.5} />
+          <circle cx={-7} cy={-6} r={1.7} fill="currentColor" stroke="none" />
+          <circle cx={7} cy={-7} r={1.7} fill="currentColor" stroke="none" />
+          <circle cx={-6} cy={6} r={1.7} fill="currentColor" stroke="none" />
+          <circle cx={8} cy={5} r={1.7} fill="currentColor" stroke="none" />
         </g>
       );
     case "prosperidade":

@@ -11,8 +11,9 @@
  *   (one per maximal passable run, two at the ends when the run is longer than 12 cells), inter-edges
  *   across the border, intra-edges by bounded Dijkstra inside the cluster.
  * - Query: start/goal connected to their cluster's entrances, A* over the abstract graph, each hop
- *   refined with an in-cluster A*, then string-pulled (line of sight on the cost grid) to ≤ 64
- *   waypoints. AI plans may stop after the first hops (`lazy`): the rest stays as abstract cells and
+ *   refined with an in-cluster A* (no corner cutting past impassable cells), then string-pulled
+ *   (exact line of sight on the cost grid) to ≤ 64 waypoints where possible (never by decimation).
+ *   AI plans may stop after the first hops (`lazy`): the rest stays as abstract cells and
  *   is refined when the unit gets there (`refine`). Abstract paths are cached per (cluster from,
  *   cluster to) in a fixed LRU (the cost grid is static).
  *
@@ -31,6 +32,7 @@ import {
   SIM_LAT_SOUTH,
   SIM_W,
   TERRAIN,
+  simCellOf,
   type SimGrid,
 } from "../types";
 
@@ -493,6 +495,10 @@ export class PathPlanner {
           const nc = rowBase + nx;
           const mcb = mc[nc];
           if (mcb >= 255 && nc !== goal) continue;
+          // No corner cutting: a diagonal step needs both orthogonal cells passable, or a host would
+          // slip between two water cells that touch only at a corner (a lake or strait running
+          // diagonally across the grid: Baikal).
+          if (dx && dy && (mc[(y0 + ly) * SIM_W + x0 + nx] >= 255 || mc[rowBase + lx] >= 255)) continue;
           const km = dy === 0 ? kmRow : dy < 0 ? (dx === 0 ? kmY : kmUp) : dx === 0 ? kmY : kmDn;
           let c = (km * (mca + mcb)) / 20;
           const kb = ck[nc];
@@ -741,8 +747,13 @@ export class PathPlanner {
   // String pulling
   // ------------------------------------------------------------------------------------------
 
-  /** Line of sight between two cells on the cost grid (see header). */
-  los(a: number, b: number): boolean {
+  /**
+   * Line of sight between two cells on the cost grid (see header). Exact grid traversal of the
+   * centre-to-centre segment (every cell it enters, and both side cells where it passes through a
+   * cell corner), so a straight leg never clips water a sampled check would miss. `blocked`: extra
+   * cells the leg may not enter (closed borders), endpoints excepted.
+   */
+  los(a: number, b: number, blocked?: (cell: number) => boolean): boolean {
     const mc = this.mc;
     const ck = this.ck;
     const seaA = ck[a] & CK_SEA;
@@ -757,43 +768,106 @@ export class PathPlanner {
     if (dx > SIM_W / 2) dx -= SIM_W;
     else if (dx < -SIM_W / 2) dx += SIM_W;
     const dy = by - ay;
-    // 4 samples per cell of the major axis: thin diagonal water (one cell, corner to corner) is caught.
-    const steps = Math.max(Math.abs(dx), Math.abs(dy)) * 4;
-    for (let i = 1; i < steps; i++) {
-      const t = i / steps;
-      let x = Math.floor(ax + 0.5 + dx * t);
-      const y = Math.floor(ay + 0.5 + dy * t);
-      x = ((x % SIM_W) + SIM_W) % SIM_W;
-      const c = y * SIM_W + x;
+    const ok = (x: number, y: number): boolean => {
+      if (y < 0 || y >= SIM_H) return false;
+      const c = y * SIM_W + (((x % SIM_W) + SIM_W) % SIM_W);
+      if (c === a || c === b) return true;
       if (mc[c] >= 255 || mc[c] > maxC || (ck[c] & CK_SEA) !== seaA) return false;
       if (ck[c] & CK_BIG_RIVER && !big) return false;
-      if (ck[c] & CK_LAKE && c !== a && c !== b) return false;
+      if (ck[c] & CK_LAKE) return false;
+      return !blocked || !blocked(c);
+    };
+    // Amanatides–Woo in integer form: the next x border is crossed at t = (2i+1)/(2|dx|), the next y
+    // border at (2j+1)/(2|dy|); compare (2i+1)·|dy| with (2j+1)·|dx| (exact, deterministic).
+    const adx = dx < 0 ? -dx : dx;
+    const ady = dy < 0 ? -dy : dy;
+    const sx = dx < 0 ? -1 : 1;
+    const sy = dy < 0 ? -1 : 1;
+    let x = ax;
+    let y = ay;
+    let i = 0;
+    let j = 0;
+    while (i < adx || j < ady) {
+      const tx = i < adx ? (2 * i + 1) * ady : Infinity;
+      const ty = j < ady ? (2 * j + 1) * adx : Infinity;
+      if (tx < ty) {
+        x += sx;
+        i++;
+      } else if (ty < tx) {
+        y += sy;
+        j++;
+      } else {
+        // Through a corner: both side cells count (water touching only at a corner still blocks).
+        if (!ok(x + sx, y) || !ok(x, y + sy)) return false;
+        x += sx;
+        y += sy;
+        i++;
+        j++;
+      }
+      if (!ok(x, y)) return false;
     }
     return true;
   }
 
-  /** Greedy string pulling of a cell path: indices of the kept cells (first and last always). */
-  pull(cells: readonly number[]): number[] {
+  /**
+   * Whether a free lon/lat leg (a host's exact position or an exact click point, not a cell centre)
+   * stays on cells a pulled leg may use: sampled 8× per cell (deterministic). Cells `a` and `b`
+   * (the leg's own start/end cells) are always allowed. Used for the first/last leg of a route,
+   * which `los` (centre to centre) does not cover.
+   */
+  legClear(lon0: number, lat0: number, lon1: number, lat1: number, a: number, b: number, blocked?: (cell: number) => boolean): boolean {
+    const mc = this.mc;
+    const ck = this.ck;
+    const seaA = ck[a] & CK_SEA;
+    const big = (ck[a] | ck[b]) & CK_BIG_RIVER;
+    let dl = lon1 - lon0;
+    if (dl > 180) dl -= 360;
+    else if (dl < -180) dl += 360;
+    const dLat = lat1 - lat0;
+    const n = Math.max(1, Math.ceil((Math.max(Math.abs(dl), Math.abs(dLat)) * SIM_W * 8) / 360));
+    for (let i = 1; i < n; i++) {
+      let lon = lon0 + (dl * i) / n;
+      lon = lon >= 180 ? lon - 360 : lon < -180 ? lon + 360 : lon;
+      const c = simCellOf(lon, lat0 + (dLat * i) / n);
+      if (c === a || c === b) continue;
+      if (mc[c] >= 255 || (ck[c] & CK_SEA) !== seaA || ck[c] & CK_LAKE) return false;
+      if (ck[c] & CK_BIG_RIVER && !big) return false;
+      if (blocked && blocked(c)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Greedy string pulling of a cell path: indices of the kept cells (first and last always).
+   * `blocked`: cells a pulled leg may not cross (see los).
+   */
+  pull(cells: readonly number[], blocked?: (cell: number) => boolean): number[] {
     const n = cells.length;
     if (n <= 2) return n === 2 ? [0, 1] : [0];
     const keep: number[] = [0];
     let a = 0;
     let k = a + 2;
     while (k < n) {
-      if (k - a > MAX_SEG_CELLS || !this.los(cells[a], cells[k])) {
+      if (k - a > MAX_SEG_CELLS || !this.los(cells[a], cells[k], blocked)) {
         a = k - 1;
         keep.push(a);
       }
       k++;
     }
     keep.push(n - 1);
-    if (keep.length > MAX_WAYPOINTS) {
-      const out: number[] = [];
-      const m = MAX_WAYPOINTS - 1;
-      for (let i = 0; i < m; i++) out.push(keep[Math.floor((i * (keep.length - 1)) / m)]);
-      out.push(keep[keep.length - 1]);
-      return out;
+    if (keep.length <= MAX_WAYPOINTS) return keep;
+    // Too many waypoints: merge legs again without the segment-length cap, still only where the
+    // merged leg has line of sight (an even decimation would cut across lakes and straits). If the
+    // route still has more, it keeps them all: a correct route beats a short list.
+    const out: number[] = [keep[0]];
+    let p = 0;
+    for (let q = 2; q < keep.length; q++) {
+      if (!this.los(cells[keep[p]], cells[keep[q]], blocked)) {
+        p = q - 1;
+        out.push(keep[p]);
+      }
     }
-    return keep;
+    out.push(keep[keep.length - 1]);
+    return out;
   }
 }

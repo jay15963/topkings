@@ -25,7 +25,7 @@ import {
   type EconomyDeps,
   type EconSettlementView,
 } from "./types";
-import { BASE_PRICE, BUILDINGS, GOODS, IDEA_BOOSTS, NEEDS, STRATA } from "./catalog";
+import { BASE_PRICE, BUILDINGS, GOODS, IDEA_BOOSTS, NEEDS, START_FERRAMENTAS, START_MADEIRA, START_PEDRA, STRATA } from "./catalog";
 import { IDEAS } from "../ideas/catalog";
 import { cosDeg, fnvWord, FNV_OFFSET } from "../world/math";
 import type { StateReader, StateWriter } from "../types";
@@ -82,6 +82,25 @@ export interface EconCoreCtx {
   obrasMul?: number;
   eduRate?: number;
   eduTarget?: number;
+  /**
+   * M5 Teia (docs/M5-TEIA-SPEC.md §7): the crown build order being applied asked for the national
+   * stock (buildInLot.national). Set around applyLotOrder only.
+   */
+  national?: boolean;
+  /**
+   * M5 Teia: the realm's live towns as the build-goods sourcing sees them (freight.ts planSourcing) and
+   * the web km between Feiras. Crown orders only (rare): built on demand. Absent = own celeiro only.
+   */
+  sourcing?: (p: number, targetSid: number) => EconSourcing | null;
+  /** A level finished (Porto / Mercado re-shape the Teia). */
+  onBuildingDone?: (polity: number, building: number, level: number) => void;
+}
+
+/** M5 Teia: input of planSourcing for one crown build (index.ts builds it). */
+export interface EconSourcing {
+  target: import("./freight").SourcingTown;
+  towns: import("./freight").SourcingTown[];
+  webKm: (fromFeira: number, toFeira: number) => number;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -92,6 +111,9 @@ export interface EconCoreCtx {
 export const LABOR_SHARE = 0.6;
 /** Workshop closure: months of loss with staff < 0.3. */
 const CLOSE_AFTER_MONTHS = 6;
+/** Household knapping (see produceSlot): stone tools a month per 1000 people, and the reserve it fills. */
+const KNAP_PER_KPOP = 0.25;
+const KNAP_RESERVE = 12;
 const WAGE_UP = 1.03;
 const WAGE_DOWN = 0.97;
 const WAGE_CAP_MUL = 3;
@@ -546,8 +568,9 @@ export function addSlot(st: EconCore, s: EconSettlementView, grid: EconomyDeps["
   // Starting granary: two months of grain; first wages at the floor of base prices.
   const people = s.pop;
   st.stock[slot * G + GOOD.grao] = (people / 1000) * 6;
-  st.stock[slot * G + GOOD.madeira] = 10;
-  st.stock[slot * G + GOOD.pedra] = 5;
+  st.stock[slot * G + GOOD.madeira] = START_MADEIRA;
+  st.stock[slot * G + GOOD.pedra] = START_PEDRA;
+  st.stock[slot * G + GOOD.ferramentas] = START_FERRAMENTAS;
   for (let k = 0; k < S; k++) st.wage[so + k] = wageFloorAt(st, slot, k, null);
   cacheDeposits(st, slot, s.lon, s.lat);
   if (s.stage >= 1 && st.area[slot * AREA_POTENTIAL_COUNT] > 0) {
@@ -776,7 +799,13 @@ export function maxLevelAt(st: EconCore, slot: number, b: number, depositId: num
 function sourceMul(st: EconCore, slot: number, b: number, depositId: number): number {
   const T = coreTables();
   const ak = T.areaKey[b];
-  if (ak >= 0) return (st.area[slot * AREA_POTENTIAL_COUNT + ak] / 255) * 1.5;
+  if (ak >= 0) {
+    const p = st.area[slot * AREA_POTENTIAL_COUNT + ak];
+    // Wood, stone and clay (mata/rocha/barro, keys 4..6): a poor land means few levels, not useless
+    // ones (GDD §6c 2026-12-03). Food sources keep the linear rule.
+    if (ak >= 4) return p > 0 ? 0.5 + p / 255 : 0;
+    return (p / 255) * 1.5;
+  }
   if (T.depositGoods[b] !== 0) {
     if (depositId < 0) return 0;
     const dep = st.deposits[depositId];
@@ -1086,6 +1115,30 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
     } else st.lotLoss[li] = 0;
   }
 
+  // --- Household knapping (GDD §6c 2026-12-03): every town knaps a few stone tools at home from its
+  // own granary (2 pedra + a haft: 1 madeira, or 1 gado as bone where wood is short), KNAP_PER_KPOP per
+  // 1000 people a month, up to a small village reserve. No lot needed, so a town whose lots are full is
+  // never locked out of tools; more than the reserve (workshops, institutions) needs a Ferraria or trade.
+  {
+    const ft = st.stock[go + GOOD.ferramentas];
+    if (ft < KNAP_RESERVE) {
+      const wood = Math.max(0, st.stock[go + GOOD.madeira]);
+      const bone = Math.max(0, st.stock[go + GOOD.gado]);
+      const made = Math.min(KNAP_RESERVE - ft, (s.pop / 1000) * KNAP_PER_KPOP, st.stock[go + GOOD.pedra] / 2, wood + bone);
+      if (made > 0) {
+        const w = made < wood ? made : wood;
+        st.stock[go + GOOD.pedra] -= 2 * made;
+        st.stock[go + GOOD.madeira] -= w;
+        st.stock[go + GOOD.gado] -= made - w;
+        st.consumedCur[go + GOOD.pedra] += 2 * made;
+        st.consumedCur[go + GOOD.madeira] += w;
+        st.consumedCur[go + GOOD.gado] += made - w;
+        st.stock[go + GOOD.ferramentas] = ft + made;
+        st.producedCur[go + GOOD.ferramentas] += made;
+      }
+    }
+  }
+
   st.instPts[slot] = instPts;
   st.fe[slot] = fe;
   st.lealdade[slot] = leal;
@@ -1105,7 +1158,8 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
     for (let oi = 0; oi < nLots; oi++) {
       const li = lo + SCR_ORDER[oi];
       const b = st.lotBuilding[li];
-      if (T.kind[b] === 2) continue;
+      // A lot closed for good this month (organic, level 0) was cleared above.
+      if (b < 0 || T.kind[b] === 2) continue;
       const w = BUILDINGS[b].methods[st.lotMethod[li]].workers[k];
       if (w <= 0) continue;
       pSum += st.lotProfit[li];

@@ -25,8 +25,25 @@ import {
   type EconOrder,
   type EconomyDeps,
   type FeiraView,
+  type TeiaEdgeView,
+  type TeiaNodeView,
+  type TeiaView,
   type TradeFlowView,
 } from "./types";
+import { readerRemaining, TEIA_TAIL_MAGIC } from "./saveTail";
+import {
+  assignHubTiers,
+  buildEdges,
+  gridCellAt,
+  labelLandmasses,
+  labelNear,
+  labelRivers,
+  MAX_HOPS,
+  PathSearch,
+  PORT_COAST_KM,
+  type WebGraph,
+  type WebSite,
+} from "./web";
 
 const G = GOOD_COUNT;
 
@@ -932,6 +949,39 @@ export interface FeiraNetHost {
    * the Feira net (one route month). `core`: available = max(0, value) (else the raw value).
    */
   storeRef?(p: PolityId, out: StoreRef): void;
+  // ---- M5 Teia (docs/M5-TEIA-SPEC.md §2; implemented by index.ts, all optional for selftests) ----
+  /** LOD tier of a realm: 0 aggregated (far), 1 full-detail neighbour, 2 the player's. */
+  tierOf?(p: PolityId): number;
+  /** A band (no Feira of its own; may trade inside a cluster, never its hub/seat). */
+  isBand?(p: PolityId): boolean;
+  /** Live towns of a realm in slot order (full-detail realms; called at rebuilds only). */
+  forEachTown?(p: PolityId, fn: (slot: number, sid: SettlementId, lon: number, lat: number, pop: number, stage: number, cell: number) => void): void;
+  /** Slot of a live settlement (−1 = none). */
+  slotOf?(sid: SettlementId): number;
+  /** Direct view of one town's celeiro (`core` semantics as StoreRef): the store of a full-detail Feira seat. */
+  slotStoreRef?(slot: number, out: StoreRef): void;
+  /** Last month's production / use of a good in a town (full-detail Feira supply / demand). */
+  slotProduced?(slot: number, g: number): number;
+  slotUsed?(slot: number, g: number): number;
+  /** The town has a finished Porto (level ≥ 1). */
+  slotHasPort?(slot: number): boolean;
+  /** The town has a finished Mercado (level ≥ 1): it may seat its own Feira from MERCADO_SEAT_KM (optional). */
+  slotHasMarket?(slot: number): boolean;
+  /** World grid (landmass / river / coast lookups at rebuild). */
+  grid?(): import("../types").SimGrid;
+  /** Bit i = Idea i adopted (Vela opens long sea edges). */
+  ideasMask?(p: PolityId): number;
+  /** A seat town under siege closes its edges. */
+  besieged?(sid: SettlementId): boolean;
+  /** Book a transit toll (moedas) to the owner of a Feira (commerce income line). */
+  bookToll?(p: PolityId, moedas: number): void;
+  /** Book the transit goods tax of `value` moedas of good g passing a Feira of realm p (its sales-tax rate). */
+  bookTransitTax?(p: PolityId, g: number, value: number): void;
+  /**
+   * Fraction of a transit value bookTransitTax collects for realm p on good g (goods tax × transit share),
+   * so the Feira's toll ledger (tollIncome) can show it. Optional: absent = the ledger counts tolls only.
+   */
+  transitTaxRate?(p: PolityId, g: number): number;
 }
 
 export interface StoreRef {
@@ -941,16 +991,51 @@ export interface StoreRef {
 }
 
 const NET_HUB_KM = 850;
-const NET_ROUTE_KM = 1500;
-const NET_LAND_KM = 900;
-const NET_MAX_ROUTES = 5;
 const NET_SHARE = 0.35;
 const NET_KEEP_MONTHS = 2;
-const NET_PICKS = 3;
+/** Organic picks per origin Feira and cycle (spec §4: NET_PICKS = 4). */
+const NET_PICKS = 4;
 const NET_MAX_VIEWS = 200;
+/** Own Feiras of a full-detail realm (spec §2.1). */
+const SEAT_KM = 250;
+const MERCADO_SEAT_KM = 100;
+/** An existing seat survives down to this fraction of the seat distance (hysteresis). */
+const SEAT_KEEP = 0.7;
+const MAX_SEATS = 6;
+/** Destinations per origin (cheapest reachable) and the cached list length (spares for war skips). */
+const MAX_DEST = 10;
+const CACHE_DEST = 16;
+/** Transit toll per foreign Feira passed (share of the goods' value). */
+export const TOLL_PCT = 0.03;
+/** Merchants' monthly capacity: (base + pop × k) × variety multiplier. */
+const MERCH_BASE = 9;
+const MERCH_PER_POP = 0.0016;
+const VARIETY_FREE = 6;
+const VARIETY_STEP = 0.07;
+const VARIETY_MAX = 2.2;
+const VARIETY_MIN_STOCK = 3;
+const VARIETY_USE_MONTHS = 0.5;
+/** Edge capacity base per mode (terra, rio, mar), units/month. */
+const EDGE_CAP_BASE: readonly number[] = [40, 70, 90];
+const MODE_NAME = ["terra", "rio", "mar"] as const;
+const SEAT_NAME = ["regiao", "capital", "sede"] as const;
 
+/** Variety multiplier of the merchants' capacity (GDD §6d): +7 % per good beyond 6, up to ×2.2. */
+export function varietyMul(v: number): number {
+  const m = 1 + VARIETY_STEP * (v > VARIETY_FREE ? v - VARIETY_FREE : 0);
+  return m < VARIETY_MAX ? m : VARIETY_MAX;
+}
+
+/**
+ * The Feira web (M5 Teia de Comércio, docs/M5-TEIA-SPEC.md §2–§4, §8, §10). Nodes: clusters of far
+ * realms ("regiao", as in M4) and the own Feiras of full-detail realms ("capital" / "sede", one per
+ * seat town). Edges by land / river / sea; organic merchant trade follows the cheapest path through the
+ * web (multi-hop), paying tolls to the foreign Feiras it passes; edge capacity, war and siege reroute it.
+ */
 export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent): unknown }) {
+  const P = NET_PICKS;
   let count = 0;
+  // ---- legacy node state (layout of the M4 codec kept) ----
   let hubP = new Int32Array(1);
   let hubSid = new Int32Array(1);
   let fLon = new Float32Array(1);
@@ -966,19 +1051,123 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   let demV = new Float32Array(G);
   let impCur = new Float32Array(G);
   let expCur = new Float32Array(G);
-  let nRoutes = 0;
-  let rA = new Int32Array(0);
-  let rB = new Int32Array(0);
-  let rKm = new Float32Array(0);
-  let rGood = new Int32Array(0);
-  let rQty = new Float32Array(0);
-  let rDir = new Int32Array(0);
-  let rBlocked = new Uint8Array(0);
-  let rFlows = new Uint8Array(0);
+  // ---- Teia node state (TEIA tail) ----
+  /** 0 regiao (cluster), 1 capital, 2 sede. */
+  let seatKind = new Uint8Array(1);
+  let storeSlot = new Int32Array(1);
+  /** Share of the owner's population living in this seat's towns (seat nodes). */
+  let popShare = new Float32Array(1);
+  let sidStart = new Int32Array(2);
+  let sids = new Int32Array(0);
+  let thrCur = new Float64Array(1);
+  let thrLast = new Float64Array(1);
+  let origCur = new Float64Array(1);
+  let origLast = new Float64Array(1);
+  let destCur = new Float64Array(1);
+  let destLast = new Float64Array(1);
+  let tollCur = new Float64Array(1);
+  let tollLast = new Float64Array(1);
+  let hubTier = new Uint8Array(1);
+  let hubMax = new Uint8Array(1);
+  let variety = new Uint8Array(1);
+  let merchCap = new Float32Array(1);
+  /** Last cycle's organic flows per origin (P slots): destination, good, qty, first-edge mode, hops. */
+  let flD = new Int32Array(P);
+  let flG = new Int32Array(P);
+  let flQ = new Float32Array(P);
+  let flMode = new Uint8Array(P);
+  let flHops = new Uint8Array(P);
+  // ---- edges (SoA) ----
+  let nE = 0;
+  let eA = new Int32Array(0);
+  let eB = new Int32Array(0);
+  let eKm = new Float32Array(0);
+  let eEkm = new Float32Array(0);
+  let eMode = new Uint8Array(0);
+  let eCap = new Float32Array(0);
+  let eOpen = new Uint8Array(0);
+  let eUsed = new Float32Array(0);
+  let eVolCur = new Float32Array(0);
+  let eVolLast = new Float32Array(0);
+  // ---- derived (never saved; rebuilt on rebuild / load) ----
+  let adjStart = new Int32Array(2);
+  let adjEdge = new Int32Array(0);
+  const seatNode = new Map<number, number>();
+  const nodeOfSid = new Map<number, number>();
+  const ownNodes = new Map<number, number[]>();
+  let pathEpoch = 1;
   let dirty = true;
+  /** M5 Teia: web/view version (not saved: a view cache key). */
+  let teiaVer = 0;
+  let sentVer = -1;
+  let sentViewer = -1;
   const byId = new Map<number, NetRealm>();
-  const gap = new Float32Array(G);
-  const stats = { flowsMonth: 0, volumeMonth: 0, tariffMonth: 0, routes: 0, blocked: 0 };
+  const stats = {
+    flowsMonth: 0,
+    volumeMonth: 0,
+    tariffMonth: 0,
+    routes: 0,
+    blocked: 0,
+    multiMonth: 0,
+    transitMonth: 0,
+    tollsMonth: 0,
+  };
+  let landLab: Int32Array | null = null;
+  let riverLab: Int32Array | null = null;
+  const nb8 = new Int32Array(8);
+  const velaBit = ideaIndex("vela");
+
+  // ---- path cache (spec §2.6) ----
+  const search = new PathSearch();
+  const graph: WebGraph = {
+    n: 0,
+    eA,
+    eB,
+    eEkm,
+    eOpen,
+    eCap,
+    eUsed,
+    adjStart,
+    adjEdge,
+    owner: hubP,
+  };
+  let rowSize = -1;
+  let rowEkm: (Float32Array | null)[] = [];
+  let rowPrev: (Int32Array | null)[] = [];
+  let rowHops: (Uint8Array | null)[] = [];
+  let rowDest: (Int32Array | null)[] = [];
+  let rowNDest = new Int32Array(1);
+  let rowEpoch = new Int32Array(1);
+  let tmpEkm = new Float32Array(1);
+  let tmpPrev = new Int32Array(1);
+  let tmpHops = new Uint8Array(1);
+  const tmpDest = new Int32Array(1);
+  let avoid = new Uint8Array(1);
+  const pathE = new Int32Array(MAX_HOPS + 2);
+  const pathN = new Int32Array(MAX_HOPS + 3);
+  let pathLen = 0;
+  // Per-cycle scratch of the origin S (feiraMonth fills, trade reads).
+  const useS = new Float64Array(G);
+  const stkS = new Float64Array(G);
+  const sellG = new Int32Array(G);
+  const cD = new Int32Array(MAX_DEST);
+  const cOk = new Uint8Array(MAX_DEST);
+  const gapM = new Float32Array(MAX_DEST * G);
+  let hubScore = new Float64Array(1);
+  let hubOrder = new Int32Array(1);
+
+  function syncGraph(): void {
+    graph.n = count;
+    graph.eA = eA;
+    graph.eB = eB;
+    graph.eEkm = eEkm;
+    graph.eOpen = eOpen;
+    graph.eCap = eCap;
+    graph.eUsed = eUsed;
+    graph.adjStart = adjStart;
+    graph.adjEdge = adjEdge;
+    graph.owner = hubP;
+  }
 
   function realmsById(): Map<number, NetRealm> {
     byId.clear();
@@ -991,44 +1180,315 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
    * Re-resolve realm objects from the live list exactly as load() does (feira links, byId, memR).
    * Without this a live run keeps dead realms in memR until the next rebuild while a resumed run
    * drops them at load, so the two diverge (RESUME). Called after the yearly compaction and when a
-   * realm is (re)created.
+   * realm is (re)created. A full-detail realm's `feira` is its capital Feira (sede nodes skipped).
    */
   function relink(realms: readonly NetRealm[]): void {
     for (const x of realms) x.feira = 0;
     byId.clear();
     for (const x of realms) byId.set(x.id, x);
-    for (let f = 1; f <= count; f++)
+    for (let f = 1; f <= count; f++) {
+      if (seatKind[f] === 2) continue;
       for (let k = memStart[f]; k < memStart[f + 1]; k++) {
         const x = byId.get(mem[k]);
         if (x) x.feira = f;
       }
+    }
     memR = new Array<NetRealm | undefined>(mem.length);
     for (let k = 0; k < mem.length; k++) memR[k] = byId.get(mem[k]);
     relinkDue = false;
   }
 
-  function rebuild(): void {
-    const list: { r: NetRealm; lon: number; lat: number; sid: number }[] = [];
-    for (const r of host.realms()) {
-      const c = r.pop > 0 ? host.capital(r.id) : null;
-      if (c) list.push({ r, lon: c.lon, lat: c.lat, sid: c.id });
-      else r.feira = 0;
+  /** Size every per-node Teia array for `n` nodes (zeroed). */
+  function allocNodes(n: number): void {
+    const n1 = n + 1;
+    seatKind = new Uint8Array(n1);
+    storeSlot = new Int32Array(n1).fill(-1);
+    popShare = new Float32Array(n1);
+    thrCur = new Float64Array(n1);
+    thrLast = new Float64Array(n1);
+    origCur = new Float64Array(n1);
+    origLast = new Float64Array(n1);
+    destCur = new Float64Array(n1);
+    destLast = new Float64Array(n1);
+    tollCur = new Float64Array(n1);
+    tollLast = new Float64Array(n1);
+    hubTier = new Uint8Array(n1);
+    hubMax = new Uint8Array(n1);
+    variety = new Uint8Array(n1);
+    merchCap = new Float32Array(n1);
+    flD = new Int32Array(n1 * P);
+    flG = new Int32Array(n1 * P);
+    flQ = new Float32Array(n1 * P);
+    flMode = new Uint8Array(n1 * P);
+    flHops = new Uint8Array(n1 * P);
+  }
+  function allocEdges(m: number): void {
+    nE = m;
+    eA = new Int32Array(m);
+    eB = new Int32Array(m);
+    eKm = new Float32Array(m);
+    eEkm = new Float32Array(m);
+    eMode = new Uint8Array(m);
+    eCap = new Float32Array(m);
+    eOpen = new Uint8Array(m);
+    eUsed = new Float32Array(m);
+    eVolCur = new Float32Array(m);
+    eVolLast = new Float32Array(m);
+  }
+
+  /** Derived lookups: adjacency, seat / town maps, own-node lists, path cache invalidation. */
+  function deriveMaps(): void {
+    adjStart = new Int32Array(count + 2);
+    for (let e = 0; e < nE; e++) {
+      adjStart[eA[e] + 1]++;
+      adjStart[eB[e] + 1]++;
     }
+    for (let f = 1; f <= count + 1; f++) adjStart[f] += adjStart[f - 1];
+    adjEdge = new Int32Array(2 * nE);
+    const fill = adjStart.slice();
+    for (let e = 0; e < nE; e++) {
+      adjEdge[fill[eA[e]]++] = e;
+      adjEdge[fill[eB[e]]++] = e;
+    }
+    seatNode.clear();
+    nodeOfSid.clear();
+    ownNodes.clear();
+    for (let f = 1; f <= count; f++) {
+      if (seatKind[f] !== 0) {
+        seatNode.set(hubSid[f], f);
+        for (let k = sidStart[f]; k < sidStart[f + 1]; k++) nodeOfSid.set(sids[k], f);
+      }
+      const p = hubP[f];
+      let l = ownNodes.get(p);
+      if (!l) ownNodes.set(p, (l = []));
+      if (seatKind[f] === 1) l.unshift(f);
+      else l.push(f);
+    }
+    // Path cache: new arrays sized for the web; every row stale.
+    const n1 = count + 1;
+    rowSize = count;
+    rowEkm = new Array<Float32Array | null>(n1).fill(null);
+    rowPrev = new Array<Int32Array | null>(n1).fill(null);
+    rowHops = new Array<Uint8Array | null>(n1).fill(null);
+    rowDest = new Array<Int32Array | null>(n1).fill(null);
+    rowNDest = new Int32Array(n1);
+    rowEpoch = new Int32Array(n1);
+    tmpEkm = new Float32Array(n1);
+    tmpPrev = new Int32Array(n1);
+    tmpHops = new Uint8Array(n1);
+    avoid = new Uint8Array(n1);
+    hubScore = new Float64Array(n1);
+    hubOrder = new Int32Array(n1);
+    search.ensure(count, nE);
+    pathEpoch++;
+    syncGraph();
+  }
+
+  /** Cached cheapest paths from S (valid until pathEpoch changes: rebuild or an edge opening/closing). */
+  function ensureRow(S: number): void {
+    if (rowSize !== count) deriveMaps();
+    if (rowEpoch[S] === pathEpoch && rowEkm[S]) return;
+    if (!rowEkm[S]) {
+      rowEkm[S] = new Float32Array(count + 1);
+      rowPrev[S] = new Int32Array(count + 1);
+      rowHops[S] = new Uint8Array(count + 1);
+      rowDest[S] = new Int32Array(CACHE_DEST);
+    }
+    rowNDest[S] = search.run(graph, S, rowEkm[S]!, rowPrev[S]!, rowHops[S]!, rowDest[S]!, false, null);
+    rowEpoch[S] = pathEpoch;
+  }
+
+  /** Path S → D from a predecessor row into pathE (D side first) / pathN (origin first). */
+  function tracePath(prev: Int32Array, S: number, D: number): boolean {
+    pathLen = 0;
+    if (S === D) {
+      pathN[0] = S;
+      return true;
+    }
+    let v = D;
+    while (v !== S) {
+      const e = prev[v];
+      if (e < 0 || pathLen > MAX_HOPS) return false;
+      pathE[pathLen++] = e;
+      v = eA[e] === v ? eB[e] : eA[e];
+    }
+    v = D;
+    pathN[pathLen] = D;
+    for (let i = 0; i < pathLen; i++) {
+      const e = pathE[i];
+      v = eA[e] === v ? eB[e] : eA[e];
+      pathN[pathLen - 1 - i] = v;
+    }
+    return true;
+  }
+  /** No intermediate of the traced path belongs to a realm at war with oS or oD. */
+  function pathWarOk(oS: number, oD: number): boolean {
+    for (let i = 1; i < pathLen; i++) {
+      const o = hubP[pathN[i]];
+      if (o !== oS && host.atWar(oS, o)) return false;
+      if (o !== oD && oD !== oS && host.atWar(oD, o)) return false;
+    }
+    return true;
+  }
+  /** The bottleneck of the last pathSlack() already carries goods this month (congestion, not a thin edge). */
+  let slackBusy = false;
+  function pathSlack(): number {
+    let s = Infinity;
+    slackBusy = false;
+    for (let i = 0; i < pathLen; i++) {
+      const e = pathE[i];
+      const v = eCap[e] - eUsed[e];
+      if (v < s) {
+        s = v;
+        slackBusy = eUsed[e] > 0;
+      }
+    }
+    return s > 0 ? s : 0;
+  }
+  /** Temporary search from S (not cached): congestion weights, never through realms at war with S. */
+  function computeAlt(S: number): void {
+    const oS = hubP[S];
+    for (let v = 1; v <= count; v++) avoid[v] = hubP[v] !== oS && host.atWar(oS, hubP[v]) ? 1 : 0;
+    search.run(graph, S, tmpEkm, tmpPrev, tmpHops, tmpDest, true, avoid);
+  }
+
+  // ---- stores ----
+  let seatOff = 0;
+  const seatRef: StoreRef = { arr: null, off: 0, core: true };
+  /** The celeiro of a seat node (sets seatOff), null when the seat town is gone. */
+  function seatArr(f: number): Float32Array | Float64Array | null {
+    if (!host.slotOf || !host.slotStoreRef) return null;
+    // Read-only on the net's state (views call it too): storeSlot is only written at rebuilds.
+    const slot = host.slotOf(hubSid[f]);
+    if (slot < 0) return null;
+    host.slotStoreRef(slot, seatRef);
+    seatOff = seatRef.off;
+    return seatRef.arr;
+  }
+  /** Monthly use of a node per good into `out` (cluster: Σ members' cons; seat: Σ its towns' use). */
+  function nodeUseInto(f: number, out: Float64Array): void {
+    out.fill(0);
+    if (seatKind[f] === 0) {
+      for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+        const r = memR[k];
+        if (!r || r.feira !== f) continue;
+        for (let g = 0; g < G; g++) out[g] += r.cons[g];
+      }
+      return;
+    }
+    if (!host.slotOf || !host.slotUsed) return;
+    for (let k = sidStart[f]; k < sidStart[f + 1]; k++) {
+      const slot = host.slotOf(sids[k]);
+      if (slot < 0) continue;
+      for (let g = 0; g < G; g++) out[g] += host.slotUsed(slot, g);
+    }
+  }
+
+  // ---- rebuild (spec §2.1–§2.4) ----
+  function rebuild(): void {
+    const realms = host.realms();
+    const teia = !!(host.tierOf && host.forEachTown && host.slotOf);
+    const g0 = host.grid ? host.grid() : null;
+    const grid = g0 && g0.w > 0 && g0.h > 0 && typeof g0.neighbours === "function" ? g0 : null;
+    if (grid && !landLab) {
+      landLab = labelLandmasses(grid);
+      riverLab = labelRivers(grid);
+    }
+    type GItem = { r: NetRealm; lon: number; lat: number; sid: number; band: boolean };
+    const list: GItem[] = [];
+    const seatRealms: { r: NetRealm; c: { id: SettlementId; lon: number; lat: number } }[] = [];
+    for (const r of realms) {
+      const c = r.pop > 0 ? host.capital(r.id) : null;
+      r.feira = 0;
+      if (!c) continue;
+      const band = host.isBand ? host.isBand(r.id) : false;
+      if (teia && !band && host.tierOf!(r.id) >= 1) seatRealms.push({ r, c });
+      else list.push({ r, lon: c.lon, lat: c.lat, sid: c.id, band });
+    }
+    // Clusters of far realms: greedy hubs by population; a band is never a hub; a band-only group has no Feira.
     list.sort((a, b) => b.r.pop - a.r.pop || a.r.id - b.r.id);
     const m = list.length;
     const owner = new Int32Array(m).fill(-1);
     const hubs: number[] = [];
     for (let i = 0; i < m; i++) {
-      if (owner[i] >= 0) continue;
+      if (owner[i] >= 0 || list[i].band) continue;
       owner[i] = hubs.length;
-      for (let j = i + 1; j < m; j++)
+      for (let j = 0; j < m; j++)
         if (owner[j] < 0 && Math.abs(list[j].lat - list[i].lat) * 110.57 <= NET_HUB_KM && kmBetween(list[i].lon, list[i].lat, list[j].lon, list[j].lat) <= NET_HUB_KM) owner[j] = hubs.length;
       hubs.push(i);
     }
-    const n = hubs.length;
-    const oldPrice = price;
-    const oldHub = new Map<number, number>();
-    for (let f = 1; f <= count; f++) oldHub.set(hubP[f], f);
+    // Own Feiras of full-detail realms.
+    type Town = { slot: number; sid: number; lon: number; lat: number; pop: number; stage: number; cell: number };
+    type Seat = { r: NetRealm; town: Town; kind: number; members: Town[] };
+    const seats: Seat[] = [];
+    // Hysteresis: a town that already seats one of the realm's Feiras keeps it at a looser distance
+    // (SEAT_KEEP of the threshold) and is considered first, so seats do not flip with small pop swings.
+    const prevSeat = new Map<number, number>();
+    for (let f = 1; f <= count; f++) if (seatKind[f] === 2) prevSeat.set(hubSid[f], hubP[f]);
+    for (const { r, c } of seatRealms) {
+      const towns: Town[] = [];
+      host.forEachTown!(r.id, (slot, sid, lon, lat, pop, stage, cell) => towns.push({ slot, sid, lon, lat, pop, stage, cell }));
+      let cap = towns.find((t) => t.sid === c.id);
+      if (!cap) {
+        cap = { slot: host.slotOf!(c.id), sid: c.id, lon: c.lon, lat: c.lat, pop: 0, stage: 0, cell: grid ? gridCellAt(grid, c.lon, c.lat) : -1 };
+        towns.push(cap);
+      }
+      const mine: Seat[] = [{ r, town: cap, kind: 1, members: [] }];
+      const wasSeat = (t: Town) => prevSeat.get(t.sid) === r.id;
+      const order = towns
+        .filter((t) => t !== cap)
+        .sort((a, b) => Number(wasSeat(b)) - Number(wasSeat(a)) || b.pop - a.pop || a.sid - b.sid);
+      for (const t of order) {
+        if (mine.length >= MAX_SEATS) break;
+        let dmin = Infinity;
+        for (const s of mine) {
+          const d = kmBetween(s.town.lon, s.town.lat, t.lon, t.lat);
+          if (d < dmin) dmin = d;
+        }
+        const market = t.slot >= 0 && host.slotHasMarket ? host.slotHasMarket(t.slot) : false;
+        const k = wasSeat(t) ? SEAT_KEEP : 1;
+        if ((t.stage >= 1 && dmin > SEAT_KM * k) || (market && dmin > MERCADO_SEAT_KM * k)) mine.push({ r, town: t, kind: 2, members: [] });
+      }
+      for (const t of towns) {
+        let best = 0;
+        let bd = Infinity;
+        for (let i = 0; i < mine.length; i++) {
+          const d = mine[i].town === t ? -1 : kmBetween(mine[i].town.lon, mine[i].town.lat, t.lon, t.lat);
+          if (d < bd) {
+            bd = d;
+            best = i;
+          }
+        }
+        mine[best].members.push(t);
+      }
+      for (const s of mine) seats.push(s);
+    }
+    const ng = hubs.length;
+    const n = ng + seats.length;
+    // Carry state of surviving nodes (same seat town): price, monthly ledgers, hub tiers.
+    const old = new Map<number, number>();
+    for (let f = 1; f <= count; f++) old.set(hubSid[f], f);
+    const o = {
+      price,
+      thrCur,
+      thrLast,
+      origCur,
+      origLast,
+      destCur,
+      destLast,
+      tollCur,
+      tollLast,
+      hubTier,
+      hubMax,
+      variety,
+      merchCap,
+    };
+    const oldKeys = new Map<string, number>();
+    for (let e = 0; e < nE; e++) oldKeys.set(`${hubSid[eA[e]]}:${hubSid[eB[e]]}`, e);
+    const oEOpen = eOpen;
+    const oEUsed = eUsed;
+    const oEVolCur = eVolCur;
+    const oEVolLast = eVolLast;
     hubP = new Int32Array(n + 1);
     hubSid = new Int32Array(n + 1);
     fLon = new Float32Array(n + 1);
@@ -1041,9 +1501,23 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     impCur = new Float32Array((n + 1) * G);
     expCur = new Float32Array((n + 1) * G);
     memStart = new Int32Array(n + 2);
-    mem = new Int32Array(m);
-    let w = 0;
-    for (let k = 0; k < n; k++) {
+    allocNodes(n);
+    sidStart = new Int32Array(n + 2);
+    const memL: number[] = [];
+    const sidL: number[] = [];
+    const sites: WebSite[] = [];
+    const site = (lon: number, lat: number, p: number, cell: number, port: boolean, kind: number): WebSite => {
+      let land = 1;
+      let river = 0;
+      if (grid && landLab && riverLab && cell >= 0) {
+        land = labelNear(grid, landLab, cell, nb8);
+        river = labelNear(grid, riverLab, cell, nb8);
+      }
+      const vela = velaBit >= 0 && host.ideasMask ? ((host.ideasMask(p) >>> velaBit) & 1) === 1 : false;
+      return { lon, lat, owner: p, land, river, port, vela, kind };
+    };
+    const coastal = (cell: number) => !!grid && !!grid.coastKm && cell >= 0 && grid.coastKm[cell] <= PORT_COAST_KM;
+    for (let k = 0; k < ng; k++) {
       const f = k + 1;
       const h = list[hubs[k]];
       hubP[f] = h.r.id;
@@ -1051,88 +1525,188 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       fLon[f] = h.lon;
       fLat[f] = h.lat;
       names[f] = `Feira de ${host.settlementName(h.sid)}`;
-      memStart[f] = w;
-      const o = f * G;
-      const src = oldHub.get(h.r.id) ?? 0;
+      memStart[f] = memL.length;
+      sidStart[f] = sidL.length;
+      const of = old.get(h.sid) ?? 0;
+      const po = f * G;
       let popSum = 0;
       for (let i = 0; i < m; i++) {
         if (owner[i] !== k) continue;
         const r = list[i].r;
-        mem[w++] = r.id;
+        memL.push(r.id);
         r.feira = f;
         popSum += r.pop;
-        if (src === 0) for (let g = 0; g < G; g++) price[o + g] += r.price[g] * r.pop;
+        if (of === 0) for (let g = 0; g < G; g++) price[po + g] += r.price[g] * r.pop;
       }
       fPop[f] = popSum;
-      if (src > 0) for (let g = 0; g < G; g++) price[o + g] = oldPrice[src * G + g];
-      else for (let g = 0; g < G; g++) price[o + g] = popSum > 0 ? price[o + g] / popSum : BASE_PRICE[g];
-      memStart[f + 1] = w;
+      if (of > 0) for (let g = 0; g < G; g++) price[po + g] = o.price[of * G + g];
+      else for (let g = 0; g < G; g++) price[po + g] = popSum > 0 ? price[po + g] / popSum : BASE_PRICE[g];
+      memStart[f + 1] = memL.length;
+      sidStart[f + 1] = sidL.length;
+      const cell = grid ? gridCellAt(grid, h.lon, h.lat) : -1;
+      sites.push(site(h.lon, h.lat, h.r.id, cell, coastal(cell), 0));
+    }
+    for (let k = 0; k < seats.length; k++) {
+      const f = ng + k + 1;
+      const s = seats[k];
+      hubP[f] = s.r.id;
+      hubSid[f] = s.town.sid;
+      fLon[f] = s.town.lon;
+      fLat[f] = s.town.lat;
+      names[f] = `Feira de ${host.settlementName(s.town.sid)}`;
+      seatKind[f] = s.kind;
+      storeSlot[f] = s.town.slot;
+      memStart[f] = memL.length;
+      memL.push(s.r.id);
+      memStart[f + 1] = memL.length;
+      sidStart[f] = sidL.length;
+      let mp = 0;
+      let tot = 0;
+      let port = false;
+      for (const t of s.members) {
+        sidL.push(t.sid);
+        mp += t.pop;
+        if (!port && t.slot >= 0 && host.slotHasPort && host.slotHasPort(t.slot)) port = true;
+      }
+      for (const x of seats) if (x.r === s.r) for (const t of x.members) tot += t.pop;
+      sidStart[f + 1] = sidL.length;
+      popShare[f] = tot > 0 ? mp / tot : s.kind === 1 ? 1 : 0;
+      fPop[f] = s.r.pop * popShare[f];
+      if (s.kind === 1) s.r.feira = f;
+      const of = old.get(s.town.sid) ?? 0;
+      const po = f * G;
+      if (of > 0) for (let g = 0; g < G; g++) price[po + g] = o.price[of * G + g];
+      else for (let g = 0; g < G; g++) price[po + g] = s.r.price[g] > 0 ? s.r.price[g] : BASE_PRICE[g];
+      sites.push(site(s.town.lon, s.town.lat, s.r.id, s.town.cell, port && coastal(s.town.cell), s.kind));
+    }
+    mem = Int32Array.from(memL);
+    sids = Int32Array.from(sidL);
+    // Carried per-node ledgers.
+    for (let f = 1; f <= n; f++) {
+      const of = old.get(hubSid[f]) ?? 0;
+      if (of === 0 || of >= o.thrCur.length) continue;
+      thrCur[f] = o.thrCur[of];
+      thrLast[f] = o.thrLast[of];
+      origCur[f] = o.origCur[of];
+      origLast[f] = o.origLast[of];
+      destCur[f] = o.destCur[of];
+      destLast[f] = o.destLast[of];
+      tollCur[f] = o.tollCur[of];
+      tollLast[f] = o.tollLast[of];
+      hubTier[f] = o.hubTier[of];
+      hubMax[f] = o.hubMax[of];
+      variety[f] = o.variety[of];
+      merchCap[f] = o.merchCap[of];
     }
     count = n;
-    // Routes: nearest hubs within NET_ROUTE_KM (≤ NET_MAX_ROUTES per Feira, union of both sides).
-    const pairs = new Set<number>();
-    const ra: number[] = [];
-    const rb: number[] = [];
-    const rk: number[] = [];
-    const near: { b: number; d: number }[] = [];
-    // |Δlat| × km/deg is a lower bound of kmBetween (dy alone): skips the (software-cos) distance of far pairs.
-    const latMax = NET_ROUTE_KM / 110.57 + 1e-6;
-    for (let a = 1; a <= n; a++) {
-      near.length = 0;
-      const la = fLat[a];
-      for (let b = 1; b <= n; b++) {
-        if (b === a) continue;
-        const dl = fLat[b] - la;
-        if (dl > latMax || dl < -latMax) continue;
-        const d = kmBetween(fLon[a], la, fLon[b], fLat[b]);
-        if (d <= NET_ROUTE_KM) near.push({ b, d });
-      }
-      near.sort((x, y) => x.d - y.d || x.b - y.b);
-      for (let i = 0; i < near.length && i < NET_MAX_ROUTES; i++) {
-        const lo = a < near[i].b ? a : near[i].b;
-        const hi = a < near[i].b ? near[i].b : a;
-        const key = lo * 65536 + hi;
-        if (pairs.has(key)) continue;
-        pairs.add(key);
-        ra.push(lo);
-        rb.push(hi);
-        rk.push(near[i].d);
-      }
+    // Edges.
+    const E = buildEdges(sites, (i, j) => kmBetween(sites[i].lon, sites[i].lat, sites[j].lon, sites[j].lat));
+    allocEdges(E.a.length);
+    for (let e = 0; e < nE; e++) {
+      const a = E.a[e] + 1;
+      const b = E.b[e] + 1;
+      eA[e] = a;
+      eB[e] = b;
+      eKm[e] = E.km[e];
+      eEkm[e] = E.ekm[e];
+      eMode[e] = E.mode[e];
+      eCap[e] = EDGE_CAP_BASE[E.mode[e]] + 0.5 * Math.min(merchCap[a], merchCap[b]);
+      const k = oldKeys.get(`${hubSid[a]}:${hubSid[b]}`) ?? oldKeys.get(`${hubSid[b]}:${hubSid[a]}`) ?? -1;
+      if (k >= 0) {
+        eOpen[e] = oEOpen[k];
+        eUsed[e] = oEUsed[k];
+        eVolCur[e] = oEVolCur[k];
+        eVolLast[e] = oEVolLast[k];
+      } else eOpen[e] = 1;
     }
-    nRoutes = ra.length;
-    rA = Int32Array.from(ra);
-    rB = Int32Array.from(rb);
-    rKm = Float32Array.from(rk);
-    rGood = new Int32Array(nRoutes).fill(-1);
-    rQty = new Float32Array(nRoutes);
-    rDir = new Int32Array(nRoutes);
-    rBlocked = new Uint8Array(nRoutes);
-    rFlows = new Uint8Array(nRoutes);
     dirty = false;
+    teiaVer++;
     realmsById();
     memR = new Array<NetRealm | undefined>(mem.length);
     for (let k = 0; k < mem.length; k++) memR[k] = byId.get(mem[k]);
+    deriveMaps();
   }
 
-  function feiraMonth(f: number, rs: Map<number, NetRealm>): void {
+  /** Slot 0: open / closed by war or siege, capacity from the merchants, monthly use reset. */
+  function refreshEdges(day: number): void {
+    let changed = false;
+    let warned: number[] | null = null;
+    for (let e = 0; e < nE; e++) {
+      const a = eA[e];
+      const b = eB[e];
+      const oa = hubP[a];
+      const ob = hubP[b];
+      let open = !(oa !== ob && host.atWar(oa, ob));
+      if (open && host.besieged && (host.besieged(hubSid[a]) || host.besieged(hubSid[b]))) open = false;
+      if ((eOpen[e] === 1) !== open) {
+        changed = true;
+        eOpen[e] = open ? 1 : 0;
+        if (!open) {
+          const key = oa < ob ? oa * 65536 + ob : ob * 65536 + oa;
+          if (!warned) warned = [];
+          if (warned.indexOf(key) < 0) {
+            warned.push(key);
+            events.push({ type: "routeClosed", a: oa, b: ob, day, lon: (fLon[a] + fLon[b]) * 0.5, lat: (fLat[a] + fLat[b]) * 0.5 });
+          }
+        }
+      }
+      const ca = merchCap[a];
+      const cb = merchCap[b];
+      eCap[e] = EDGE_CAP_BASE[eMode[e]] + 0.5 * (ca < cb ? ca : cb);
+      eUsed[e] = 0;
+    }
+    if (changed) {
+      pathEpoch++;
+      teiaVer++;
+    }
+  }
+
+  function feiraMonth(f: number): void {
     const o = f * G;
-    let pop = 0;
     for (let g = 0; g < G; g++) {
       supV[o + g] = impCur[o + g];
       demV[o + g] = expCur[o + g];
       impCur[o + g] = 0;
       expCur[o + g] = 0;
+      useS[g] = 0;
+      stkS[g] = 0;
     }
-    for (let k = memStart[f]; k < memStart[f + 1]; k++) {
-      const r = memR[k];
-      if (!r || r.feira !== f) continue;
-      pop += r.pop;
-      for (let g = 0; g < G; g++) {
-        supV[o + g] += r.sup[g];
-        demV[o + g] += r.dem[g];
+    if (seatKind[f] === 0) {
+      let pop = 0;
+      ensureRefs(f);
+      for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+        const r = memR[k];
+        if (!r || r.feira !== f) continue;
+        pop += r.pop;
+        for (let g = 0; g < G; g++) {
+          supV[o + g] += r.sup[g];
+          demV[o + g] += r.dem[g];
+          useS[g] += r.cons[g];
+          stkS[g] += availK(k, r, g);
+        }
       }
+      fPop[f] = pop;
+    } else {
+      if (host.slotOf && host.slotProduced && host.slotUsed)
+        for (let k = sidStart[f]; k < sidStart[f + 1]; k++) {
+          const slot = host.slotOf(sids[k]);
+          if (slot < 0) continue;
+          for (let g = 0; g < G; g++) {
+            const u = host.slotUsed(slot, g);
+            supV[o + g] += host.slotProduced(slot, g);
+            demV[o + g] += u;
+            useS[g] += u;
+          }
+        }
+      const a = seatArr(f);
+      if (a)
+        for (let g = 0; g < G; g++) {
+          const v = a[seatOff + g];
+          stkS[g] = v > 0 ? v : 0;
+        }
+      const r = memR[memStart[f]];
+      fPop[f] = r ? r.pop * popShare[f] : 0;
     }
-    fPop[f] = pop;
     for (let g = 0; g < G; g++) {
       let ratio = (demV[o + g] + 1) / (supV[o + g] + 1);
       if (ratio < 1e-3) ratio = 1e-3;
@@ -1142,15 +1716,27 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       price[o + g] += PRICE_SMOOTH * (BASE_PRICE[g] * mul - price[o + g]);
     }
     const pf = price.subarray(o, o + G);
-    for (let k = memStart[f]; k < memStart[f + 1]; k++) {
-      const r = memR[k];
-      if (r && r.feira === f) {
-        r.price.set(pf);
+    if (seatKind[f] === 0) {
+      for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+        const r = memR[k];
+        if (r && r.feira === f) r.price.set(pf);
       }
+    } else if (seatKind[f] === 1) {
+      // Only the capital Feira sets the realm price (towns keep using the realm's price).
+      const r = memR[memStart[f]];
+      if (r && r.feira === f) r.price.set(pf);
     }
+    // Variety and the merchants' capacity (GDD §6d).
+    let v = 0;
+    for (let g = 0; g < G; g++) {
+      const min = VARIETY_USE_MONTHS * useS[g];
+      if (stkS[g] >= (min > VARIETY_MIN_STOCK ? min : VARIETY_MIN_STOCK)) v++;
+    }
+    variety[f] = v;
+    merchCap[f] = (MERCH_BASE + fPop[f] * MERCH_PER_POP) * varietyMul(v);
   }
 
-  // Per-member store views of the Feiras the day's routes touch (resolved once per Feira per day,
+  // Per-member store views of the clusters the day's trade touches (resolved once per Feira per day,
   // not once per member per pick): refArr[k], refOff[k], refCore[k] by member index k.
   const refArr: (Float32Array | Float64Array | null)[] = [];
   let refOff = new Int32Array(64);
@@ -1173,7 +1759,6 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     const k0 = memStart[f];
     const k1 = memStart[f + 1];
     if (refOff.length < k1) {
-      // Keep the views already resolved this route month (the other Feira of the route).
       const n = Math.max(k1, refOff.length * 2);
       const o = new Int32Array(n);
       o.set(refOff);
@@ -1211,10 +1796,16 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     a[i] = v > 0 ? v : 0;
   }
 
-  /** Goods Feira `e` can export (members' store above NET_KEEP_MONTHS of their own use). */
-  /** Per-member exportable amount of the last surplus(e, g) call (ship reuses it: same e, g, no move between). */
+  /** Per-member exportable amount of the last surplus(e, g) call on a cluster (shipOut reuses it). */
   let surV = new Float64Array(64);
-  function surplus(e: number, g: number, rs: Map<number, NetRealm>): number {
+  /** What origin e (the cycle's S: useS is its use) can export of g now. */
+  function surplus(e: number, g: number): number {
+    if (seatKind[e] !== 0) {
+      const a = seatArr(e);
+      if (!a) return 0;
+      const v = a[seatOff + g] - NET_KEEP_MONTHS * useS[g];
+      return v > 0 ? v : 0;
+    }
     let s = 0;
     ensureRefs(e);
     const k0 = memStart[e];
@@ -1231,110 +1822,293 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     }
     return s;
   }
-
-  function ship(e: number, i: number, g: number, q: number, rs: Map<number, NetRealm>): number {
+  /** Take q of g out of origin e (right after surplus(e, g)); returns what left. */
+  function shipOut(e: number, g: number, q: number): number {
+    if (seatKind[e] !== 0) {
+      const a = seatArr(e);
+      if (!a) return 0;
+      const i = seatOff + g;
+      const v = a[i];
+      const t = q < v ? q : v > 0 ? v : 0;
+      if (t <= 0) return 0;
+      a[i] = v - t;
+      return t;
+    }
     let left = q;
     const k0 = memStart[e];
     for (let k = k0; k < memStart[e + 1] && left > 1e-6; k++) {
       const r = memR[k];
       if (!r || r.feira !== e) continue;
-      // Members' stores do not change between surplus() and here (exports leave Feira e, imports land in i ≠ e).
       const v = surV[k - k0];
       if (v <= 0) continue;
       const t = v < left ? v : left;
       moveK(k, r, g, -t);
       left -= t;
     }
-    const sent = q - left;
-    if (sent <= 0) return 0;
+    return q - left;
+  }
+  /** Deliver q of g into Feira i: a seat's celeiro, or spread over a cluster by population (hub gets the rest). */
+  function shipIn(i: number, g: number, q: number): void {
+    if (seatKind[i] !== 0) {
+      const a = seatArr(i);
+      if (!a) {
+        host.move(hubP[i], g, q);
+        return;
+      }
+      const x = seatOff + g;
+      const v = a[x] + q;
+      a[x] = v > 0 ? v : 0;
+      return;
+    }
     ensureRefs(i);
-    // Spread over the importing Feira by population (hub gets the rest).
     let given = 0;
     const tot = fPop[i];
     for (let k = memStart[i]; k < memStart[i + 1]; k++) {
       const r = memR[k];
       if (!r || r.feira !== i || r.id === hubP[i] || tot <= 0) continue;
-      const share = (sent * r.pop) / tot;
+      const share = (q * r.pop) / tot;
       moveK(k, r, g, share);
       given += share;
     }
-    host.move(hubP[i], g, sent - given);
-    return sent;
+    host.move(hubP[i], g, q - given);
   }
 
-  function routeMonth(k: number, day: number, rs: Map<number, NetRealm>): void {
-    const a = rA[k];
-    const b = rB[k];
-    rQty[k] = 0;
-    rGood[k] = -1;
-    rFlows[k] = 0;
-    const war = host.atWar(hubP[a], hubP[b]);
-    if (war) {
-      if (!rBlocked[k]) {
-        rBlocked[k] = 1;
-        events.push({ type: "routeClosed", a: hubP[a], b: hubP[b], day, lon: (fLon[a] + fLon[b]) * 0.5, lat: (fLat[a] + fLat[b]) * 0.5 });
-      }
-      return;
+  /** Book one organic flow along the traced path (tolls, transit tax, volumes, tariff). */
+  function bookFlow(S: number, D: number, g: number, sent: number, slotIdx: number): void {
+    const oS = hubP[S];
+    const oD = hubP[D];
+    const pS = price[S * G + g];
+    const value = sent * pS;
+    impCur[D * G + g] += sent;
+    expCur[S * G + g] += sent;
+    origCur[S] += sent;
+    destCur[D] += sent;
+    for (let i = 0; i < pathLen; i++) {
+      const e = pathE[i];
+      eUsed[e] += sent;
+      eVolCur[e] += sent;
     }
-    rBlocked[k] = 0;
-    const popMin = fPop[a] < fPop[b] ? fPop[a] : fPop[b];
-    let capLeft = 15 + popMin * 0.003;
-    const fr0 = 0.1 + rKm[k] / 3000;
-    let best = 0;
-    for (let dir = 0; dir < 2; dir++) {
-      const e = dir === 0 ? a : b;
-      const i = dir === 0 ? b : a;
-      const imp = rs.get(hubP[i]);
-      const cross = hubP[e] !== hubP[i];
-      const tariff = cross && imp ? imp.tariff / 100 : 0;
-      const eo = e * G;
-      const io = i * G;
-      for (let g = 0; g < G; g++) {
-        const pe = price[eo + g];
-        gap[g] = pe > 0 ? (price[io + g] - pe * (1 + fr0 + tariff)) / pe : 0;
+    for (let i = 1; i < pathLen; i++) {
+      const X = pathN[i];
+      const oX = hubP[X];
+      thrCur[X] += sent;
+      stats.transitMonth += sent;
+      if (oX !== oS && oX !== oD) {
+        const t = value * TOLL_PCT;
+        if (host.bookToll) host.bookToll(oX, t);
+        tollCur[X] += t;
+        stats.tollsMonth += t;
       }
-      for (let pass = 0; pass < NET_PICKS && capLeft > 0.05; pass++) {
-        let g = -1;
-        let gv = 0;
-        for (let x = 0; x < G; x++)
-          if (gap[x] > gv) {
-            gv = gap[x];
-            g = x;
-          }
-        if (g < 0) break;
-        gap[g] = 0;
-        let q = capLeft * (gv < 0.6 ? gv / 0.6 : 1) * NET_SHARE;
-        // q only shrinks below: a pick too small already skips the members' scan.
-        if (q < 0.05) continue;
-        const s = surplus(e, g, rs);
-        if (q > s) q = s;
-        if (q < 0.05) continue;
-        const sent = ship(e, i, g, q, rs);
-        if (sent <= 0) continue;
-        capLeft -= sent;
-        impCur[io + g] += sent;
-        expCur[eo + g] += sent;
-        stats.flowsMonth++;
-        stats.volumeMonth += sent;
-        rFlows[k]++;
-        rQty[k] += sent;
-        if (sent > best) {
-          best = sent;
-          rGood[k] = g;
-          rDir[k] = dir === 0 ? 1 : -1;
-        }
-        if (tariff > 0 && imp) {
-          const t = sent * price[eo + g] * tariff;
-          imp.comCur += t;
-          stats.tariffMonth += t;
+      if (host.bookTransitTax && value > 0) {
+        host.bookTransitTax(oX, g, value);
+        const rate = host.transitTaxRate ? host.transitTaxRate(oX, g) : 0;
+        if (rate > 0) {
+          tollCur[X] += value * rate;
+          stats.tollsMonth += value * rate;
         }
       }
+    }
+    if (pathLen > 1) stats.multiMonth++;
+    if (oD !== oS) {
+      const imp = byId.get(oD);
+      if (imp && imp.tariff > 0) {
+        const t = value * (imp.tariff / 100);
+        imp.comCur += t;
+        stats.tariffMonth += t;
+      }
+    }
+    stats.flowsMonth++;
+    stats.volumeMonth += sent;
+    const k = S * P + slotIdx;
+    flD[k] = D;
+    flG[k] = g;
+    flQ[k] = sent;
+    flMode[k] = pathLen > 0 ? eMode[pathE[pathLen - 1]] : 0;
+    flHops[k] = pathLen;
+  }
+
+  /** One origin's monthly cycle (spec §4): prices, variety, then multi-hop picks down the price gaps. */
+  function nodeCycle(S: number): void {
+    feiraMonth(S);
+    const fk = S * P;
+    for (let i = 0; i < P; i++) flQ[fk + i] = 0;
+    if (nE === 0 || adjStart[S + 1] === adjStart[S]) return;
+    // Goods S may sell at all (a seat: above the keep; a cluster: any stock — members are checked per pick).
+    let ns = 0;
+    const seat = seatKind[S] !== 0;
+    for (let g = 0; g < G; g++) if (seat ? stkS[g] - NET_KEEP_MONTHS * useS[g] >= 0.05 : stkS[g] >= 0.05) sellG[ns++] = g;
+    if (ns === 0) return;
+    ensureRow(S);
+    const ekmR = rowEkm[S]!;
+    const prevR = rowPrev[S]!;
+    const destR = rowDest[S]!;
+    const nd0 = rowNDest[S];
+    const oS = hubP[S];
+    const so = S * G;
+    let nd = 0;
+    for (let i = 0; i < nd0 && nd < MAX_DEST; i++) {
+      const D = destR[i];
+      const oD = hubP[D];
+      if (oD !== oS && host.atWar(oS, oD)) continue;
+      if (!tracePath(prevR, S, D)) continue;
+      let nf = 0;
+      for (let j = 1; j < pathLen; j++) {
+        const o = hubP[pathN[j]];
+        if (o !== oS && o !== oD) nf++;
+      }
+      cD[nd] = D;
+      cOk[nd] = pathWarOk(oS, oD) ? 1 : 0;
+      const imp = oD !== oS ? byId.get(oD) : undefined;
+      const fr = 0.1 + ekmR[D] / 3000 + TOLL_PCT * nf + (imp ? imp.tariff / 100 : 0);
+      const dO = D * G;
+      const go = nd * ns;
+      for (let x = 0; x < ns; x++) {
+        const g = sellG[x];
+        const pS = price[so + g];
+        gapM[go + x] = pS > 0 ? (price[dO + g] - pS * (1 + fr)) / pS : 0;
+      }
+      nd++;
+    }
+    if (nd === 0) return;
+    const tot = nd * ns;
+    let capLeft = merchCap[S];
+    let picks = 0;
+    let altDone = false;
+    for (let it = 0; it < P * 3 && picks < P && capLeft > 0.05; it++) {
+      let bi = -1;
+      let bv = 0;
+      for (let x = 0; x < tot; x++)
+        if (gapM[x] > bv) {
+          bv = gapM[x];
+          bi = x;
+        }
+      if (bi < 0) break;
+      gapM[bi] = 0;
+      const d = (bi / ns) | 0;
+      const g = sellG[bi - d * ns];
+      let q = capLeft * (bv < 0.6 ? bv / 0.6 : 1) * NET_SHARE;
+      if (q < 0.05) break;
+      const s = surplus(S, g);
+      if (s < 0.05) {
+        const col = bi - d * ns;
+        for (let dd = 0; dd < nd; dd++) gapM[dd * ns + col] = 0;
+        continue;
+      }
+      if (q > s) q = s;
+      const D = cD[d];
+      const oD = hubP[D];
+      let usable = false;
+      let slack = 0;
+      if (cOk[d] && tracePath(prevR, S, D)) {
+        usable = true;
+        slack = pathSlack();
+      }
+      if (!usable || (slack < 0.5 * q && slackBusy)) {
+        // Congestion or war on the cached path: one temporary search per cycle (not cached).
+        if (!altDone) {
+          altDone = true;
+          computeAlt(S);
+        }
+        if (tmpEkm[D] >= 0 && tracePath(tmpPrev, S, D) && pathWarOk(oS, oD)) {
+          const s2 = pathSlack();
+          if (!usable || s2 > slack) {
+            usable = true;
+            slack = s2;
+          } else tracePath(prevR, S, D);
+        } else if (usable) tracePath(prevR, S, D);
+      }
+      if (!usable) {
+        for (let x = 0; x < ns; x++) gapM[d * ns + x] = 0;
+        continue;
+      }
+      if (q > slack) q = slack;
+      if (q < 0.05) continue;
+      const sent = shipOut(S, g, q);
+      if (sent <= 0) continue;
+      shipIn(D, g, sent);
+      bookFlow(S, D, g, sent, picks);
+      picks++;
+      capLeft -= sent;
     }
   }
 
   let accFlows = 0;
   let accVol = 0;
   let accTar = 0;
+  let accMulti = 0;
+  let accTransit = 0;
+  let accTolls = 0;
+  let accHubs = 0;
+
+  function closeMonth(day: number): void {
+    for (let f = 1; f <= count; f++) {
+      thrLast[f] = thrCur[f];
+      origLast[f] = origCur[f];
+      destLast[f] = destCur[f];
+      tollLast[f] = tollCur[f];
+      thrCur[f] = 0;
+      origCur[f] = 0;
+      destCur[f] = 0;
+      tollCur[f] = 0;
+      hubScore[f] = thrLast[f] + 0.5 * (origLast[f] + destLast[f]);
+    }
+    let closed = 0;
+    for (let e = 0; e < nE; e++) {
+      eVolLast[e] = eVolCur[e];
+      eVolCur[e] = 0;
+      if (!eOpen[e]) closed++;
+    }
+    assignHubTiers(count, hubScore, thrLast, hubTier, hubOrder);
+    let hubs = 0;
+    for (let f = 1; f <= count; f++) {
+      const t = hubTier[f];
+      if (t > 0) hubs++;
+      if (t > hubMax[f]) {
+        hubMax[f] = t;
+        events.push({ type: "feiraHub", polityId: hubP[f], feira: f, hubTier: t as 1 | 2, day, lon: fLon[f], lat: fLat[f] });
+      }
+    }
+    accFlows = stats.flowsMonth;
+    accVol = stats.volumeMonth;
+    accTar = stats.tariffMonth;
+    accMulti = stats.multiMonth;
+    accTransit = stats.transitMonth;
+    accTolls = stats.tollsMonth;
+    accHubs = hubs;
+    stats.flowsMonth = 0;
+    stats.volumeMonth = 0;
+    stats.tariffMonth = 0;
+    stats.multiMonth = 0;
+    stats.transitMonth = 0;
+    stats.tollsMonth = 0;
+    stats.routes = nE;
+    stats.blocked = closed;
+    teiaVer++;
+  }
+
+  /** Member index of realm p in cluster f, −1 = not a member. */
+  function memberIdx(f: number, p: PolityId): number {
+    for (let k = memStart[f]; k < memStart[f + 1]; k++) if (mem[k] === p) return k;
+    return -1;
+  }
+  const useTmp = new Float64Array(G);
+  const valid = (f: number) => f > 0 && f <= count;
+
+  /** pathKm / pathNodes core: traces a → b into pathE / pathN; false when there is no usable path. */
+  function tracePublic(a: number, b: number): boolean {
+    if (!valid(a) || !valid(b)) return false;
+    if (a === b) {
+      pathLen = 0;
+      pathN[0] = a;
+      return true;
+    }
+    ensureRow(a);
+    const ek = rowEkm[a]!;
+    if (ek[b] < 0) return false;
+    if (!tracePath(rowPrev[a]!, a, b)) return false;
+    return pathWarOk(hubP[a], hubP[b]);
+  }
+
   const api = {
     stats,
     get count() {
@@ -1356,37 +2130,66 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       const slot = day % ECON_CYCLE_DAYS;
       if (dirty && slot === 0) rebuild();
       if (count === 0) return;
-      const rs = byId;
-      for (let f = 1 + ((slot + ECON_CYCLE_DAYS - 1) % ECON_CYCLE_DAYS); f <= count; f += ECON_CYCLE_DAYS) feiraMonth(f, rs);
-      // Store views resolve lazily (first pick that reads a Feira) and stay valid for the whole day's
-      // routes: nothing outside the net changes a store's tier, capital or backing array between them.
+      if (rowSize !== count) deriveMaps();
+      // Store views resolve lazily (first read of a cluster) and stay valid for the whole day.
       refStamp++;
-      for (let k = slot; k < nRoutes; k += ECON_CYCLE_DAYS) routeMonth(k, day, rs);
-      if (slot === ECON_CYCLE_DAYS - 1) {
-        let fl = 0;
-        let bl = 0;
-        for (let k = 0; k < nRoutes; k++) {
-          fl += rFlows[k];
-          bl += rBlocked[k];
-        }
-        accFlows = fl;
-        accVol = stats.volumeMonth;
-        accTar = stats.tariffMonth;
-        stats.volumeMonth = 0;
-        stats.tariffMonth = 0;
-        stats.flowsMonth = 0;
-        stats.routes = nRoutes;
-        stats.blocked = bl;
-      }
+      if (slot === 0) refreshEdges(day);
+      for (let f = 1 + ((slot + ECON_CYCLE_DAYS - 1) % ECON_CYCLE_DAYS); f <= count; f += ECON_CYCLE_DAYS) nodeCycle(f);
+      if (slot === ECON_CYCLE_DAYS - 1) closeMonth(day);
     },
-    /** Last full month: flows, volume (units), tariffs collected. */
-    lastMonth: () => ({ flows: accFlows, volume: accVol, tariffs: accTar, routes: nRoutes, blocked: stats.blocked }),
+    /** Last full month: flows, volume (units), tariffs; M5 Teia: nodes, edges, closed, multi-hop flows, transit units, tolls, hubs. */
+    lastMonth: () => ({
+      flows: accFlows,
+      volume: accVol,
+      tariffs: accTar,
+      routes: nE,
+      blocked: stats.blocked,
+      nodes: count,
+      edges: nE,
+      closed: stats.blocked,
+      multiHop: accMulti,
+      transit: accTransit,
+      tolls: accTolls,
+      hubs: accHubs,
+    }),
     feiraOfRealm: (r: NetRealm) => r.feira,
     hubOf: (f: number) => hubP[f],
     color: (f: number) => FEIRA_PALETTE[fnvWord(FNV_OFFSET, hubSid[f] >>> 0) % FEIRA_PALETTE.length],
     view(f: number): FeiraView | null {
-      if (f <= 0 || f > count) return null;
+      if (!valid(f)) return null;
       const o = f * G;
+      const stock = new Float32Array(G);
+      const sur = new Float32Array(G);
+      nodeUseInto(f, useTmp);
+      if (seatKind[f] === 0) {
+        for (let k = memStart[f]; k < memStart[f + 1]; k++) {
+          const r = memR[k];
+          if (!r || r.feira !== f) continue;
+          for (let g = 0; g < G; g++) {
+            const v = host.available(r.id, g);
+            stock[g] += v > 0 ? v : 0;
+            const s = v - NET_KEEP_MONTHS * r.cons[g];
+            if (s > 0) sur[g] += s;
+          }
+        }
+      } else {
+        const a = seatArr(f);
+        if (a)
+          for (let g = 0; g < G; g++) {
+            const v = a[seatOff + g];
+            stock[g] = v > 0 ? v : 0;
+            const s = v - NET_KEEP_MONTHS * useTmp[g];
+            sur[g] = s > 0 ? s : 0;
+          }
+      }
+      const links: number[] = [];
+      if (rowSize === count)
+        for (let x = adjStart[f]; x < adjStart[f + 1]; x++) {
+          const e = adjEdge[x];
+          if (eOpen[e]) links.push(eA[e] === f ? eB[e] : eA[e]);
+        }
+      const polities: number[] = [];
+      for (let k = memStart[f]; k < memStart[f + 1]; k++) polities.push(mem[k]);
       return {
         id: f,
         name: names[f],
@@ -1394,37 +2197,205 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
         lon: fLon[f],
         lat: fLat[f],
         polityId: hubP[f],
-        members: memStart[f + 1] - memStart[f],
+        members: seatKind[f] === 0 ? memStart[f + 1] - memStart[f] : sidStart[f + 1] - sidStart[f],
         color: FEIRA_PALETTE[fnvWord(FNV_OFFSET, hubSid[f] >>> 0) % FEIRA_PALETTE.length],
         price: price.slice(o, o + G),
         supply: supV.slice(o, o + G),
         demand: demV.slice(o, o + G),
+        seat: SEAT_NAME[seatKind[f]] ?? "regiao",
+        memberPolities: polities,
+        stock,
+        surplus: sur,
+        throughput: thrLast[f],
+        originVol: origLast[f],
+        destVol: destLast[f],
+        tollIncome: tollLast[f],
+        links,
+        hubTier: (hubTier[f] > 2 ? 2 : hubTier[f]) as 0 | 1 | 2,
+        variety: variety[f],
+        merchantCap: merchCap[f],
       };
     },
-    /** Feiras whose hubs are joined by a route to `f`. */
+    // ---- M5 Teia contract (docs/M5-TEIA-SPEC.md §2.5) ----
+    /** Bumped whenever nodes, edges, open flags or monthly volumes change (view cache key). */
+    webVersion(): number {
+      return teiaVer;
+    },
+    /** The realm's own Feiras (owner = p), capital Feira first. */
+    feirasOfRealm(p: PolityId, out: number[]): number[] {
+      out.length = 0;
+      if (rowSize !== count) deriveMaps();
+      const l = ownNodes.get(p);
+      if (l) for (const f of l) out.push(f);
+      return out;
+    },
+    /** The Feira a realm trades in (member; cluster Feiras of far realms included), 0 = none. */
+    feiraOfPolity(p: PolityId): number {
+      return byId.get(p)?.feira ?? 0;
+    },
+    /** Feira whose seat (hub) is this settlement, 0 = none. */
+    nodeBySeat(sid: SettlementId): number {
+      if (rowSize !== count) deriveMaps();
+      const f = seatNode.get(sid);
+      if (f) return f;
+      for (let x = 1; x <= count; x++) if (hubSid[x] === sid) return x;
+      return 0;
+    },
+    /** Feira a town belongs to (its nearest own seat for full-detail realms), 0 = unknown (use the realm's capital Feira). */
+    nodeOfSettlement(sid: SettlementId): number {
+      if (rowSize !== count) deriveMaps();
+      return nodeOfSid.get(sid) ?? 0;
+    },
+    seatOf: (f: number) => (valid(f) ? hubSid[f] : -1),
+    /** Realm that owns (collects the tolls of) Feira f. */
+    ownerOf: (f: number) => (valid(f) ? hubP[f] : 0),
+    nameOf: (f: number) => (valid(f) ? names[f] : ""),
+    lonOf: (f: number) => (valid(f) ? fLon[f] : 0),
+    latOf: (f: number) => (valid(f) ? fLat[f] : 0),
+    /** Effective web km (freight.ts) of the cheapest open path a → b; 0 when a === b; −1 = no path (or war on it). */
+    pathKm(a: number, b: number): number {
+      if (!tracePublic(a, b)) return -1;
+      return a === b ? 0 : rowEkm[a]![b];
+    },
+    /** Feira ids of that path, origin first ([] = none). */
+    pathNodes(a: number, b: number, out: number[]): number[] {
+      out.length = 0;
+      if (!tracePublic(a, b)) return out;
+      for (let i = 0; i <= pathLen; i++) out.push(pathN[i]);
+      return out;
+    },
+    /** What realm p's store in Feira f can give of good g above `keepMonths` of its use. */
+    nodeSurplus(f: number, p: PolityId, g: number, keepMonths: number): number {
+      if (valid(f) && seatKind[f] !== 0) {
+        if (hubP[f] !== p) return 0;
+        const a = seatArr(f);
+        if (!a) return 0;
+        nodeUseInto(f, useTmp);
+        const v = a[seatOff + g] - keepMonths * useTmp[g];
+        return v > 0 ? v : 0;
+      }
+      if (valid(f) && memberIdx(f, p) < 0) return 0;
+      const r = byId.get(p);
+      const v = host.available(p, g) - keepMonths * (r ? r.cons[g] : 0);
+      return v > 0 ? v : 0;
+    },
+    /** Take up to qty of g from realm p's store in Feira f; returns what was taken. */
+    nodeTake(f: number, p: PolityId, g: number, qty: number): number {
+      if (!(qty > 0)) return 0;
+      if (valid(f) && seatKind[f] !== 0) {
+        if (hubP[f] !== p) return 0;
+        const a = seatArr(f);
+        if (!a) return 0;
+        const i = seatOff + g;
+        const v = a[i];
+        const q = qty < v ? qty : v > 0 ? v : 0;
+        if (q > 0) {
+          a[i] = v - q;
+          expCur[f * G + g] += q;
+        }
+        return q;
+      }
+      const have = host.available(p, g);
+      const q = qty < have ? qty : have > 0 ? have : 0;
+      if (q > 0) {
+        host.move(p, g, -q);
+        if (valid(f)) expCur[f * G + g] += q;
+      }
+      return q;
+    },
+    /** Put qty of g into realm p's store in Feira f (+ the Feira's supply accounting). */
+    nodeGive(f: number, p: PolityId, g: number, qty: number): void {
+      if (!(qty > 0)) return;
+      if (valid(f) && seatKind[f] !== 0 && hubP[f] === p) {
+        const a = seatArr(f);
+        if (a) {
+          const i = seatOff + g;
+          const v = a[i] + qty;
+          a[i] = v > 0 ? v : 0;
+        } else host.move(p, g, qty);
+      } else host.move(p, g, qty);
+      if (valid(f)) impCur[f * G + g] += qty;
+    },
+    /** A Rota da Coroa moved qty along a → b: edges' volume and used capacity, transit of the middle Feiras (no toll). */
+    noteRouteFlow(a: number, b: number, qty: number): void {
+      if (!(qty > 0) || a === b || !tracePublic(a, b)) return;
+      for (let i = 0; i < pathLen; i++) {
+        const e = pathE[i];
+        eUsed[e] += qty;
+        eVolCur[e] += qty;
+      }
+      for (let i = 1; i < pathLen; i++) {
+        thrCur[pathN[i]] += qty;
+        stats.transitMonth += qty;
+      }
+      origCur[a] += qty;
+      destCur[b] += qty;
+    },
+    /** The web for the map mode Teia / UI previews, or null when unchanged for this viewer. */
+    teiaView(viewer: PolityId, force = false): TeiaView | null {
+      if (!force && teiaVer === sentVer && viewer === sentViewer) return null;
+      if (count > 0 && rowSize !== count) deriveMaps();
+      sentVer = teiaVer;
+      sentViewer = viewer;
+      const nodes: TeiaNodeView[] = [];
+      for (let f = 1; f <= count; f++) {
+        const polities: number[] = [];
+        for (let k = memStart[f]; k < memStart[f + 1]; k++) polities.push(mem[k]);
+        nodes.push({
+          id: f,
+          seatSettlementId: hubSid[f],
+          name: names[f],
+          lon: fLon[f],
+          lat: fLat[f],
+          polityId: hubP[f],
+          color: FEIRA_PALETTE[fnvWord(FNV_OFFSET, hubSid[f] >>> 0) % FEIRA_PALETTE.length],
+          seat: SEAT_NAME[seatKind[f]] ?? "regiao",
+          hubTier: (hubTier[f] > 2 ? 2 : hubTier[f]) as 0 | 1 | 2,
+          throughput: thrLast[f],
+          volume: thrLast[f] + origLast[f] + destLast[f],
+          tollIncome: tollLast[f],
+          memberPolities: polities,
+        });
+      }
+      const edges: TeiaEdgeView[] = [];
+      for (let e = 0; e < nE; e++)
+        edges.push({ a: eA[e], b: eB[e], mode: MODE_NAME[eMode[e]] ?? "terra", km: eKm[e], cap: eCap[e], volume: eVolLast[e], open: eOpen[e] === 1 });
+      const ownIds = api.feirasOfRealm(viewer, []);
+      const ownKm = new Float32Array(ownIds.length * count);
+      for (let i = 0; i < ownIds.length; i++)
+        for (let j = 1; j <= count; j++) ownKm[i * count + (j - 1)] = api.pathKm(ownIds[i], j);
+      return { version: teiaVer, nodes, edges, ownIds, ownKm };
+    },
+    /** Feiras joined by an edge to `f`. */
     neighbours(f: number, out: number[]): number[] {
       out.length = 0;
-      for (let k = 0; k < nRoutes; k++) {
-        if (rA[k] === f) out.push(rB[k]);
-        else if (rB[k] === f) out.push(rA[k]);
+      if (!valid(f)) return out;
+      if (rowSize !== count) deriveMaps();
+      for (let x = adjStart[f]; x < adjStart[f + 1]; x++) {
+        const e = adjEdge[x];
+        out.push(eA[e] === f ? eB[e] : eA[e]);
       }
       return out;
     },
+    /** Organic flows of the last cycles, origin → destination, strongest first, then closed edges (≤ 200). */
     flows(): TradeFlowView[] {
       const idx: number[] = [];
-      for (let k = 0; k < nRoutes; k++) if (rQty[k] > 0 || rBlocked[k]) idx.push(k);
-      idx.sort((x, y) => rQty[y] - rQty[x] || x - y);
+      for (let k = P; k < (count + 1) * P; k++) if (flQ[k] > 0) idx.push(k);
+      idx.sort((x, y) => flQ[y] - flQ[x] || x - y);
       const out: TradeFlowView[] = [];
       for (let j = 0; j < idx.length && out.length < NET_MAX_VIEWS; j++) {
         const k = idx[j];
-        const fwd = rDir[k] >= 0;
-        const e = fwd ? rA[k] : rB[k];
-        const i = fwd ? rB[k] : rA[k];
-        out.push({ fromLon: fLon[e], fromLat: fLat[e], toLon: fLon[i], toLat: fLat[i], good: rGood[k] < 0 ? 0 : rGood[k], qty: rQty[k], kind: rKm[k] > NET_LAND_KM ? "mar" : "terra", blocked: rBlocked[k] === 1 });
+        const S = (k / P) | 0;
+        const D = flD[k];
+        if (!valid(D)) continue;
+        out.push({ fromLon: fLon[S], fromLat: fLat[S], toLon: fLon[D], toLat: fLat[D], good: flG[k], qty: flQ[k], kind: MODE_NAME[flMode[k]] ?? "terra", blocked: false });
       }
+      for (let e = 0; e < nE && out.length < NET_MAX_VIEWS; e++)
+        if (!eOpen[e]) out.push({ fromLon: fLon[eA[e]], fromLat: fLat[eA[e]], toLon: fLon[eB[e]], toLat: fLat[eB[e]], good: 0, qty: 0, kind: MODE_NAME[eMode[e]] ?? "terra", blocked: true });
       return out;
     },
     save(w: StateWriter): void {
+      // Legacy layout (M4): nodes, members, prices; the legacy route block is written empty.
       w.i32(count);
       w.u8(dirty ? 1 : 0);
       w.array(hubP);
@@ -1437,14 +2408,43 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       w.i32(mem.length);
       w.array(mem);
       for (const a of [price, supV, demV, impCur, expCur]) w.array(a);
-      w.i32(nRoutes);
-      for (const a of [rA, rB, rKm, rGood, rQty, rDir, rBlocked, rFlows]) w.array(a);
+      w.i32(0);
+      for (const a of [new Int32Array(0), new Int32Array(0), new Float32Array(0), new Int32Array(0), new Float32Array(0), new Int32Array(0), new Uint8Array(0), new Uint8Array(0)]) w.array(a);
       w.i32(accFlows);
       w.f64(accVol);
       w.f64(accTar);
       w.f64(stats.volumeMonth);
       w.f64(stats.tariffMonth);
       w.i32(stats.blocked);
+      // M5 Teia tail (saveTail.ts): magic, layout version 1, then the web.
+      w.i32(TEIA_TAIL_MAGIC);
+      w.u8(1);
+      w.array(seatKind);
+      w.array(storeSlot);
+      w.array(popShare);
+      w.array(sidStart);
+      w.i32(sids.length);
+      w.array(sids);
+      for (const a of [thrCur, thrLast, origCur, origLast, destCur, destLast, tollCur, tollLast]) w.array(a);
+      w.array(hubTier);
+      w.array(hubMax);
+      w.array(variety);
+      w.array(merchCap);
+      w.array(flD);
+      w.array(flG);
+      w.array(flQ);
+      w.array(flMode);
+      w.array(flHops);
+      w.i32(nE);
+      for (const a of [eA, eB, eKm, eEkm, eMode, eCap, eOpen, eUsed, eVolCur, eVolLast]) w.array(a);
+      w.i32(stats.flowsMonth);
+      w.i32(stats.multiMonth);
+      w.f64(stats.transitMonth);
+      w.f64(stats.tollsMonth);
+      w.i32(accMulti);
+      w.f64(accTransit);
+      w.f64(accTolls);
+      w.i32(accHubs);
     },
     load(r: StateReader, realms: readonly NetRealm[]): void {
       count = r.i32();
@@ -1468,36 +2468,79 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       impCur = new Float32Array(n1 * G);
       expCur = new Float32Array(n1 * G);
       for (const a of [price, supV, demV, impCur, expCur]) r.arrayInto(a);
-      nRoutes = r.i32();
-      rA = new Int32Array(nRoutes);
-      rB = new Int32Array(nRoutes);
-      rKm = new Float32Array(nRoutes);
-      rGood = new Int32Array(nRoutes);
-      rQty = new Float32Array(nRoutes);
-      rDir = new Int32Array(nRoutes);
-      rBlocked = new Uint8Array(nRoutes);
-      rFlows = new Uint8Array(nRoutes);
-      for (const a of [rA, rB, rKm, rGood, rQty, rDir, rBlocked, rFlows]) r.arrayInto(a);
+      // Legacy M4 route block: read and dropped (the web replaces it).
+      const nRoutes = r.i32();
+      for (const a of [new Int32Array(nRoutes), new Int32Array(nRoutes), new Float32Array(nRoutes), new Int32Array(nRoutes), new Float32Array(nRoutes), new Int32Array(nRoutes), new Uint8Array(nRoutes), new Uint8Array(nRoutes)]) r.arrayInto(a);
       accFlows = r.i32();
       accVol = r.f64();
       accTar = r.f64();
       stats.volumeMonth = r.f64();
       stats.tariffMonth = r.f64();
       stats.blocked = r.i32();
-      stats.routes = nRoutes;
-      // Realm → Feira links are derived from the member lists.
+      allocNodes(count);
+      sidStart = new Int32Array(count + 2);
+      sids = new Int32Array(0);
+      allocEdges(0);
+      stats.flowsMonth = 0;
+      stats.multiMonth = 0;
+      stats.transitMonth = 0;
+      stats.tollsMonth = 0;
+      accMulti = 0;
+      accTransit = 0;
+      accTolls = 0;
+      accHubs = 0;
+      // M5 Teia tail: absent (pre-Teia save) or v0 (skeleton) → rebuild the web on the next slot 0.
+      let tail = false;
+      if (readerRemaining(r) > 0) {
+        if (r.i32() !== TEIA_TAIL_MAGIC) throw new Error("economy: bad Teia tail");
+        const ver = r.u8();
+        if (ver >= 1) {
+          tail = true;
+          r.arrayInto(seatKind);
+          r.arrayInto(storeSlot);
+          r.arrayInto(popShare);
+          r.arrayInto(sidStart);
+          sids = new Int32Array(r.i32());
+          r.arrayInto(sids);
+          for (const a of [thrCur, thrLast, origCur, origLast, destCur, destLast, tollCur, tollLast]) r.arrayInto(a);
+          r.arrayInto(hubTier);
+          r.arrayInto(hubMax);
+          r.arrayInto(variety);
+          r.arrayInto(merchCap);
+          r.arrayInto(flD);
+          r.arrayInto(flG);
+          r.arrayInto(flQ);
+          r.arrayInto(flMode);
+          r.arrayInto(flHops);
+          allocEdges(r.i32());
+          for (const a of [eA, eB, eKm, eEkm, eMode, eCap, eOpen, eUsed, eVolCur, eVolLast]) r.arrayInto(a);
+          stats.flowsMonth = r.i32();
+          stats.multiMonth = r.i32();
+          stats.transitMonth = r.f64();
+          stats.tollsMonth = r.f64();
+          accMulti = r.i32();
+          accTransit = r.f64();
+          accTolls = r.f64();
+          accHubs = r.i32();
+        }
+      }
+      if (!tail) dirty = true;
+      stats.routes = nE;
+      // Realm → Feira links are derived from the member lists; graph lookups from the edges.
       relink(realms);
+      deriveMaps();
     },
     checksum(h: number): number {
       h = fnvWord(h, count);
-      h = fnvWord(h, nRoutes);
+      h = fnvWord(h, nE);
       for (let f = 1; f <= count; f++) {
         let s = 0;
         for (let g = 0; g < G; g++) s += price[f * G + g] * (g + 1);
         h = fnvWord(h, Math.round(s * 64) >>> 0);
         h = fnvWord(h, hubP[f] >>> 0);
+        h = fnvWord(h, Math.round((thrCur[f] + thrLast[f]) * 16) >>> 0);
       }
-      for (let k = 0; k < nRoutes; k++) h = fnvWord(h, (Math.round(rQty[k] * 16) + rBlocked[k] * 7919) >>> 0);
+      for (let e = 0; e < nE; e++) h = fnvWord(h, (Math.round((eVolCur[e] + eVolLast[e]) * 16) + eOpen[e] * 7919) >>> 0);
       return h >>> 0;
     },
   };

@@ -705,9 +705,17 @@ export class WarEngine {
     return s;
   }
 
+  /**
+   * Below this many men a soldier host is gone: DEAD_MEN, but at most half its full strength, so a
+   * small host (Guerreiros da Tribo, 80 men) is not wiped the day it musters.
+   */
+  private deadMen(s: number): number {
+    return Math.min(DEAD_MEN, Math.max(1, 0.5 * this.S.menMax[s]));
+  }
+
   private kill(s: number): void {
     const S = this.S;
-    if (this.lumeHooks && S.kind[s] === 0) this.lumeHooks.armyGone(S.id[s], this.lastDay, S.men[s] < DEAD_MEN);
+    if (this.lumeHooks && S.kind[s] === 0) this.lumeHooks.armyGone(S.id[s], this.lastDay, S.men[s] < this.deadMen(s));
     S.used[s] = 0;
     this.quietMen[s] = NaN;
     S.units.delete(S.id[s]);
@@ -857,18 +865,31 @@ export class WarEngine {
   // Routes
   // ===========================================================================================
 
-  /** Build waypoints from a refined cell path (string-pulled), first = (lon0, lat0), last = (lon1, lat1). */
-  private waypoints(cells: number[], lon0: number, lat0: number, lon1: number, lat1: number, closeAtGoal: boolean): { px: number[]; py: number[] } {
-    const keep = this.planner.pull(cells);
+  /**
+   * Build waypoints from a refined cell path (string-pulled), first = (lon0, lat0), last = (lon1, lat1).
+   * `blocked`: cells a pulled leg may not cut through (closed borders).
+   */
+  private waypoints(cells: number[], lon0: number, lat0: number, lon1: number, lat1: number, closeAtGoal: boolean, blocked?: (cell: number) => boolean): { px: number[]; py: number[] } {
+    const keep = this.planner.pull(cells, blocked);
+    const P = this.planner;
     const px: number[] = [lon0];
     const py: number[] = [lat0];
+    const push = (lon: number, lat: number) => {
+      px.push(px[px.length - 1] + wrapDLon(lon - px[px.length - 1]));
+      py.push(lat);
+    };
     for (let i = 1; i < keep.length; i++) {
       const c = cells[keep[i]];
       const last = i === keep.length - 1;
       const lon = last && closeAtGoal ? lon1 : simLonOf(c);
       const lat = last && closeAtGoal ? lat1 : simLatOf(c);
-      px.push(px[px.length - 1] + wrapDLon(lon - px[px.length - 1]));
-      py.push(lat);
+      const prev = cells[keep[i - 1]];
+      // String pulling checks centre-to-centre legs only. The first leg starts at the host's exact
+      // spot and the last may end at the exact click point: if either free end would clip water (or
+      // closed land) beside the checked line, pass through the cell centre first.
+      if (i === 1 && !P.legClear(lon0, lat0, lon, lat, prev, c, blocked)) push(simLonOf(prev), simLatOf(prev));
+      if (last && closeAtGoal && !P.legClear(px[px.length - 1], py[py.length - 1], lon, lat, prev, c, blocked)) push(simLonOf(c), simLatOf(c));
+      push(lon, lat);
     }
     if (px.length === 1) {
       px.push(lon0 + wrapDLon(lon1 - lon0));
@@ -1030,9 +1051,9 @@ export class WarEngine {
         cells = d;
       }
     }
-    let { px, py } = this.waypoints(cells, S.lon[s], S.lat[s], toLon, toLat, full);
-    // String pulling may cut a corner through closed land: fall back to the cell chain itself.
-    if (!lazy && full && this.lineCrossesClosed(px, py, this.closedCells(S.polity[s]))) ({ px, py } = this.rawWaypoints(cells, S.lon[s], S.lat[s], toLon, toLat));
+    // String pulling never cuts a corner through closed land (player routes), nor water (always). The
+    // old fallback subsampled the cell chain every few cells, and those straight legs could cross lakes.
+    const { px, py } = this.waypoints(cells, S.lon[s], S.lat[s], toLon, toLat, full, !lazy && full ? this.closedCells(S.polity[s]) : undefined);
     const r: RouteRec = { px, py, pkm: this.kmList(px, py), seg: 0, segKm: 0, pending: res.pending, destLon: toLon, destLat: toLat, plan: null as unknown as RoutePlan };
     r.plan = this.finishPlan(s, r, day, S.polity[s], S.kind[s], S.lon[s], S.lat[s], S.cell[s], S.food[s], (S.flags[s] & ARMY_FLAG.embarked) !== 0);
     if (!full) {
@@ -1097,8 +1118,12 @@ export class WarEngine {
           if (!dx && !dy) continue;
           const n = y * SIM_W + ((cx + dx) & (SIM_W - 1));
           if (!P.passable(n) || (n !== to && closed(n))) continue;
-          // No cutting the corner of closed land on a diagonal step.
-          if (dx && dy && (closed(cy * SIM_W + ((cx + dx) & (SIM_W - 1))) || closed(y * SIM_W + cx))) continue;
+          // No cutting the corner of closed land or of water on a diagonal step.
+          if (dx && dy) {
+            const o1 = cy * SIM_W + ((cx + dx) & (SIM_W - 1));
+            const o2 = y * SIM_W + cx;
+            if (closed(o1) || closed(o2) || !P.passable(o1) || !P.passable(o2)) continue;
+          }
           const ng = gc + P.stepCost(c, n);
           if (stamp[n] === gen && g[n] <= ng) continue;
           stamp[n] = gen;
@@ -1113,31 +1138,6 @@ export class WarEngine {
     for (let c = to; c >= 0; c = prev[c]) out.push(c);
     out.reverse();
     return out;
-  }
-
-  /** Whether the polyline (lon/lat waypoints) passes over a closed cell (sampled every ~3 km). */
-  private lineCrossesClosed(px: readonly number[], py: readonly number[], closed: (cell: number) => boolean): boolean {
-    for (let i = 1; i < px.length; i++) {
-      const dl = wrapLon(px[i] - px[i - 1]);
-      const n = Math.max(1, Math.ceil(Math.max(Math.abs(dl), Math.abs(py[i] - py[i - 1])) / 0.03));
-      for (let k = 1; k < n; k++) if (closed(simCellOf(wrapLon(px[i - 1] + (dl * k) / n), py[i - 1] + ((py[i] - py[i - 1]) * k) / n))) return true;
-    }
-    return false;
-  }
-
-  /** Waypoints straight from the cell chain (every few cells, no string pulling). */
-  private rawWaypoints(cells: readonly number[], lon0: number, lat0: number, lon1: number, lat1: number): { px: number[]; py: number[] } {
-    const px: number[] = [lon0];
-    const py: number[] = [lat0];
-    const step = Math.max(1, Math.ceil(cells.length / 60));
-    for (let i = step; i < cells.length - 1; i += step) {
-      const c = cells[i];
-      px.push(simLonOf(c));
-      py.push(simLatOf(c));
-    }
-    px.push(lon1);
-    py.push(lat1);
-    return { px, py };
   }
 
   private setRoute(s: number, r: RouteRec, day: number): void {
@@ -1242,7 +1242,7 @@ export class WarEngine {
     this.unitsDay(day);
     for (let i = S.order.length - 1; i >= 0; i--) {
       const s = S.order[i];
-      if (S.kind[s] === 0 && S.men[s] < DEAD_MEN && !S.battle[s]) this.kill(s);
+      if (S.kind[s] === 0 && S.men[s] < this.deadMen(s) && !S.battle[s]) this.kill(s);
     }
   }
 
@@ -4123,7 +4123,7 @@ export class WarEngine {
     return { id, polityId: S.polity[s], men: S.men[s], quality: S.quality[s], morale: S.morale[s], lon: S.lon[s], lat: S.lat[s], busy };
   }
 
-  /** Hunt losses / failed taming: men × (1 − lossFrac), morale capped at `morale`. A host left below DEAD_MEN is gone. */
+  /** Hunt losses / failed taming: men × (1 − lossFrac), morale capped at `morale`. A host left below deadMen() is gone. */
   damageArmy(id: number, lossFrac: number, morale: number, day: number): void {
     const s = this.slot(id);
     if (s < 0) return;
@@ -4131,7 +4131,7 @@ export class WarEngine {
     S.men[s] = Math.max(0, S.men[s] * (1 - clamp(lossFrac, 0, 1)));
     S.morale[s] = Math.min(S.morale[s], clamp(morale, 0, 1));
     this.lastDay = Math.max(this.lastDay, day);
-    if (S.kind[s] === 0 && S.men[s] < DEAD_MEN && !S.battle[s]) this.kill(s);
+    if (S.kind[s] === 0 && S.men[s] < this.deadMen(s) && !S.battle[s]) this.kill(s);
   }
 
   /** A tamed Rascunho joins the realm as a unique host: few "men", very high quality. Returns its id (0 = no slot). */

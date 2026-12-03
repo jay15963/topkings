@@ -38,7 +38,7 @@ import DepthHud from "./m3/DepthHud";
 import EconHud from "../economy/EconHud";
 import { ColonistBar, SiegeCard, WarsButton, WarsPanel } from "./WarSheets";
 import { DivineCeremony, HuntBar, LumeCards, LumePanel, MandateCard, useLumeDemo } from "./LumeSheets";
-import UnitPanel from "../shell/UnitPanel";
+import { ShellRightColumn } from "../shell/DiploPanel";
 import RankingWindow from "../shell/RankingWindow";
 import DecisionModal from "../shell/DecisionModal";
 
@@ -471,7 +471,8 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       <DepthHud bus={bus} store={store} time={time} />
       <EconHud bus={bus} store={store} sim={sim} />
       {/* M5 shell (Lume moved to the button row under the realm card, TopBar/ShellBar). */}
-      <UnitPanel bus={bus} />
+      {/* Top-right column: Unidades panel with the Diplomacia panel under it. */}
+      <ShellRightColumn bus={bus} />
       <RankingWindow bus={bus} />
       <DecisionModal bus={bus} time={time} />
       {audioDebug && <AudioReadout />}

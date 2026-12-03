@@ -765,8 +765,10 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
         r.next = -1;
       }
       if (r.cur < 0 && !player) r.cur = aiPick(r, avail, stIdx);
+      // The player's idle points are never lost (a forgotten pick just banks them); AI banks are capped.
+      const bankCap = player ? Infinity : r.ppm * BANK_MONTHS;
       if (r.cur < 0) {
-        r.bank = q3(Math.min(r.bank + r.ppm * mult, r.ppm * BANK_MONTHS));
+        r.bank = q3(Math.min(r.bank + r.ppm * mult, bankCap));
         continue;
       }
       const cost = IDEA_COST[r.cur];
@@ -779,7 +781,7 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       // ---- researched ----
       const idea = r.cur;
       setProg(r, idea, 0);
-      r.bank = q3(Math.min(v - cost, r.ppm * BANK_MONTHS));
+      r.bank = q3(Math.min(v - cost, bankCap));
       r.cur = -1;
       known |= 1 << idea;
       adoptedMap.set(p, known);

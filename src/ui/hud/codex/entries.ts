@@ -157,7 +157,7 @@ const HAND: CodexEntry[] = [
     title: "Avisos",
     category: "tempo",
     body:
-      "Balões que surgem à direita do [[cartao-reino|cartão do reino]]. Clique para abrir o modal de decisão ou voar até o lugar. Tudo fica registrado na [[cronica|Crônica]].",
+      "Balões que surgem à direita do [[cartao-reino|cartão do reino]]. Clique para abrir o modal de decisão ou voar até o lugar. **Clique direito dispensa** o balão (um balão com ×2 ou mais leva junto todas as notícias que reuniu); no toque, arraste-o para o lado. Avisos são só notícias: as decisões que pedem resposta (como uma oferta de paz) chegam numa janela própria e nunca somem assim. Tudo fica registrado na [[cronica|Crônica]].",
   },
   {
     id: "cronica",
@@ -171,7 +171,7 @@ const HAND: CodexEntry[] = [
     title: "Modos de mapa",
     category: "tempo",
     body:
-      "Tecla M troca a leitura do mapa: Político, Culturas, Fé, [[recursos|Recursos]], [[feiras|Feiras]], Prosperidade e Instrução. Cada modo pinta a maquete com outra informação.",
+      "Tecla M troca a leitura do mapa: Político, Culturas, Fé, [[recursos|Recursos]], [[feiras|Feiras]], [[teia-de-comercio|Teia]], Prosperidade e Instrução. Cada modo pinta a maquete com outra informação. A **Teia** mostra as ligações entre as feiras, os centros comerciais e as suas [[rotas-da-coroa|Rotas da Coroa]]; ela só aparece nesse modo.",
     aliases: ["modo de mapa", "mapa"],
   },
   {
@@ -187,6 +187,15 @@ const HAND: CodexEntry[] = [
     category: "tempo",
     body:
       "No canto superior direito: todos os seus [[exercito|exércitos]] e [[unidades]] numa lista rolável, cada um com a [[desgaste|barra de desgaste]]. Arraste para criar **grupos** com ícone e cor. Clique para selecionar e voar até eles; para soltar, veja [[desselecionar|Selecionar e desselecionar]].",
+  },
+  {
+    id: "painel-diplomacia",
+    title: "Painel de diplomacia",
+    category: "diplomacia",
+    summary: "Tudo o que está em andamento com outros povos, sob o painel de unidades.",
+    body:
+      "No canto superior direito, logo abaixo do [[painel-unidades|painel de unidades]]: tudo o que está em andamento com outros povos, em quatro grupos. **Guerras**: contra quem e o placar do nosso lado (e propostas de paz à espera). **Pactos**: [[alianca|aliança]], [[fronteiras-abertas|fronteiras abertas]], [[portos-compartilhados|portos]] e [[compartilhar-mapas|mapas]]; não têm prazo, valem até alguém romper. **Tratados**: os [[tratados-comerciais|tratados comerciais]] com o bem, se importamos ou exportamos, a quantidade por mês e os meses cumpridos. **Relações**: o enviado de **Melhorar relações**, cartas à espera de resposta e as [[relacoes|relações]] que estão mudando. Cada linha traz a relação atual; ▲ ou ▼ mostram para onde ela andou nos últimos meses. Linhas que pulsam esperam a sua resposta. Clique numa linha para abrir o [[cartao-diplomatico|cartão diplomático]] e voar até o reino. A seta ▴ recolhe o painel (em telas baixas ele começa recolhido).",
+    aliases: ["painel diplomático"],
   },
   {
     id: "camera",
@@ -517,7 +526,7 @@ const HAND: CodexEntry[] = [
     title: "Livro de Contas do Reino",
     category: "economia",
     body:
-      "A janela da economia: Estoque, Produção (com cadeia), Mercado (preços, oferta × demanda), [[impostos|Impostos]], População e Instrução, [[orcamento|Orçamento]] e [[tratados-comerciais|Tratados]]. Tem gráficos de histórico de tudo. Mexeu num imposto ou no orçamento? A receita, a despesa e o saldo do mês viram **previstos** na hora, mesmo com o tempo parado: é o último mês recalculado com as alíquotas novas, até o próximo mês fechar.",
+      "A janela da economia: Estoque, Produção (com cadeia), Mercado (preços, oferta × demanda), [[impostos|Impostos]], População e Instrução, [[orcamento|Orçamento]], [[tratados-comerciais|Tratados]] (com a coluna **De → Para**: de qual feira sai e para qual vai) e **Rotas** ([[rotas-da-coroa|Rotas da Coroa]] entre as suas feiras, com o [[frete]] de cada uma). O Orçamento ganhou a linha **Fretes** (rotas e tratados que o reino importa). Tem gráficos de histórico de tudo. Mexeu num imposto ou no orçamento? A receita, a despesa e o saldo do mês viram **previstos** na hora, mesmo com o tempo parado: é o último mês recalculado com as alíquotas novas, até o próximo mês fechar.",
     aliases: ["livro de contas", "ledger"],
   },
   {
@@ -544,7 +553,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Regiões de mercado ligadas por rios, estradas e costa, cada uma com seus preços.",
     body:
-      "Regiões de mercado formadas pela ligação de rios, estradas e costa. Cada Feira tem preço próprio por bem, de oferta e demanda. Mercadores e caravanas movem bens entre Feiras pela diferença de preço; guerras fecham rotas e [[rascunhos|Rascunhos]] atacam caravanas. Veja o modo de mapa Feiras.",
+      "Regiões de mercado formadas pela ligação de rios, estradas e costa. Cada Feira tem preço próprio por bem, de oferta e demanda. Mercadores e caravanas movem bens entre Feiras pela diferença de preço, pelo caminho mais barato da [[teia-de-comercio|Teia de Comércio]]; guerras fecham ligações e [[rascunhos|Rascunhos]] atacam caravanas. Veja os modos de mapa Feiras e Teia.\n\n**Quem tem feira:** cada reino grande tem a **feira da capital** e pode ter mais: uma cidade vira **sede de feira** própria quando fica a mais de **250 km** das outras sedes do reino (e já é Aldeia ou maior), ou quando tem um **Mercado** pronto e fica a mais de **100 km**. Uma sede já formada só se desfaz se outra sede chegar a menos de 70% dessa distância. No máximo **6 feiras** por reino; cada cidade compra e vende na sede mais próxima (o cartão da cidade mostra qual). Reinos distantes e pequenos são agrupados numa feira regional, cujo dono é o maior reino assentado do grupo. **Bandos não têm feira:** trocam do acampamento por [[tratados-comerciais|tratados]].\n\nA janela de uma feira mostra a sua [[centros-comerciais|centralidade]]: quanto passa por ela, o [[pedagio|pedágio]] que rende, as ligações, a [[variedade]] e a capacidade dos mercadores.",
     aliases: ["feira", "preço", "preços", "comércio", "caravanas"],
   },
   {
@@ -562,8 +571,17 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Depósitos naturais (minas, florestas, pastos) que a Extração aproveita; algumas minas se esgotam.",
     body:
-      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade **e dentro do seu território**: jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km, que fica no mapa até você apertar **✕ Fechar** no topo da tela (ou Esc). Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
+      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade **e dentro do seu território**: jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km, que fica no mapa até você apertar **✕ Fechar** no topo da tela (ou Esc). Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome. Fazenda, Pastagem, Lenhadores e as outras extrações de campo não usam jazida: dependem da [[terra-ao-redor]].",
     aliases: ["jazida", "jazidas", "depósito", "depósitos", "recurso"],
+  },
+  {
+    id: "terra-ao-redor",
+    title: "Terra ao redor",
+    category: "economia",
+    summary: "Quanto da terra em volta da cidade serve a cada Extração de campo, em %; 0% recusa a obra.",
+    body:
+      "Cada cidade lê a terra num raio em volta dela (cerca de **30 km × √(estágio + 1)**: maior quando a cidade cresce) e ganha sete potenciais: **Campos** (Fazenda, Linhal), **Pasto** (Pastagem), **Pomar** (Pomar), **Pesca** (Pesqueiro; 100% com costa a até 15 km, senão pelo tamanho dos rios), **Mata** (Lenhadores: floresta inteira, pântano meio, bosque e cerrado nas terras úmidas, e um pouco de **mata ciliar** — palmeiras, acácias, sicômoros — nos grandes rios), **Rocha** (Pedreira: morros e montanhas; **rocha do deserto** — calcário, arenito, hamada; **escarpas e vales encaixados**, como os penhascos do Nilo; pedras de campo em quase toda parte, menos no pântano) e **Barro** (Barreiro: margens de rio e pântano, um pouco nas planícies úmidas).\n\nA terra segue a Terra real: o **Nilo** tem pedra boa e pouca madeira (o Egito importava cedro), a **Mesopotâmia** e os deltas têm barro de sobra e pouca pedra (por isso tijolos), mares de areia não têm mata nenhuma.\n\nNo cartão da cidade cada potencial aparece como um chip com o **%**. Um chip **riscado com —** é **0%**: aquela obra é **recusada** ali. Com mais de 0%, o **nível máximo** da obra é o % ÷ 20 arredondado para cima (12% → nível 1; 45% → nível 3; 81% ou mais → nível 5) e a produção sai multiplicada por **% × 1,5** para Campos, Pasto, Pomar e Pesca (12% rende ×0,18; 100% rende ×1,5). Para **Mata, Rocha e Barro** é **0,5 + %** (12% rende ×0,62; 100% rende ×1,5): terra pobre dá **poucos níveis**, não níveis inúteis. Passe o mouse no chip para ver as obras, o nível e o rendimento.\n\nAntes de fundar, o [[colono]] mostra os mesmos chips para o lugar onde está: passe o mouse em **Colonizar** (ou abra o painel da unidade) e veja a terra, o mar e as [[recursos|jazidas]] a até 60 km que a nova Aldeia teria. Mova a hoste e a prévia muda.",
+    aliases: ["terra", "potencial", "potenciais", "campos", "pasto", "mata", "rocha", "barro", "pesca"],
   },
   {
     id: "lotes",
@@ -571,7 +589,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Espaços de obra de cada cidade: Extração, Oficinas e Instituições.",
     body:
-      "Cada cidade tem lotes (mais com o [[estagios|estágio]]). Neles se constroem **Extração** (ligada a uma [[recursos|jazida]]), **Oficinas** (transformam bens) e **Instituições** (Escola, Templo, Armazém, Mercado, Porto, Estrada). Obras consomem pedra, madeira, ferramentas e [[mao-de-obra|mão de obra]]; o ritmo depende das ferramentas e do setor de construção do [[orcamento|Orçamento]]. Artesãos e letrados com poupança também constroem sozinhos.",
+      "Cada cidade tem lotes (mais com o [[estagios|estágio]]). Neles se constroem **Extração** (ligada a uma [[recursos|jazida]]), **Oficinas** (transformam bens) e **Instituições** (Escola, Templo, Armazém, Mercado, Porto, Estrada). Obras consomem pedra, madeira, ferramentas e [[mao-de-obra|mão de obra]]; o ritmo depende das ferramentas e do setor de construção do [[orcamento|Orçamento]]. Artesãos e letrados com poupança também constroem sozinhos.\n\n**De onde sai o material:** os bens de uma obra da Coroa saem do **celeiro da própria cidade**, depois das **outras cidades da mesma feira** (sem frete). Com a caixa **Usar estoque nacional** marcada, o que ainda falta vem de cidades suas de **outras feiras**, com um [[frete]] enorme (veja [[estoque-nacional]]). Obras de artesãos e letrados usam só o celeiro da própria cidade. O valor em dinheiro sai do **Tesouro** (obra da Coroa) ou da poupança dos investidores.\n\n**Primeiro nível com as mãos:** o **nível 1** de toda Extração sem Ideia (Fazenda, Pomar, Pastagem, Pesqueiro, Linhal, **Lenhadores**, **Pedreira**, **Barreiro**, Salina, Carvoaria, incenso, especiarias, corantes) custa só **40 de obra + 10 de Riqueza**: machado de pedra e mãos nuas. O nível 1 da **Ferraria** (Pedra e osso) e da **Olaria** (Fogueira) custa **60 de obra + 15 de Riqueza**, sem bens. Do nível 2 em diante vale o custo normal (madeira, pedra e **ferramentas**): por isso a Ferraria é a chave do crescimento. Toda cidade nova começa com **20 de madeira, 10 de pedra e 3 de ferramentas** no celeiro, além do grão. **Ferramentas lascadas em casa:** mesmo sem lote, cada cidade lasca algumas ferramentas de pedra com o que tem no celeiro (**2 pedra + 1 madeira**, ou **1 gado** como cabo de osso onde falta madeira; cerca de **0,25 por mil pessoas por mês**) até guardar **12**: dá para os níveis 2 das extrações, não para oficinas e instituições grandes. Para mais, a **Ferraria** ou o comércio. A Ferraria já pode ser erguida numa Aldeia e também aceita osso no lugar da madeira.",
     aliases: ["lote", "construção", "construções", "obras", "oficina", "oficinas"],
   },
   {
@@ -602,8 +620,74 @@ const HAND: CodexEntry[] = [
     title: "Tratados comerciais",
     category: "economia",
     body:
-      "Contratos entre povos (reinos, tribos e **bandos**): um bem, quantidade por mês, preço e duração. Um bando não tem feira nem celeiro: troca o que caça e cria (peixe, gado, frutas, madeira, lã, cavalos; ~1 por mês a cada 200 pessoas) e compra a preço justo se tiver Riqueza. Você propõe ou a IA manda a carta. Ficam na aba Tratados do [[livro-de-contas|Livro de Contas]].",
+      "Contratos entre povos (reinos, tribos e **bandos**): um bem, quantidade por mês, preço e duração. Um bando não tem feira nem celeiro: troca o que caça e cria (peixe, gado, frutas, madeira, lã, cavalos; ~1 por mês a cada 200 pessoas) e compra a preço justo se tiver Riqueza. Você propõe ou a IA manda a carta; a resposta à sua proposta chega na hora como aviso (**assinado** ou **recusado**). Ficam na aba Tratados do [[livro-de-contas|Livro de Contas]].\n\n**De qual feira para qual:** todo tratado diz de qual feira o bem sai e em qual chega (coluna **De → Para**). Na proposta, **Sua feira** já vem marcada com a que mais precisa do bem (importar) ou a que tem mais sobra (exportar), e **Feira deles** com a que tem mais sobra (ou mais falta); dá para trocar as duas. Tratados antigos usam a feira da capital; bandos trocam do acampamento.\n\n**Frete:** o bem viaja pela [[teia-de-comercio|teia]] e paga o [[frete]] pela distância entre as duas feiras; **quem recebe paga** (se quem recebe é um bando, paga quem vende). Sem caminho pela teia, o frete conta a linha reta × 1,5. A proposta mostra o frete estimado por mês. Quem importa só aceita se preço + frete ainda valer a pena.\n\n**Quando aceitam:** a resposta é **só econômica**: boas relações não fazem ninguém vender com prejuízo. Um **reino ou tribo com aldeia** vende só se o seu preço for **pelo menos 10% acima** do preço da feira dele **e** se ele tiver em estoque **mais de 3 meses** da quantidade pedida; compra se o seu preço for **10% abaixo** da feira dele, ou até 20% acima se ele produzir menos do que consome. Um **bando** vende o que caça e cria (~1 por mês a cada 200 pessoas, somando todos os tratados dele daquele bem) a pelo menos o preço-base; compra até 10% acima do preço-base se tiver Riqueza para dois meses. Recusado? Ofereça um preço melhor, peça menos por mês ou procure quem tem **sobra** daquele bem (a carta de proposta mostra quem tem sobra ou falta).",
     aliases: ["tratado comercial", "contrato"],
+  },
+
+  // ---------------- M5 Teia de Comércio ----------------
+  {
+    id: "teia-de-comercio",
+    title: "Teia de Comércio",
+    category: "economia",
+    summary: "Todas as feiras do mundo ligadas por terra, rio e mar; os mercadores seguem o caminho mais barato e passam pelas feiras do meio.",
+    body:
+      "Toda [[feiras|feira]] do mundo se liga sozinha às vizinhas e forma uma rede, a **Teia**. Há três tipos de ligação: **terra** (mesma massa de terra, até 900 km), **rio** (as duas feiras no mesmo grande rio, até 1200 km, com frete 30% mais barato) e **mar** (duas feiras portuárias, até 2500 km; acima de 600 km exige a Ideia **Vela** de um dos donos; frete 40% mais barato). Cada feira fica com as 6 ligações mais curtas, e toda feira sua se liga à sua feira mais próxima (estrada real).\n\n**Mercadores andam pela teia:** o comércio espontâneo não fica só entre vizinhas. A mercadoria vai pelo caminho mais barato e passa pelas feiras do meio, que cobram [[pedagio|pedágio]] e ganham volume. Cada ligação tem **capacidade** por mês: quando enche, os mercadores procuram outro caminho. **A guerra fecha** a ligação entre feiras de donos inimigos (tracejado vermelho no mapa) e o comércio desvia. Feiras bem colocadas (estreitos, istmos, encontros de rios) viram [[centros-comerciais|centros comerciais]].\n\nA teia muda com feiras novas, portos, Ideias e guerras. Ela aparece só no modo de mapa **Teia** (botão Mapa ou tecla M): ligações mais grossas onde passa mais mercadoria, centros com anéis de prata e de ouro, e as suas [[rotas-da-coroa|Rotas da Coroa]] em lápis-lazúli com um fio de ouro. Clique numa feira para abrir a janela dela.",
+    aliases: ["teia", "teia comercio", "teia-comercio", "rede de feiras", "ligação", "ligações"],
+    see: ["feiras", "pedagio", "centros-comerciais", "variedade", "rotas-da-coroa", "frete"],
+  },
+  {
+    id: "pedagio",
+    title: "Pedágio",
+    category: "economia",
+    summary: "Cada feira estrangeira de passagem cobra 3% do valor da mercadoria, e o dono ainda recebe metade do imposto sobre bens.",
+    body:
+      "Quando os mercadores levam um bem de uma feira a outra passando por feiras do meio, cada feira **estrangeira** de passagem (de um dono que não é o de origem nem o de destino) cobra **3% do valor** da mercadoria para o seu dono. Toda feira de passagem também rende ao dono **metade do imposto sobre bens** que ele cobra daquele bem. O pedágio aparece na janela da feira e entra no [[tesouro|Tesouro]] como comércio.\n\nPor isso uma feira no meio do caminho de muita gente enriquece: veja [[centros-comerciais]]. Os mercadores evitam caminhos com muitas feiras estrangeiras quando há outro quase tão bom. As [[rotas-da-coroa|Rotas da Coroa]] não pagam pedágio.",
+    aliases: ["pedágio", "pedágios", "trânsito", "passagem"],
+  },
+  {
+    id: "centros-comerciais",
+    title: "Centros comerciais",
+    category: "economia",
+    summary: "Feiras por onde passa muita mercadoria viram centros regionais (anel de prata) ou mundiais (anel de ouro).",
+    body:
+      "Todo mês cada feira soma o que **passa por ela** a caminho de outra, mais metade do que **sai** dela e do que **chega** nela. As **3 maiores** do mundo (com pelo menos 30 unidades de passagem) viram **centros mundiais**: anel de ouro pulsando no modo Teia. As seguintes, até cerca de 12% das feiras (com pelo menos 8 de passagem), viram **centros regionais**: anel de prata. Quando uma feira sua sobe de nível, a Crônica avisa.\n\nUm centro cobra mais [[pedagio|pedágio]], negocia mais (mais imposto sobre bens) e atrai mercadores. Para criar um: concentre bens diferentes numa feira ([[variedade]]), ponha a feira num lugar de passagem (estreito, istmo, encontro de rios, porto) e mantenha as ligações abertas (paz). A janela da feira mostra a **centralidade**: quanto passa, o pedágio, a origem e o destino, as ligações.",
+    aliases: ["centralidade", "centro comercial", "centro regional", "centro mundial", "centro", "centros"],
+  },
+  {
+    id: "variedade",
+    title: "Variedade",
+    category: "economia",
+    summary: "Cada bem além de 6 com estoque suficiente soma 7% à capacidade dos mercadores da feira, até ×2,2.",
+    body:
+      "Mercadores gostam de feiras onde encontram de tudo. A **variedade** de uma feira é o número de bens que ela tem em estoque acima de um mínimo (3 unidades ou meio mês do próprio uso, o que for maior). Cada bem **além de 6** soma **7%** à capacidade dos mercadores da feira, até **×2,2**.\n\nA capacidade dos mercadores (quanto a feira consegue mandar por mês) cresce com a população e com a variedade. Concentrar recursos numa feira (com [[rotas-da-coroa|Rotas da Coroa]], por exemplo) cria um [[centros-comerciais|centro comercial]].",
+    aliases: ["variedade de bens", "mercadores", "capacidade dos mercadores"],
+  },
+  {
+    id: "rotas-da-coroa",
+    title: "Rotas da Coroa",
+    category: "economia",
+    summary: "Rotas internas entre as suas feiras: um bem, uma quantidade por mês, de uma feira para outra; frete pago pelo Tesouro.",
+    body:
+      "Na aba **Rotas** do [[livro-de-contas|Livro de Contas]] você cria rotas entre as **suas próprias feiras**: escolha o bem, a feira de origem (a lista mostra a sobra de cada uma), o destino e a quantidade por mês (vem sugerida pela sobra). A rota segue o caminho mais barato da [[teia-de-comercio|teia]], não paga [[pedagio|pedágio]] e roda uma vez por mês. Até **12 rotas**.\n\n**Só a sobra viaja:** a origem guarda um mês do próprio uso; o resto pode sair. O [[frete]] sai do [[tesouro|Tesouro]] todo mês (linha **Fretes** do [[orcamento|Orçamento]]): barato perto, caro longe. A prévia mostra o frete antes de criar.\n\n**Por que uma rota para:** **Sem sobra na origem**, **Sem caminho pela teia** (guerra ou ligação perdida), **Tesouro sem dinheiro para o frete**, **Guerra no caminho** ou **Feira desfeita**. A rota volta sozinha quando o motivo some (menos Feira desfeita), e a Crônica avisa quando ela para e quando volta. Você pode **pausar**, **retomar**, mudar a quantidade ou cancelar.\n\nPrecisa de **duas feiras ou mais**: veja em [[feiras]] como uma cidade vira sede de feira. A IA também cria rotas quando uma feira dela tem falta de um bem que outra tem de sobra. No modo de mapa Teia as rotas aparecem em lápis-lazúli com um fio de ouro; paradas ficam esmaecidas.",
+    aliases: ["rota da coroa", "rotas", "rota interna", "rotas internas"],
+  },
+  {
+    id: "frete",
+    title: "Frete",
+    category: "economia",
+    summary: "Custo de levar bens pela teia: por unidade, 0,04 × (km ÷ 100) × (1 + km ÷ 600). Barato perto, caro longe.",
+    body:
+      "Uma fórmula só para as [[rotas-da-coroa|Rotas da Coroa]], os [[tratados-comerciais|tratados]] e as obras com [[estoque-nacional]]. A distância é a do caminho mais barato pela [[teia-de-comercio|teia]], com rio valendo 0,7 e mar 0,6 do km de terra. Por unidade: **0,04 × (km ÷ 100) × (1 + km ÷ 600)** moedas. O frete cresce **bem mais rápido que a distância**:\n\n**100 km** ≈ 0,05 · **300 km** ≈ 0,18 · **1000 km** ≈ 1,07 · **2000 km** ≈ 3,5 · **4000 km** ≈ 12,3 moedas por unidade.\n\nNas Rotas da Coroa o Tesouro paga. Nos tratados paga **quem recebe** (bando que recebe: paga quem vende); sem caminho pela teia, conta a linha reta × 1,5. Nas obras com estoque nacional o frete é **4×** esse valor (mínimo de 5 moedas por bem). O comércio espontâneo dos mercadores não paga frete: o custo dele está no preço.",
+    aliases: ["fretes", "custo de transporte", "transporte"],
+  },
+  {
+    id: "estoque-nacional",
+    title: "Estoque nacional nas obras",
+    category: "economia",
+    summary: "Obras da Coroa usam o celeiro, depois a mesma feira (grátis); marcando a caixa, outras feiras com frete ×4.",
+    body:
+      "Uma obra da Coroa pega os bens nesta ordem: **1.** o celeiro da própria cidade; **2.** as outras cidades da **mesma feira**, sem [[frete]] (cada uma cede até 3/4 do que tem); **3.** só com a caixa **Usar estoque nacional** marcada no menu **Construir**: cidades suas de **outras feiras**, da mais perto para a mais longe, pagando um frete **enorme** (4× o frete normal, no mínimo 5 moedas por bem).\n\nA caixa começa **desmarcada** sempre que o menu abre. Cada obra mostra de onde viriam os bens (“celeiro · feira · outras feiras”) e o frete antes de confirmar; a prévia é aproximada (≈) porque os celeiros chegam ao painel a cada ~10 dias. Com a caixa desmarcada e bens faltando, a obra é recusada e o cartão diz quanto existe no reino em outras feiras e quanto custaria o frete. Obras de artesãos e letrados nunca usam o estoque nacional.",
+    aliases: ["estoque nacional", "usar estoque nacional"],
   },
 
   // ---------------- Pesquisa ----------------
@@ -613,7 +697,7 @@ const HAND: CodexEntry[] = [
     category: "pesquisa",
     summary: "Escolha a próxima Ideia na árvore; letrados e Instrução geram os pontos.",
     body:
-      "As Ideias formam uma **árvore de pesquisa**: você pesquisa qualquer Ideia cujos pré-requisitos já tenha, esteja onde estiver. Os pontos por mês vêm dos [[camadas|letrados]], da [[instrucao|Instrução]] e do setor de educação do [[orcamento|Orçamento]].\n\nAs Ideias ainda se espalham pelo mapa como **frentes brilhantes**: quando a frente de uma Ideia chega pelos vizinhos, ela fica até ~75% mais barata para você ([[difusao|bônus de difusão]]). Ideias liberam [[metodos|métodos de produção]] e tipos de [[unidades|unidade]].",
+      "As Ideias formam uma **árvore de pesquisa**: você pesquisa qualquer Ideia cujos pré-requisitos já tenha, esteja onde estiver. Os pontos por mês vêm dos [[camadas|letrados]], da [[instrucao|Instrução]] e do setor de educação do [[orcamento|Orçamento]].\n\nAs Ideias ainda se espalham pelo mapa como **frentes brilhantes**: quando a frente de uma Ideia chega pelos vizinhos, ela fica até ~75% mais barata para você ([[difusao|bônus de difusão]]).\n\n**O que tranca uma Ideia:** os pré-requisitos (setas na árvore) e, em algumas, o **porte do povo**: Escrita e Bronze, por exemplo, exigem uma **Chefia** (3 assentamentos) e outras um **Reino** (10). Escolas do Lume exigem Lume guardado. Não há trava de ano: o cartão de cada Ideia diz exatamente o que falta.\n\n**Pontos nunca se perdem:** se você esquecer de escolher uma Ideia, os pontos do mês ficam **guardados** (o painel mostra quantos) e entram inteiros na próxima Ideia que você escolher; a sobra de uma Ideia concluída também fica guardada. Ideias liberam [[metodos|métodos de produção]] e tipos de [[unidades|unidade]].",
     aliases: ["ideias", "ideia", "árvore", "tecnologia", "pontos de pesquisa"],
   },
   {
@@ -649,7 +733,7 @@ const HAND: CodexEntry[] = [
     category: "guerra",
     summary: "Um grupo de unidades que marcha junto; existe até morrer ou ser dissolvido.",
     body:
-      "Um exército é um grupo de [[unidades]]. Selecione e clique no destino: aparece a rota com tempo de viagem e trechos coloridos (desgaste em vermelho, travessia de rio em âmbar). Clique de novo para confirmar.\n\nDá para **separar** unidades num exército novo, **juntar** exércitos no mesmo lugar e **dissolver** unidade por unidade. Marcha: ~15–25 km/dia, mais rápido em estradas e sobre os [[veios|Veios]]. Não se entra em território fechado ([[fronteiras]]).",
+      "Um exército é um grupo de [[unidades]]. Selecione e clique no destino: aparece a rota com tempo de viagem e trechos coloridos (desgaste em vermelho, travessia de rio em âmbar). Clique de novo para confirmar.\n\nDá para **separar** unidades num exército novo, **juntar** exércitos no mesmo lugar e **dissolver** unidade por unidade. Marcha: ~15–25 km/dia, mais rápido em estradas e sobre os [[veios|Veios]]. Não se entra em território fechado ([[fronteiras]]). A pé, a rota contorna lagos e estreitos (rios se cruzam a vau); um destino do outro lado da água é recusado com o motivo: para atravessar, embarque numa [[frota]].",
     aliases: ["exércitos", "hoste", "marcha", "separar", "juntar", "dissolver"],
   },
   {
@@ -690,7 +774,7 @@ const HAND: CodexEntry[] = [
     id: "guerreiros",
     title: "Guerreiros da Tribo",
     category: "unidades",
-    body: "A unidade militar de quem ainda não tem Vila: homens do clã com lanças de pau e fundas. Recrutam-se já no **Acampamento** de um bando ou na **Aldeia** de uma tribo, sem Ideia, baratos e rápidos (poucos homens, pouca mão de obra). Frágeis contra soldados de ofício: com uma Vila, passe a [[lanceiros|Lanceiros]]. Tribos e bandos da IA usam a mesma regra (nada de hostes surgidas do nada).",
+    body: "A unidade militar de quem ainda não tem Vila: homens do clã com lanças de pau e fundas. Recrutam-se já no **Acampamento** de um bando ou na **Aldeia** de uma tribo, sem Ideia, baratos e rápidos (poucos homens, pouca mão de obra). Frágeis contra soldados de ofício: com uma Vila, passe a [[lanceiros|Lanceiros]]. Tribos e bandos da IA usam a mesma regra (nada de hostes surgidas do nada).\n\nA fila da cidade mostra quantos dias faltam; pronta, a unidade aparece no povoado como uma hoste nova (ou se junta a uma hoste parada ali). Uma hoste pequena só se desfaz quando cai abaixo de **metade** da sua força cheia (ou de 100 homens, o que for menor).",
     aliases: ["guerreiros", "guerreiros da tribo", "unidade tribal"],
   },
   {
@@ -750,7 +834,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Tira gente da cidade, come muita comida até fundar uma aldeia com Colonizar.",
     body:
-      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
+      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). **Antes de fundar**, passe o mouse em **Colonizar** (ou abra o painel da unidade): ele mostra a [[terra-ao-redor]] que a nova Aldeia teria ali, em % por tipo (Campos, Pasto, Mata…; 0% riscado recusa a obra), e as jazidas conhecidas a até 60 km. Se o lugar não serve (água, perto demais de outra cidade, terra alheia), a ordem é recusada com o motivo. Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
     aliases: ["colonizar", "colonos", "colonização"],
   },
   {
@@ -952,7 +1036,7 @@ const HAND: CodexEntry[] = [
     category: "diplomacia",
     summary: "Relações de −100 a +100, tratados, alianças e guerra, no cartão de cada reino.",
     body:
-      "Todo povo faz diplomacia: reinos, tribos e **bandos** recebem enviados, assinam [[tratados]] (inclusive aliança e [[tratados-comerciais|comércio]]) e vão à [[guerra]]. Só um povo que vocês ainda não conhecem fica fechado (o cartão diz o motivo). Cada par de povos tem [[relacoes|relações]] de −100 a +100. Pelo [[cartao-diplomatico|cartão diplomático]] você melhora relações, propõe [[tratados]], forma [[alianca|alianças]] e declara [[guerra]]. A IA tem interesses próprios (vizinhança, rivalidade, fé, cultura, poder) e muda as relações sozinha.",
+      "Todo povo faz diplomacia: reinos, tribos e **bandos** recebem enviados, assinam [[tratados]] (inclusive aliança e [[tratados-comerciais|comércio]]) e vão à [[guerra]]. Só um povo que vocês ainda não conhecem fica fechado (o cartão diz o motivo). Cada par de povos tem [[relacoes|relações]] de −100 a +100. Pelo [[cartao-diplomatico|cartão diplomático]] você melhora relações, propõe [[tratados]], forma [[alianca|alianças]] e declara [[guerra]]. A IA tem interesses próprios (vizinhança, rivalidade, fé, cultura, poder) e muda as relações sozinha. Tudo o que está em andamento (guerras, pactos, tratados, relações mudando) aparece no [[painel-diplomacia|painel de diplomacia]], no canto superior direito.",
   },
   {
     id: "relacoes",
@@ -1122,9 +1206,9 @@ const GOOD_USE: Record<string, string> = {
   gado: "Carne e couro; conforto para as camadas.",
   frutas: "Comida e matéria do vinho.",
   sal: "Conserva a comida; cesta de sobrevivência.",
-  madeira: "Obras, móveis, carvão e barcos.",
-  pedra: "Obras e muralhas.",
-  argila: "Vira cerâmica na Olaria.",
+  madeira: "Obras, móveis, carvão e barcos. Vem dos Lenhadores (Mata); o 1º nível sai só com obra e Riqueza.",
+  pedra: "Obras, muralhas e ferramentas de pedra. Vem da Pedreira (Rocha: morros, deserto, escarpas); o 1º nível sai só com obra e Riqueza.",
+  argila: "Vira cerâmica na Olaria. Vem do Barreiro (Barro: rios e pântanos).",
   la: "Vira tecidos.",
   linho: "Vira tecidos e papel.",
   cobre: "Com estanho, vira bronze.",
@@ -1134,7 +1218,7 @@ const GOOD_USE: Record<string, string> = {
   cavalos: "Exigidos pelos Cavaleiros; nascem na estepe.",
   piche: "Combustível das fundições e calafeto dos barcos.",
   bronze: "Armas e ferramentas antes do ferro.",
-  ferramentas: "Aceleram obras e aumentam a eficiência (até ~+50%).",
+  ferramentas: "Aceleram obras e aumentam a eficiência (até ~+50%). Toda obra do nível 2 em diante pede ferramentas: toda cidade lasca algumas em casa (pedra + madeira ou osso, até 12 no celeiro) e a Ferraria (Pedra e osso: pedra + madeira ou gado) faz mais; o 1º nível dela não pede ferramentas.",
   armas: "Equipam as unidades; sem elas o exército perde qualidade.",
   moveis: "Conforto dos artesãos e letrados.",
   tecidos: "Roupa: cesta de todas as camadas.",

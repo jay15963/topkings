@@ -10,6 +10,8 @@
 import { useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import { IDEAS, IDEA_KIND_LABEL, type IdeaDef } from "@/game/sim/ideas/catalog";
+import { POLITY_STAGES, POLITY_STAGE_LABEL } from "@/game/sim/types";
+import { CHIEFDOM_SETTLEMENTS, KINGDOM_SETTLEMENTS } from "@/game/sim/society/tuning";
 import type { CrownStore } from "../crown/crownStore";
 import { Term, Tip } from "../codex/Tip";
 import { M5Store, useM5 } from "../diplo/m5View";
@@ -55,6 +57,25 @@ function layout(): { nodes: Laid[]; cols: number; rows: number } {
 let LAYOUT: ReturnType<typeof layout> | null = null;
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
+
+/** Pt-BR reason an Idea is closed beyond its prerequisites (research has no year gate). */
+function lockReason(d: IdeaDef, blocked: "stage" | "lume" | "lean" | undefined): { short: string; tip: string } | null {
+  if (blocked === "lume") return { short: "Lume", tip: "Escola do Lume: o reino precisa ter Lume guardado para pesquisá-la." };
+  if (blocked === "lean") return { short: "outra inclinação", tip: "O reino pende às Escolas do Lume: os engenhos ficam fechados enquanto a inclinação passar de 30%." };
+  if (blocked === "stage") {
+    const st = POLITY_STAGES[Math.max(0, Math.min(POLITY_STAGES.length - 1, d.minStage))];
+    const how =
+      st === "chiefdom"
+        ? `O povo vira Chefia com ${CHIEFDOM_SETTLEMENTS} assentamentos.`
+        : st === "kingdom"
+          ? `O povo vira Reino com ${KINGDOM_SETTLEMENTS} assentamentos.`
+          : st === "tribe"
+            ? "O bando vira Tribo ao se fixar numa aldeia."
+            : "O reino vira Império ao crescer muito além de um Reino.";
+    return { short: POLITY_STAGE_LABEL[st], tip: `Exige o porte de ${POLITY_STAGE_LABEL[st]}. ${how} Não depende do ano: só do porte do povo.` };
+  }
+  return null;
+}
 
 export default function ResearchTree({ bus, crown, m5 }: { bus: Bus; crown: CrownStore; m5: M5Store }) {
   useM5(m5);
@@ -102,6 +123,9 @@ export default function ResearchTree({ bus, crown, m5 }: { bus: Bus; crown: Crow
             <span className={styles.stat} data-current>
               <small>Pesquisando</small>
               <b>{cur >= 0 ? IDEAS[cur]?.name : "Nada"}</b>
+              {cur < 0 && r && (r.banked ?? 0) > 0 && (
+                <i data-bank>{(r.banked ?? 0).toFixed(1)} pontos guardados: entram na próxima Ideia que você escolher</i>
+              )}
               {cur >= 0 && r && (
                 <>
                   <span className={styles.bar}>
@@ -151,7 +175,8 @@ export default function ResearchTree({ bus, crown, m5 }: { bus: Bus; crown: Crow
               const rawBonus = r?.spreadBonus[i] ?? 0;
               const bonus = rawBonus > 1.5 ? rawBonus / 100 : rawBonus;
               const missing = n.d.needs.filter((x) => !known.has(x)).map((x) => IDEAS[x].name);
-              const tip = `${IDEA_KIND_LABEL[n.d.kind]}. ${n.d.blurb}${missing.length && state === "locked" ? ` Precisa de: ${missing.join(", ")}.` : ""}${bonus > 0 ? ` Vizinhos já a conhecem: +${Math.round(bonus * 100)}% de pesquisa nela.` : ""}`;
+              const why = state === "locked" ? lockReason(n.d, r?.blocked?.[i]) : null;
+              const tip = `${IDEA_KIND_LABEL[n.d.kind]}. ${n.d.blurb}${missing.length && state === "locked" ? ` Precisa de: ${missing.join(", ")}.` : ""}${why ? ` ${why.tip}` : ""}${bonus > 0 ? ` Vizinhos já a conhecem: +${Math.round(bonus * 100)}% de pesquisa nela.` : ""}`;
               return (
                 <Tip key={i} text={tip}>
                   <button
@@ -168,7 +193,7 @@ export default function ResearchTree({ bus, crown, m5 }: { bus: Bus; crown: Crow
                     <span className={styles.seal} />
                     <span className={styles.nodeText}>
                       <b>{n.d.name}</b>
-                      <small>{state === "known" ? "Conhecida" : state === "current" ? "Pesquisando…" : state === "available" ? "Disponível" : `Requer ${missing.slice(0, 2).join(", ") || "estágio maior"}`}</small>
+                      <small>{state === "known" ? "Conhecida" : state === "current" ? "Pesquisando…" : state === "available" ? "Disponível" : `Requer ${[...missing.slice(0, 2), ...(why ? [why.short] : [])].join(", ") || "estágio maior"}`}</small>
                     </span>
                     {bonus > 0 && state !== "known" && <span className={styles.bonus}>+{Math.round(bonus * 100)}%</span>}
                     {state === "current" && r && (

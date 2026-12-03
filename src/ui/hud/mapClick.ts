@@ -7,6 +7,7 @@
  *    that realm: our own realm card (CivCard), or the diplomacy card for a foreign one (civSelect →
  *    EconHud → DiploCard);
  *  - a tap on empty land or sea closes the cards.
+ *  - in the map mode Teia (M5), a tap on a Feira medallion opens that Feira's window.
  * Taps on units and taps while an order flow is armed (selected host, camp, colonists, fleet pick)
  * belong to those flows and are ignored here. CivCard owns the bus subscription.
  */
@@ -16,6 +17,40 @@ import type { CrownStore } from "./crown/crownStore";
 import { attachEcon } from "./economy/econStore";
 import { attachNavy } from "./navy/navyView";
 import { attachM5 } from "./diplo/m5View";
+import { attachSimHud } from "./simHud";
+
+/** Medallion hit radius in the Teia mode (screen px; the medallions keep a fixed pixel size). */
+const TEIA_TAP_PX = 18;
+/**
+ * M5 Teia: in the Teia map mode, the Feira medallion nearest the tap (screen radius), or 0. Only Feiras
+ * of known realms (or our own) answer, like the map draws them.
+ */
+export function teiaTap(bus: Bus, lon: number, lat: number): number {
+  const econ = attachEcon(bus);
+  const teia = econ.teia;
+  if (!teia || attachSimHud(bus).mapMode !== "teia") return 0;
+  const vw = typeof window !== "undefined" ? Math.max(1, window.innerWidth) : 1600;
+  const r = Math.max(30, (econ.viewKm / vw) * TEIA_TAP_PX);
+  const k = Math.cos((lat * Math.PI) / 180);
+  const m5 = attachM5(bus);
+  const me = econ.player;
+  let best = 0;
+  let bestD = r * r;
+  for (const n of teia.nodes) {
+    if (n.polityId !== me && !m5.knows(n.polityId) && !teia.ownIds.includes(n.id) && !n.memberPolities.some((p) => m5.knows(p))) continue;
+    let dLon = n.lon - lon;
+    if (dLon > 180) dLon -= 360;
+    else if (dLon < -180) dLon += 360;
+    const dx = dLon * 111.2 * k;
+    const dy = (n.lat - lat) * 111.2;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) {
+      bestD = d;
+      best = n.id;
+    }
+  }
+  return best;
+}
 
 /** Settlements are only picked up to this camera width (city plates still read on screen). */
 export const CITY_TAP_MAX_KM = 8000;
@@ -67,6 +102,12 @@ function settlementOwner(b: SettlementBlock | null | undefined, id: number): Pol
  */
 export function routeRealmTap(bus: Bus, player: PolityId, hit: SimHit, sid: number, cardOpen: boolean, settlements: SettlementBlock | null): void {
   const econ = attachEcon(bus);
+  // M5 Teia: in the Teia mode a Feira medallion wins over the town under it.
+  const feira = teiaTap(bus, hit.lon, hit.lat);
+  if (feira) {
+    econ.openWindow({ kind: "feira", id: feira });
+    return;
+  }
   if (sid) {
     const owner = settlementOwner(settlements, sid) || (sid === hit.settlementId ? hit.owner || hit.bandId : 0);
     if (owner === player && econ.cities.some((c) => c.settlementId === sid)) {

@@ -49,12 +49,17 @@ import {
   type TreatyView,
 } from "./types";
 import type { EconBaseline } from "./baseline";
-import { BUILDINGS, buildingByKey, ideaBit } from "./catalog";
+import { BASE_PRICE as CATALOG_BASE_PRICE, BUILDINGS, buildingByKey, costAt, ideaBit, START_FERRAMENTAS, START_MADEIRA, START_PEDRA } from "./catalog";
 
 /** Shortfall of naval goods bought from the Tesouro costs this × the realm price (econ-navy). */
 const NAVAL_BUY_MUL = 1.5;
 const BUILDING_KEYS: readonly string[] = BUILDINGS.map((b) => b.key);
 import { createFeiraNet } from "./market";
+import { createCrownRoutes } from "./crownRoutes";
+import { readerRemaining, ROTA_TAIL_MAGIC } from "./saveTail";
+import { freightCost, freightPerUnit, planSourcing, STRAIGHT_KM_MUL, type SourcingTown } from "./freight";
+/** M5 Teia: share of a realm's sales-tax rate charged on goods passing its Feiras (docs/M5-TEIA-SPEC.md §4). */
+const TRANSIT_TAX_SHARE = 0.5;
 import { aiBudget, armySupplyMul, courtMul, EDU_SHARE, eduRateMul, eduTargetMul, newBudgetLevels, SECTOR_COUNT, SECTOR_INDEX, sectorEffect, wageMul } from "./budget";
 import { BUDGET_SECTORS, bandOffer, budgetTierOf, type BudgetSector, type BudgetSectorView, type BudgetTier } from "./types";
 
@@ -195,6 +200,8 @@ interface Realm {
   /** M5: unit wages ("soldo") and unit/ship upkeep ("manutencao") booked since the last realm month (saved). */
   soldoCur: number;
   manutCur: number;
+  /** M5 Teia: freight (Rotas da Coroa, imported treaties) since the last realm month → budget.expense.fretes. Saved in the ROTA tail. */
+  freteCur?: number;
 }
 
 /** Default per-good rate % of a new realm (ai/economy.ts returns to it when a war subsidy ends). */
@@ -295,6 +302,8 @@ interface Treaty {
   lastShipped: number;
   shortMonths: number;
   awaitingPlayer: boolean;
+  /** M5 Teia: freight paid on the last delivery (moedas). Absent in older saves. */
+  freightLast?: number;
 }
 
 /** Ring buffer of the player's monthly series (HISTORY_MONTHS). */
@@ -377,6 +386,10 @@ export interface EconCoreHook {
   depositViews(viewer: PolityId, day: number): DepositView[] | null;
   /** Methods bitmask the viewer may pick for a building (Ideas). */
   methodsMask(viewer: PolityId, building: number): number;
+  /** M5: highest level building b may reach in a slot with deposit `dep` (area / richness caps). */
+  maxLevel?(slot: number, b: number, dep: number): number;
+  /** M5: a new building b could start in the town (money and goods aside). */
+  canStart?(slot: number, s: EconSettlementView, b: number): boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -525,7 +538,7 @@ export function createEconomy(parts: EconParts = {}) {
   // Perf (wall time, view only).
   let perfMs = 0;
   const now: () => number = typeof performance !== "undefined" ? () => performance.now() : () => 0;
-  const stats = { famines: 0, spikes: 0, treatiesSigned: 0, ordersApplied: 0 };
+  const stats = { famines: 0, spikes: 0, treatiesSigned: 0, ordersApplied: 0, aiBuildRefused: 0, aiRefusedBy: {} as Record<string, number> };
   // Scratch (module-level, no per-day allocation).
   const need = new Float32Array(GOOD_COUNT);
 
@@ -659,9 +672,117 @@ export function createEconomy(parts: EconParts = {}) {
         out.off = slot >= 0 ? slot * GOOD_COUNT : 0;
         out.core = true;
       },
+      // ---- M5 Teia host (docs/M5-TEIA-SPEC.md §2) ----
+      tierOf: (p) => realms.get(p)?.tier ?? 0,
+      isBand: (p) => campOfP(p) !== null,
+      forEachTown(p, fn) {
+        const d = deps;
+        if (!d) return;
+        for (let slot = 0; slot < st.n; slot++) {
+          if (st.sid[slot] < 0 || st.pol[slot] !== p) continue;
+          const s = d.settlement(st.sid[slot]);
+          if (s) fn(slot, s.id, s.lon, s.lat, s.pop, s.stage, s.cell);
+        }
+      },
+      slotOf: (sid) => slotFor(sid),
+      slotStoreRef(slot, out) {
+        out.arr = slot >= 0 && slot < st.n ? st.stock : null;
+        out.off = slot >= 0 ? slot * GOOD_COUNT : 0;
+        out.core = true;
+      },
+      slotProduced: (slot, g) => st.produced[slot * GOOD_COUNT + g],
+      slotUsed: (slot, g) => st.consumed[slot * GOOD_COUNT + g],
+      slotHasPort(slot) {
+        const b = buildingIdOf("porto");
+        if (b < 0) return false;
+        for (let l = 0; l < MAX_LOTS; l++) {
+          const i = slot * MAX_LOTS + l;
+          if (st.lotBuilding[i] === b && st.lotLevel[i] >= 1) return true;
+        }
+        return false;
+      },
+      slotHasMarket(slot) {
+        const b = buildingIdOf("mercado");
+        if (b < 0) return false;
+        for (let l = 0; l < MAX_LOTS; l++) {
+          const i = slot * MAX_LOTS + l;
+          if (st.lotBuilding[i] === b && st.lotLevel[i] >= 1) return true;
+        }
+        return false;
+      },
+      grid: () => deps!.grid,
+      ideasMask: (p) => (deps ? deps.ideasMask(p) : 0),
+      bookToll(p, v) {
+        const r = realms.get(p);
+        if (r && v > 0) r.comCur += v;
+      },
+      bookTransitTax(p, g, value) {
+        const r = realms.get(p);
+        if (!r || !(value > 0)) return;
+        const rate = r.goodTax[g] / 100;
+        if (rate > 0) r.goodsCur += value * rate * TRANSIT_TAX_SHARE;
+      },
+      transitTaxRate(p, g) {
+        const r = realms.get(p);
+        const rate = r ? r.goodTax[g] / 100 : 0;
+        return rate > 0 ? rate * TRANSIT_TAX_SHARE : 0;
+      },
     },
-    { push: (e: EconEvent) => events.push(e) },
+    {
+      push(e: EconEvent) {
+        // M5 Teia: the Chronicle names the Feira that became a hub.
+        if (e.type === "feiraHub" && e.name === undefined) e.name = net.nameOf(e.feira);
+        return events.push(e);
+      },
+    },
   );
+  // ---- M5 Teia: Rotas da Coroa (crownRoutes.ts, SIM-ROUTES) ----
+  const routes = createCrownRoutes({
+    atWar: (a, b) => a !== b && !!deps && deps.atWar(a, b),
+    treasury: (p) => (deps ? deps.treasury(p) : 0),
+    payFreight(p, v) {
+      if (!deps || !(v > 0)) return;
+      deps.addTreasury(p, -v);
+      const r = realms.get(p);
+      if (r) r.freteCur = (r.freteCur ?? 0) + v;
+    },
+    feiraBySeat(p, sid) {
+      const f = net.nodeBySeat(sid);
+      return f > 0 && net.ownerOf(f) === p ? f : 0;
+    },
+    atWarAny: (p) => !!deps && !!deps.warsOf && deps.warsOf(p) > 0,
+    feiraUse(p, f, g) {
+      // Σ last month's use of the good by p's towns whose Feira is f (unknown town → the capital's Feira).
+      // One pass over the slots per (realm, day): the AI asks for several goods and Feiras in a row.
+      if (useFor !== p || useDay !== lastDay) {
+        useFor = p;
+        useDay = lastDay;
+        useTab.clear();
+        const own = net.feirasOfRealm(p, routeOwnScratch);
+        const capF = own.length > 0 ? own[0] : 0;
+        for (let slot = 0; slot < st.n; slot++) {
+          if (st.sid[slot] < 0 || st.pol[slot] !== p) continue;
+          const nf = net.nodeOfSettlement(st.sid[slot]) || capF;
+          let row = useTab.get(nf);
+          if (!row) useTab.set(nf, (row = new Float64Array(GOOD_COUNT)));
+          for (let k = 0; k < GOOD_COUNT; k++) row[k] += st.consumed[slot * GOOD_COUNT + k];
+        }
+      }
+      return useTab.get(f)?.[g] ?? 0;
+    },
+    price: (p, g) => realms.get(p)?.price[g] ?? BASE_PRICE[g],
+    settlementPos(sid) {
+      const s = deps ? deps.settlement(sid) : null;
+      return s ? { lon: s.lon, lat: s.lat, name: deps!.settlementName ? deps!.settlementName(sid) : "" } : null;
+    },
+    net,
+    pushEvent: (e) => events.push(e),
+  });
+  const routeOwnScratch: number[] = [];
+  /** feiraUse cache (derived, per realm and day; not saved). */
+  let useFor = -1;
+  let useDay = -1;
+  const useTab = new Map<number, Float64Array>();
   onRealmsChanged = () => net.realmsChanged();
 
   /** Tax view of a realm: rates, plus the last month's sales value per good (sales-tax base) and the subsidy cut. */
@@ -704,6 +825,10 @@ export function createEconomy(parts: EconParts = {}) {
     st.consumed.fill(0, slot * G, slot * G + G);
     // A new town starts with three months of grain.
     st.stock[slot * G + GOOD.grao] = (s.pop / 1000) * 9;
+    // ...and a village's wood, stone and stone tools (GDD §6c 2026-12-03), enough for a first workshop.
+    st.stock[slot * G + GOOD.madeira] = START_MADEIRA;
+    st.stock[slot * G + GOOD.pedra] = START_PEDRA;
+    st.stock[slot * G + GOOD.ferramentas] = START_FERRAMENTAS;
     st.lotBuilding.fill(-1, slot * MAX_LOTS, slot * MAX_LOTS + MAX_LOTS);
     st.lotLevel.fill(0, slot * MAX_LOTS, slot * MAX_LOTS + MAX_LOTS);
     st.lotDeposit.fill(-1, slot * MAX_LOTS, slot * MAX_LOTS + MAX_LOTS);
@@ -723,9 +848,16 @@ export function createEconomy(parts: EconParts = {}) {
     st.famine[slot] = 0;
     st.mark[slot] = scanStamp;
     realmOf(s.polity);
+    // M5 Teia: a new town of a full-detail realm may become a Feira seat (or join one).
+    webTouch(s.polity);
     return slot;
   }
+  /** M5 Teia: towns of full-detail realms shape the web (seats, members): rebuild it at the next slot 0. */
+  function webTouch(p: PolityId): void {
+    if (p >= 0 && p < polTier.length && polTier[p] !== 0xff && polTier[p] >= 1) net.markDirty();
+  }
   function freeSlot(slot: number): void {
+    webTouch(st.pol[slot]);
     slotsVer++;
     if (slot < freeHint) freeHint = slot;
     const id = st.sid[slot];
@@ -777,6 +909,8 @@ export function createEconomy(parts: EconParts = {}) {
     }
     st.pol[slot] = to;
     slotsVer++;
+    webTouch(from);
+    webTouch(to);
     if (loot > 0 && from !== to && from > 0) {
       deps!.addTreasury(to, loot * 0.25);
       rTo.saqueCur += loot * 0.25;
@@ -1101,6 +1235,10 @@ export function createEconomy(parts: EconParts = {}) {
     b.expense.exercito = (d.armyUpkeep ? d.armyUpkeep(r.id) : 0) + r.soldoCur / r.lodMonths;
     b.expense.manutencao = r.manutCur / r.lodMonths;
     r.soldoCur = r.manutCur = 0;
+    // M5 Teia: freight of Rotas da Coroa and imported treaties, already taken from the Tesouro (payFreight /
+    // treatyMonth): booked here so the month's reconciliation ("outras") does not count it again.
+    b.expense.fretes = (r.freteCur ?? 0) / r.lodMonths;
+    r.freteCur = 0;
     // Subsidies without a Tesouro are cut (§4). Full-detail realms (econ-core) already paid their
     // producers against the Tesouro (construction.ts fiscal.pay caps by it), so their booked line is
     // always charged — cutting it here would leave the producers' money coming from nowhere.
@@ -1166,7 +1304,7 @@ export function createEconomy(parts: EconParts = {}) {
       if (want > cap * courtK * inc) want = cap * courtK * inc;
       want -= r.corteCur;
       if (m < COURT_CAP_MONTHS) {
-        const preNet = incC - (subs + b.expense.exercito + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0) + r.obrasCur + b.expense.tratados + r.corteCur);
+        const preNet = incC - (subs + b.expense.exercito + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0) + (b.expense.fretes ?? 0) + r.obrasCur + b.expense.tratados + r.corteCur);
         if (want > preNet) want = preNet;
       }
       if (want > 0) pomp = want * mo;
@@ -1177,7 +1315,7 @@ export function createEconomy(parts: EconParts = {}) {
     b.expense.corte = r.corteCur + pomp / mo;
     r.obrasCur = r.corteCur = 0;
     b.treasury = d.treasury(r.id);
-    const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0);
+    const exp = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0) + (b.expense.fretes ?? 0);
     // Tesouro moves outside the lines (view only): crown workshops, loot, own orders, and the rest of
     // the real change since the last realm month ("outras"), so the month's net is what the Tesouro did.
     let x = b.extra;
@@ -1236,6 +1374,8 @@ export function createEconomy(parts: EconParts = {}) {
     if (r.id !== d.playerPolity() && aiHook) {
       const ta = now();
       aiHook(r.id, day);
+      // M5 Teia: full-detail AI realms with ≥ 2 own Feiras route goods between them (every 6 months).
+      if (r.tier >= 1) routes.aiPlan(r.id, day);
       prof[4] += now() - ta;
     }
     if (r.id === d.playerPolity()) sampleHistory(r, day);
@@ -1256,7 +1396,7 @@ export function createEconomy(parts: EconParts = {}) {
     // Whole month, as the Orçamento donuts show it: the fixed lines plus budget.extra (crown workshops,
     // plunder, orders, the unbooked rest), so income − expense = net = the Tesouro's real move.
     let hi = b.income.capitacao + b.income.bens + b.income.producao + b.income.terra + b.income.comercio + b.income.tratados;
-    let he = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0);
+    let he = b.expense.subsidios + b.expense.exercito + b.expense.obras + b.expense.tratados + b.expense.corte + (b.expense.manutencao ?? 0) + (b.expense.educacao ?? 0) + (b.expense.fretes ?? 0);
     const x = b.extra;
     if (x) {
       hi += x.coroa + x.saques;
@@ -1327,6 +1467,70 @@ export function createEconomy(parts: EconParts = {}) {
   function capitalSlot(p: PolityId): number {
     return slotFor(deps!.capitalOf(p));
   }
+  // ---- M5 Teia: treaties ship between Feiras (docs/M5-TEIA-SPEC.md §6) ----
+  const feiraScratch: number[] = [];
+  /** Feira f serves realm p: p owns it, or trades in it (cluster member). */
+  function feiraServes(f: number, p: PolityId): boolean {
+    return f > 0 && (net.ownerOf(f) === p || net.feiraOfPolity(p) === f);
+  }
+  /** The Feira realm p ships from / receives at for a treaty: the named seat when it still serves p, else its capital Feira. Bands: 0 (camp). */
+  function resolveFeira(p: PolityId, sid: SettlementId | undefined): number {
+    if (campOfP(p)) return 0;
+    if (sid !== undefined && sid >= 0) {
+      const f = net.nodeBySeat(sid);
+      if (feiraServes(f, p)) return f;
+    }
+    const own = net.feirasOfRealm(p, feiraScratch);
+    return own.length > 0 ? own[0] : net.feiraOfPolity(p);
+  }
+  /** Map position of a realm's trade point: its Feira, else its camp or capital. */
+  function tradePos(p: PolityId, f: number): { lon: number; lat: number } | null {
+    if (f > 0) return { lon: net.lonOf(f), lat: net.latOf(f) };
+    const camp = campOfP(p);
+    if (camp) return camp;
+    const c = deps ? deps.settlement(deps.capitalOf(p)) : null;
+    return c ? { lon: c.lon, lat: c.lat } : null;
+  }
+  /** Resolved route of a treaty (scratch, valid until the next call). */
+  const tRoute = { exp: 0, imp: 0, fe: 0, fi: 0, km: 0, web: true };
+  function treatyRoute(t: Treaty): typeof tRoute {
+    const exp = t.terms.direction === "send" ? t.fromId : t.toId;
+    const imp = exp === t.fromId ? t.toId : t.fromId;
+    const fe = resolveFeira(exp, t.terms.exportFeira);
+    const fi = resolveFeira(imp, t.terms.importFeira);
+    tRoute.exp = exp;
+    tRoute.imp = imp;
+    tRoute.fe = fe;
+    tRoute.fi = fi;
+    tRoute.km = 0;
+    tRoute.web = true;
+    if (fe > 0 && fi > 0) {
+      if (fe === fi) return tRoute;
+      const k = net.pathKm(fe, fi);
+      if (k >= 0) {
+        tRoute.km = k;
+        return tRoute;
+      }
+    }
+    // No web path (a band's camp, a cut web): straight km × STRAIGHT_KM_MUL.
+    const a = tradePos(exp, fe);
+    const b = tradePos(imp, fi);
+    tRoute.web = false;
+    tRoute.km = a && b ? kmBetween(a.lon, a.lat, b.lon, b.lat) * STRAIGHT_KM_MUL : 0;
+    return tRoute;
+  }
+  /** Freight paid from a realm's Tesouro, booked on its "fretes" line at the realm month. */
+  function payFrete(p: PolityId, v: number): number {
+    const d = deps;
+    if (!d || !(v > 0)) return 0;
+    const t = d.treasury(p);
+    const paid = t > 0 ? (v < t ? v : t) : 0;
+    if (paid <= 0) return 0;
+    d.addTreasury(p, -paid);
+    const r = realms.get(p);
+    if (r) r.freteCur = (r.freteCur ?? 0) + paid;
+    return paid;
+  }
   function treatyMonth(t: Treaty, day: number): void {
     const d = deps!;
     if (t.state === "proposed") {
@@ -1335,34 +1539,46 @@ export function createEconomy(parts: EconParts = {}) {
     }
     if (t.state !== "active") return;
     if (d.atWar(t.fromId, t.toId)) return endTreaty(t, "broken", day);
-    const exp = t.terms.direction === "send" ? t.fromId : t.toId;
-    const imp = exp === t.fromId ? t.toId : t.fromId;
+    const rt = treatyRoute(t);
+    const exp = rt.exp;
+    const imp = rt.imp;
+    const fe = rt.fe;
+    const fi = rt.fi;
     const a = capitalSlot(exp);
     const b = capitalSlot(imp);
     const campE = campOfP(exp);
     const campI = campOfP(imp);
     if ((a < 0 && !campE) || (b < 0 && !campI)) return endTreaty(t, "broken", day);
     const g = t.terms.good;
-    const G = GOOD_COUNT;
-    void G;
-    // Ships from the exporter's store (its Feira's capital celeiro or aggregated ledger) to the importer's.
-    const q = Math.min(t.terms.qty, storeAvail(exp, g));
-    const pay = Math.min(q * t.terms.price, Math.max(0, d.treasury(imp)));
-    const shipped = t.terms.price > 0 ? Math.min(q, pay / t.terms.price) : q;
-    storeMove(exp, g, -shipped);
-    storeMove(imp, g, shipped);
+    // Freight over the web (GDD §6d "Um só frete"): paid by the importer; a band importer → the exporter.
+    const fpu = freightPerUnit(rt.km);
+    const impFr = campI ? 0 : fpu;
+    // Ships from the exporter's Feira store (seat celeiro / member ledger; a band: its herds and hunt).
+    const avail = !campE && fe > 0 ? net.nodeSurplus(fe, exp, g, 0) : storeAvail(exp, g);
+    const q = Math.min(t.terms.qty, avail);
+    const unit = t.terms.price + impFr;
+    const pay = Math.min(q * unit, Math.max(0, d.treasury(imp)));
+    let shipped = unit > 0 ? Math.min(q, pay / unit) : q;
+    if (shipped > 0) {
+      if (!campE && fe > 0) shipped = net.nodeTake(fe, exp, g, shipped);
+      else storeMove(exp, g, -shipped);
+      if (!campI && fi > 0) net.nodeGive(fi, imp, g, shipped);
+      else storeMove(imp, g, shipped);
+    }
     const ri = campI ? null : realmOf(imp);
     if (ri && shipped > 0.05 && !(ri.seen & (1 << g))) {
       ri.seen |= 1 << g;
       const cs = d.settlement(d.capitalOf(imp));
       if (allowEvent(ri, 3, day, imp === d.playerPolity())) events.push({ type: "goodArrived", polityId: imp, good: g, day, lon: cs ? cs.lon : 0, lat: cs ? cs.lat : 0 });
     }
-    if (pay > 0) {
-      d.addTreasury(imp, -pay);
-      d.addTreasury(exp, pay);
-      if (!campE) realmOf(exp).budget.income.tratados += pay;
-      if (!campI) realmOf(imp).budget.expense.tratados += pay;
+    const goodsPay = shipped * t.terms.price;
+    if (goodsPay > 0) {
+      d.addTreasury(imp, -goodsPay);
+      d.addTreasury(exp, goodsPay);
+      if (!campE) realmOf(exp).budget.income.tratados += goodsPay;
+      if (!campI) realmOf(imp).budget.expense.tratados += goodsPay;
     }
+    t.freightLast = shipped > 0 ? payFrete(campI ? exp : imp, shipped * fpu) : 0;
     t.lastShipped = shipped;
     t.monthsDone++;
     t.shortMonths = shipped < 0.5 * t.terms.qty ? t.shortMonths + 1 : 0;
@@ -1405,7 +1621,10 @@ export function createEconomy(parts: EconParts = {}) {
     const isShipper = shipper === who;
     void sells;
     if (isShipper) return t.terms.price >= r.price[g] * 1.1 && r.stock[g] > t.terms.qty * 3;
-    return t.terms.price <= r.price[g] * 0.9 || (r.prod[g] < r.cons[g] && t.terms.price <= r.price[g] * 1.2);
+    // M5 Teia: the importer weighs the price plus the freight it pays over the web (a band exporter
+    // ships from its camp: straight km × 1.5).
+    const cost = t.terms.price + freightPerUnit(treatyRoute(t).km);
+    return cost <= r.price[g] * 0.9 || (r.prod[g] < r.cons[g] && cost <= r.price[g] * 1.2);
   }
 
   // ---- orders (§13) ----
@@ -1448,11 +1667,22 @@ export function createEconomy(parts: EconParts = {}) {
         if (o.targetId === o.polityId || !(t.good >= 0 && t.good < GOOD_COUNT) || !(t.qty > 0 && t.qty <= 1e5) || !(t.price >= 0) || !(t.months >= 1 && t.months <= 600)) return "invalid";
         if (d.atWar(o.polityId, o.targetId)) return "invalid";
         if (activeTreaties(o.polityId) >= MAX_TREATIES_PER_REALM) return "limit";
+        // M5 Teia: the named Feiras must be the exporter's / importer's (by role); stored resolved.
+        const dir = t.direction === "receive" ? "receive" : "send";
+        const expP = dir === "send" ? o.polityId : o.targetId;
+        const impP = expP === o.polityId ? o.targetId : o.polityId;
+        if (t.exportFeira !== undefined && !campOfP(expP) && !feiraServes(net.nodeBySeat(t.exportFeira), expP)) return "invalid";
+        if (t.importFeira !== undefined && !campOfP(impP) && !feiraServes(net.nodeBySeat(t.importFeira), impP)) return "invalid";
+        const feE = resolveFeira(expP, t.exportFeira);
+        const feI = resolveFeira(impP, t.importFeira);
+        const terms: TreatyTerms = { good: t.good, qty: t.qty, price: t.price, months: Math.floor(t.months), direction: dir };
+        if (feE > 0) terms.exportFeira = net.seatOf(feE);
+        if (feI > 0) terms.importFeira = net.seatOf(feI);
         const tr: Treaty = {
           id: nextTreatyId++,
           fromId: o.polityId,
           toId: o.targetId,
-          terms: { good: t.good, qty: t.qty, price: t.price, months: Math.floor(t.months), direction: t.direction === "receive" ? "receive" : "send" },
+          terms,
           state: "proposed",
           startDay: day,
           proposedDay: day,
@@ -1496,6 +1726,14 @@ export function createEconomy(parts: EconParts = {}) {
         const k = SECTOR_INDEX[o.sector];
         if (k === undefined || !Number.isFinite(o.level)) return "invalid";
         r.budgetLv[k] = Math.round(Math.max(0, Math.min(1, o.level)) * 100);
+        break;
+      }
+      case "createCrownRoute":
+      case "editCrownRoute":
+      case "cancelCrownRoute": {
+        // M5 Teia: Rotas da Coroa (crownRoutes.ts).
+        const res = routes.applyOrder(o, day, source);
+        if (res) return res;
         break;
       }
       case "buildInLot":
@@ -1598,14 +1836,29 @@ export function createEconomy(parts: EconParts = {}) {
     const feiras: FeiraView[] = [];
     const flows: EconSnapshot["flows"] = [];
     if (r) {
-      // The viewer's Feira first, then the Feiras its routes reach.
-      const own = r.feira;
+      // The viewer's Feiras first (capital first; M5 Teia: every own Feira), then the Feiras they link to.
+      const ownList = net.feirasOfRealm(viewer, []);
+      if (ownList.length === 0 && r.feira > 0) ownList.push(r.feira);
+      const own = ownList.length > 0 ? ownList[0] : r.feira;
       const fv = net.view(own);
-      if (fv) feiras.push(fv);
-      for (const f of net.neighbours(own, [])) {
+      const listed = new Set<number>();
+      for (const f of ownList) {
         const v = net.view(f);
-        if (v) feiras.push(v);
+        if (v && !listed.has(f)) {
+          listed.add(f);
+          feiras.push(v);
+        }
       }
+      const nb: number[] = [];
+      for (const of of ownList)
+        for (const f of net.neighbours(of, nb)) {
+          if (listed.has(f)) continue;
+          const v = net.view(f);
+          if (v) {
+            listed.add(f);
+            feiras.push(v);
+          }
+        }
       if (!fv) {
         const capId = d.capitalOf(viewer);
         const cap = d.settlement(capId);
@@ -1626,8 +1879,10 @@ export function createEconomy(parts: EconParts = {}) {
       // Treaty flows (golden dotted lines on the map).
       for (const t of treaties) {
         if (t.state !== "active" || (t.fromId !== viewer && t.toId !== viewer)) continue;
-        const a = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.fromId : t.toId)) ?? campOfP(t.terms.direction === "send" ? t.fromId : t.toId);
-        const b = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.toId : t.fromId)) ?? campOfP(t.terms.direction === "send" ? t.toId : t.fromId);
+        // M5 Teia: drawn between the two Feiras of the treaty (camp / capital when there is none).
+        const rt = treatyRoute(t);
+        const a = tradePos(rt.exp, rt.fe);
+        const b = tradePos(rt.imp, rt.fi);
         if (a && b) flows.push({ fromLon: a.lon, fromLat: a.lat, toLon: b.lon, toLat: b.lat, good: t.terms.good, qty: t.lastShipped, kind: "tratado", blocked: false });
       }
     }
@@ -1638,6 +1893,8 @@ export function createEconomy(parts: EconParts = {}) {
       citiesSentDay = day;
       citiesSentFor = viewer;
       cities = [];
+      const ownF = net.feirasOfRealm(viewer, []);
+      const capF = ownF.length > 0 ? ownF[0] : net.feiraOfPolity(viewer);
       for (let slot = 0; slot < st.n; slot++) {
         if (st.sid[slot] < 0 || st.pol[slot] !== viewer) continue;
         const id = st.sid[slot];
@@ -1678,6 +1935,9 @@ export function createEconomy(parts: EconParts = {}) {
           obraCap: st.obraCap[slot],
           area: coreHook ? coreHook.area(slot) : [],
           deposits: coreHook ? coreHook.slotDeposits(slot) : [],
+          // M5 Teia: the town's Feira (its nearest own seat; unknown → the capital's).
+          feiraNode: net.nodeOfSettlement(id) || capF,
+          feiraName: net.nameOf(net.nodeOfSettlement(id) || capF),
         });
         if (cities.length >= 400) break;
       }
@@ -1697,7 +1957,14 @@ export function createEconomy(parts: EconParts = {}) {
       for (const t of treaties) {
         if (t.fromId !== viewer && t.toId !== viewer) continue;
         if (t.state !== "active" && t.state !== "proposed" && day - t.startDay > 360 * 3) continue;
+        const rt = treatyRoute(t);
+        const fname = (p: PolityId, f: number) => (f > 0 ? net.nameOf(f) : campOfP(p) ? `Acampamento de ${d.polityName ? d.polityName(p) : "bando"}` : "");
         tv.push({
+          exportFeiraName: fname(rt.exp, rt.fe),
+          importFeiraName: fname(rt.imp, rt.fi),
+          freightKm: rt.web ? rt.km : -1,
+          freightLast: t.freightLast ?? 0,
+          freightPerMonth: freightCost(t.terms.qty, rt.km),
           id: t.id,
           fromId: t.fromId,
           fromName: d.polityName ? d.polityName(t.fromId) : "",
@@ -1736,6 +2003,9 @@ export function createEconomy(parts: EconParts = {}) {
       unlocked: [],
       msPerDay: perfMs,
       sectors: r ? sectorViews(r) : null,
+      // M5 Teia: the web (null = unchanged for this viewer) and the viewer's Rotas da Coroa.
+      teia: net.teiaView(viewer),
+      crownRoutes: r ? routes.views(viewer) : [],
     };
   }
   /** M5 Orçamento por setor rows for the UI (BUDGET_SECTORS order). */
@@ -1897,6 +2167,7 @@ export function createEconomy(parts: EconParts = {}) {
     if (coreHook) h = fnv(h, coreHook.checksum());
     if (baseHook) h = fnv(h, baseHook.checksum());
     h = net.checksum(h);
+    h = routes.checksum(h);
     return h >>> 0;
   }
 
@@ -1970,6 +2241,12 @@ export function createEconomy(parts: EconParts = {}) {
       w.u8(baseHook ? 1 : 0);
       if (baseHook) baseHook.codec.save(w);
       net.save(w);
+      // M5 Teia ROTA tail (saveTail.ts): Rotas da Coroa + per-realm freight accumulators.
+      w.i32(ROTA_TAIL_MAGIC);
+      w.u8(0);
+      routes.save(w);
+      w.i32(realmList.length);
+      for (const r of realmList) w.f64(r.freteCur ?? 0);
     },
     load(rd: StateReader) {
       const cap = rd.i32();
@@ -2044,6 +2321,17 @@ export function createEconomy(parts: EconParts = {}) {
       if (rd.u8() === 1 && coreHook) coreHook.codec.load(rd);
       if (rd.u8() === 1 && baseHook) baseHook.codec.load(rd);
       net.load(rd, realmList);
+      // M5 Teia ROTA tail (absent in older saves → no routes, no freight booked).
+      if (readerRemaining(rd) > 0) {
+        if (rd.i32() !== ROTA_TAIL_MAGIC) throw new Error("economy: bad Rotas tail");
+        rd.u8();
+        routes.load(rd);
+        const nf = rd.i32();
+        for (let k = 0; k < nf; k++) {
+          const v = rd.f64();
+          if (k < realmList.length) realmList[k].freteCur = v;
+        }
+      } else routes.reset();
       events = [];
       freeHint = 0;
       histDirty = mapDirty = true;
@@ -2070,9 +2358,16 @@ export function createEconomy(parts: EconParts = {}) {
       const d = deps;
       // A new dynasty (logged order: deterministic) gets its full-detail tiers at once, not at the next yearly.
       const pl = d.playerPolity();
-      if (pl !== tierPlayer) {
+      // Also when the player's realm row appears later (a band settling creates it at tier 0): without
+      // this it ran the aggregated far-realm model (crafts with no buildings) until the next yearly pass.
+      const plRealm = pl ? realms.get(pl) : undefined;
+      if (pl !== tierPlayer || (plRealm && plRealm.tier !== 2)) {
         tierPlayer = pl;
-        if (pl) recomputeTiers();
+        if (pl) {
+          recomputeTiers();
+          // M5 Teia: full-detail realms own per-town Feiras; the LOD reshaped them.
+          net.markDirty();
+        }
       }
       // econ-core baseline.ts: slot bookkeeping of the aggregated far-realm economy (O(N/30) int compares).
       let tp = now();
@@ -2114,6 +2409,8 @@ export function createEconomy(parts: EconParts = {}) {
       prof[3] += tq - tp;
       tp = tq;
       for (let k = 0; k < treaties.length; k++) if (treaties[k].id % ECON_CYCLE_DAYS === slot) treatyMonth(treaties[k], day);
+      // M5 Teia: Rotas da Coroa on this slot, before the Feira net's day (they count on its edges).
+      routes.daily(day);
       tq = now();
       prof[5] += tq - tp;
       tp = tq;
@@ -2147,6 +2444,7 @@ export function createEconomy(parts: EconParts = {}) {
       // After the compaction, so the Feira net re-links against the same list a resumed run loads.
       net.yearly();
       treaties = treaties.filter((t) => t.state === "active" || t.state === "proposed" || lastDay - t.startDay < 360 * 5);
+      routes.compact((p) => realms.has(p));
     },
     syncSettlements,
     onSettlementFounded(id: SettlementId) {
@@ -2162,6 +2460,85 @@ export function createEconomy(parts: EconParts = {}) {
       if (slot >= 0) transfer(slot, from, to, lastDay);
     },
     applyOrder,
+    // ---- M5 Teia (SIM-ROUTES) ----
+    /** Rotas da Coroa of every realm (harness), or of one realm. */
+    crownRouteCount: (p?: PolityId) => (p === undefined ? routes.total() : routes.countOf(p)),
+    /** A crown lot may rise a level now (finished, below its cap): the AI skips hopeless raise orders. */
+    canRaise(slot: number, lot: number): boolean {
+      if (slot < 0 || slot >= st.n || lot < 0 || lot >= MAX_LOTS || !coreHook || !coreHook.maxLevel) return false;
+      const i = slot * MAX_LOTS + lot;
+      const b = st.lotBuilding[i];
+      if (b < 0 || st.lotBuild[i] > 0) return false;
+      return st.lotLevel[i] < coreHook.maxLevel(slot, b, st.lotDeposit[i]);
+    },
+    /** A NEW building `key` could start in the town now (stage, coast, Idea, land / free deposit); money and goods aside. */
+    canStartBuild(slot: number, key: string): boolean {
+      if (slot < 0 || slot >= st.n || st.sid[slot] < 0 || !coreHook || !coreHook.canStart || !deps) return false;
+      const b = buildingIdOf(key);
+      const s = deps.settlement(st.sid[slot]);
+      return b >= 0 && !!s && coreHook.canStart(slot, s, b);
+    },
+    /**
+     * Money a crown build of this level costs, as startBuild checks it for an order (Riqueza + goods at
+     * the order path's prices: construction.ts lotOrder binds no realm, so the base prices; no freight).
+     */
+    buildMoney(key: string, level: number): number {
+      const def = buildingByKey(key);
+      if (!def) return Infinity;
+      const c = costAt(def, level);
+      let m = c.riqueza;
+      for (const g of c.goods) m += g.qty * CATALOG_BASE_PRICE[g.good];
+      return m;
+    },
+    /**
+     * The goods of level `level` of building `key` are at hand for a crown build in the town: its own
+     * celeiro, else with the other towns of its Feira (planSourcing without the national stock).
+     */
+    goodsReady(slot: number, key: string, level: number): boolean {
+      if (slot < 0 || slot >= st.n || st.sid[slot] < 0) return false;
+      const def = buildingByKey(key);
+      if (!def) return false;
+      const goods = costAt(def, level).goods;
+      if (goods.length === 0) return true;
+      const o = slot * GOOD_COUNT;
+      let own = true;
+      for (let k = 0; k < goods.length && own; k++) if (st.stock[o + goods[k].good] < goods[k].qty - 1e-6) own = false;
+      if (own) return true;
+      const src = api.sourcing(st.pol[slot], st.sid[slot]);
+      return !!src && planSourcing(src.target, goods, src.towns, src.webKm, false).ok;
+    },
+    /** A level finished (econ-core): a Porto or Mercado of a full-detail realm re-shapes the Teia. */
+    noteBuildingDone(p: PolityId, b: number, level: number): void {
+      if (level !== 1) return;
+      if (b === buildingIdOf("porto") || b === buildingIdOf("mercado")) webTouch(p);
+    },
+    /**
+     * Build-goods sourcing input for a crown order (construction.ts planSourcing): the realm's live towns
+     * with their Feira and celeiro, and the web km between Feiras. Built on demand (crown orders are rare).
+     */
+    sourcing(p: PolityId, targetSid: SettlementId): { target: SourcingTown; towns: SourcingTown[]; webKm: (a: number, b: number) => number } | null {
+      const ts = slotFor(targetSid);
+      if (ts < 0 || st.pol[ts] !== p) return null;
+      const own = net.feirasOfRealm(p, []);
+      const capF = own.length > 0 ? own[0] : net.feiraOfPolity(p);
+      const G = GOOD_COUNT;
+      let target: SourcingTown | null = null;
+      const towns: SourcingTown[] = [];
+      for (let slot = 0; slot < st.n; slot++) {
+        if (st.sid[slot] < 0 || st.pol[slot] !== p) continue;
+        const sid = st.sid[slot];
+        const t: SourcingTown = { sid, feira: net.nodeOfSettlement(sid) || capF, stock: st.stock.subarray(slot * G, slot * G + G) };
+        if (sid === targetSid) target = t;
+        towns.push(t);
+      }
+      if (!target) return null;
+      return { target, towns, webKm: (a, b) => net.pathKm(a, b) };
+    },
+    /** AI treaty letters: own Feiras of a realm (capital first) and their seat ids / surplus. */
+    feirasOf: (p: PolityId) => net.feirasOfRealm(p, []),
+    feiraOf: (p: PolityId) => net.feiraOfPolity(p),
+    feiraSeat: (f: number) => net.seatOf(f),
+    feiraSurplus: (f: number, p: PolityId, g: GoodId) => net.nodeSurplus(f, p, g, 0),
     armySupply: (p: PolityId) => realms.get(p)?.armySupply ?? 1,
     armyQualityMul: (p: PolityId) => 0.7 + 0.3 * (realms.get(p)?.armySupply ?? 1),
     templeFe: (id: SettlementId) => {
@@ -2221,6 +2598,10 @@ export function createEconomy(parts: EconParts = {}) {
       st.stock[slot * G + GOOD.tecidos] = Math.max(0, st.stock[slot * G + GOOD.tecidos] - 0.5 * k);
     },
     /** Installers for the parts that land later (ai/economy.ts, construction.ts). */
+    /** Area potentials 0..1 of a slot (econ-core), or null when the core is not installed (AI reads it). */
+    areaOf(slot: number): number[] | null {
+      return coreHook ? coreHook.area(slot) : null;
+    },
     setAi(fn: ((p: PolityId, day: number) => void) | null) {
       aiHook = fn;
     },

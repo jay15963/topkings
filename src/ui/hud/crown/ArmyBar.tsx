@@ -23,6 +23,7 @@ import { SupplyLine } from "./m3/DepthBits";
 import EmbarkButton from "../navy/EmbarkButton";
 import { Tip } from "../codex/Tip";
 import { ArmyUnits, colonoOf } from "./WarSheets";
+import ColonyPreview from "./ColonyPreview";
 
 export interface ArmyBarProps {
   bus: Bus;
@@ -424,19 +425,21 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
           Acampar
         </button>
         {!expanded && colono && (
-          <button
-            type="button"
-            className={styles.order}
-            data-gold
-            disabled={locked}
-            title={colono.coastal === undefined ? "Fundar uma aldeia aqui" : colono.coastal ? "Fundar aqui · com mar" : "Fundar aqui · sem mar"}
-            onClick={() => void store.submit({ kind: "colonize", polityId: pid, armyId: a.id, unitId: colono.id } as unknown as Parameters<CrownStore["submit"]>[0], "colonists")}
-          >
-            <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
-              <path d="M-8 8 L-8 -1 L0 -8 L8 -1 L8 8 Z M-3 8 L-3 2 L3 2 L3 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
-            </svg>
-            <span className={styles.orderLabel}>Colonizar</span>
-          </button>
+          <Tip title={colono.coastal === undefined ? "Fundar uma aldeia aqui" : colono.coastal ? "Fundar aqui · com mar" : "Fundar aqui · sem mar"} content={<ColonyPreview bus={bus} army={a} coastal={colono.coastal} />} side="above">
+            <button
+              type="button"
+              className={styles.order}
+              data-gold
+              disabled={locked}
+              aria-label="Colonizar: fundar uma aldeia aqui"
+              onClick={() => void store.submit({ kind: "colonize", polityId: pid, armyId: a.id, unitId: colono.id } as unknown as Parameters<CrownStore["submit"]>[0], "colonists")}
+            >
+              <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
+                <path d="M-8 8 L-8 -1 L0 -8 L8 -1 L8 8 Z M-3 8 L-3 2 L3 2 L3 8" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+              </svg>
+              <span className={styles.orderLabel}>Colonizar</span>
+            </button>
+          </Tip>
         )}
         <button type="button" className={styles.ok} disabled={!pv || locked} data-ready={(pv && !locked) || undefined} onClick={ok}>
           OK
