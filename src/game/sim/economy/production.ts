@@ -60,6 +60,8 @@ export interface EconFiscalPort {
   collect(polity: number, line: EconIncomeLine, amount: number): void;
   /** Money out of the Tesouro by budget line; returns the amount actually paid (≤ amount). */
   pay(polity: number, line: EconExpenseLine, amount: number): number;
+  /** View-only: the untaxed base of a tax this month (stratum income, good use, lot profit) for the live forecast. */
+  noteBase?(polity: number, line: "capitacao" | "bens" | "producao", key: number, base: number): void;
 }
 export type EconIncomeLine = "capitacao" | "producao" | "bens" | "coroa";
 export type EconExpenseLine = "subsidios" | "obras" | "corte";
@@ -1050,6 +1052,7 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
     let profit = revenue + subsidy - inCost - wages;
     if (profit > 0 && kind !== 2) {
       const tax = profit * prodTax;
+      fiscal.noteBase?.(polity, "producao", 0, profit);
       if (tax > 0) fiscal.collect(polity, "producao", tax);
       profit -= tax;
     }

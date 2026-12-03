@@ -78,7 +78,7 @@ export default function Ledger({ store }: { store: EconStore }) {
           </div>
           <div className={styles.headStats}>
             <Stat label="Tesouro Real" value={fmtMoney(s.treasury)} coin />
-            <Stat label="Saldo do mês" value={(s.budget && s.budget.net >= 0 ? "+" : "") + fmtMoney(s.budget?.net ?? 0)} tone={(s.budget?.net ?? 0) >= 0 ? "good" : "bad"} />
+            <Stat label="Saldo do mês" value={((s.forecast ?? s.budget) && (s.forecast ?? s.budget)!.net >= 0 ? "+" : "") + fmtMoney((s.forecast ?? s.budget)?.net ?? 0)} tone={((s.forecast ?? s.budget)?.net ?? 0) >= 0 ? "good" : "bad"} />
             <Stat label="Mês" value={`${s.month}`} />
           </div>
           <RangePicker store={store} />
@@ -187,8 +187,8 @@ function Overview({ store, s }: { store: EconStore; s: EconSnapshot }) {
     <div className={styles.grid2}>
       <div className={styles.kpis}>
         <Kpi label="Tesouro Real" value={fmtMoney(s.treasury)} spark={h?.treasury.subarray(0, n)} color="#c99a2e" />
-        <Kpi label="Receita / mês" value={fmtMoney(s.budget ? itemsTotal(incomeItems(s.budget)) : 0)} spark={h?.income.subarray(0, n)} color="#3f7a3a" />
-        <Kpi label="Despesa / mês" value={fmtMoney(s.budget ? itemsTotal(expenseItems(s.budget)) : 0)} spark={h?.expense.subarray(0, n)} color="#a8321e" />
+        <Kpi label={s.forecast ? "Receita / mês (prevista)" : "Receita / mês"} value={fmtMoney((s.forecast ?? s.budget) ? itemsTotal(incomeItems((s.forecast ?? s.budget)!)) : 0)} spark={h?.income.subarray(0, n)} color="#3f7a3a" />
+        <Kpi label={s.forecast ? "Despesa / mês (prevista)" : "Despesa / mês"} value={fmtMoney((s.forecast ?? s.budget) ? itemsTotal(expenseItems((s.forecast ?? s.budget)!)) : 0)} spark={h?.expense.subarray(0, n)} color="#a8321e" />
         <Kpi label="População" value={fmtNum(pop)} />
         <Kpi label="Padrão de vida" value={`${sol.toFixed(1).replace(".", ",")} / 10`} meter={sol / 10} />
         <Kpi label="Instrução" value={`${Math.round(s.instrucao * 100)}%`} meter={s.instrucao} spark={h?.instrucao.subarray(0, n)} color="#5d7fa3" />
@@ -645,9 +645,9 @@ function Taxes({ store, s }: { store: EconStore; s: EconSnapshot }) {
           <RateSlider label="Tarifa de fronteira" value={t.tariff} onCommit={(v) => void store.order({ kind: "setTradeTax", polityId: s.polityId, tariff: v, production: t.production }, "tick")} />
           <RateSlider label="Imposto sobre produção" value={t.production} onCommit={(v) => void store.order({ kind: "setTradeTax", polityId: s.polityId, tariff: t.tariff, production: v }, "tick")} />
         </Card>
-        {s.budget && (
+        {(s.forecast ?? s.budget) && (
           <Card title="Receita do mês">
-            <Donut items={incomeItems(s.budget)} fmt={fmtMoney} center={<><b>{fmtMoney(itemsTotal(incomeItems(s.budget)))}</b><span>moedas</span></>} size={130} />
+            <Donut items={incomeItems((s.forecast ?? s.budget)!)} fmt={fmtMoney} center={<><b>{fmtMoney(itemsTotal(incomeItems((s.forecast ?? s.budget)!)))}</b><span>moedas</span></>} size={130} />
           </Card>
         )}
       </div>
@@ -846,7 +846,7 @@ function Budget({ store, s }: { store: EconStore; s: EconSnapshot }) {
   const short = useShortScreen();
   const h = store.history;
   const n = h?.n ?? 0;
-  const b = s.budget;
+  const b = (s.forecast ?? s.budget);
   const net = new Float32Array(n);
   if (h) for (let i = 0; i < n; i++) net[i] = h.income[i] - h.expense[i];
   return (

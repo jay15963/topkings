@@ -108,6 +108,7 @@ export function popsSlot(st: EconCore, slot: number, s: EconSettlementView, ctx:
     const kp = people / 1000;
     const income = st.income[so + k];
     const tax = income * fiscal.headTaxRate(polity, k);
+    if (income > 0) fiscal.noteBase?.(polity, "capitacao", k, income);
     if (tax > 0) fiscal.collect(polity, "capitacao", tax);
     const net = income - tax;
     const save = net * sd.saveRate;

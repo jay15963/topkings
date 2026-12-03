@@ -407,6 +407,7 @@ export function runSlotMonth(st: EconCore, slot: number, s: EconSettlementView, 
   for (let g = 0; g < G; g++) {
     const c = st.consumed[go + g];
     if (c > 0 && SCR_TAXMUL[g] > 1) salesTax += c * SCR_PRICE[g] * (SCR_TAXMUL[g] - 1);
+    if (c > 0) ctx.fiscal.noteBase?.(st.polity[slot], "bens", g, c * SCR_PRICE[g]);
   }
   if (salesTax > 0) ctx.fiscal.collect(st.polity[slot], "bens", salesTax);
 }
@@ -478,6 +479,10 @@ export interface HostRealm {
   subsWantCur?: number;
   /** View-only: crown workshops' profit paid into the Tesouro this month (budget.extra.coroa). */
   coroaCur?: number;
+  /** View-only (never saved): untaxed bases of this month for the live forecast (index.ts forecast). */
+  fcHeadCur?: Float64Array;
+  fcGoodsCur?: Float64Array;
+  fcProdCur?: number;
   armyNeed: Float32Array;
   armyGot: Float32Array;
   armyPerKPop: number;
@@ -555,6 +560,12 @@ export function createCoreParts(opts: {
     headTaxRate: (_p, k) => (realm ? HEAD_TAX[realm.stratumTax[k]] ?? 0.1 : 0.1),
     productionTaxRate: () => (realm ? realm.prodTax / 100 : 0.1),
     goodRate: (_p, g) => (realm ? realm.goodTax[g] / 100 : 0),
+    noteBase(_p, line, key, base) {
+      if (!realm || !(base > 0)) return;
+      if (line === "capitacao") (realm.fcHeadCur ??= new Float64Array(3))[key] += base;
+      else if (line === "bens") (realm.fcGoodsCur ??= new Float64Array(G))[key] += base;
+      else realm.fcProdCur = (realm.fcProdCur ?? 0) + base;
+    },
     collect(p, line, v) {
       if (!realm || v <= 0) return;
       if (line === "capitacao") realm.headCur += v;

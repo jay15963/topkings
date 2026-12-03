@@ -703,6 +703,8 @@ export interface EconSnapshot {
   month: number;
   treasury: number;
   budget: BudgetView | null;
+  /** Live forecast: last month re-taxed at today's rates/levels (null = unchanged since the close). */
+  forecast?: BudgetView | null;
   taxes: TaxView | null;
   /** Realm totals, GOOD_COUNT each. */
   stock: Float32Array;

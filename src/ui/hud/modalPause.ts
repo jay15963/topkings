@@ -16,11 +16,18 @@ export function openDialogs(): number {
 
 export function installModalPause(time: TimeController, say: (text: string) => void): () => void {
   let ours = false;
+  let pending: Parameters<TimeController["resume"]>[0] | null = null;
   let lastSay = -1e9;
-  time.resumeGuard = () => {
+  time.resumeGuard = (reason) => {
     if (openDialogs() === 0) return false;
+    // Any resume (an event closing, a ceremony ending) waits while a card is still open, and happens
+    // when the last one closes.
+    if (reason !== "user") {
+      pending = reason;
+      return true;
+    }
     const now = performance.now();
-    if (now - lastSay > SAY_EVERY_MS) {
+    if (reason === "user" && now - lastSay > SAY_EVERY_MS) {
       lastSay = now;
       say("Feche o cartão aberto para o tempo voltar a correr");
     }
@@ -31,10 +38,15 @@ export function installModalPause(time: TimeController, say: (text: string) => v
     if (n > 0 && !time.state.paused) {
       time.pause("menu");
       ours = true;
-    } else if (n === 0 && ours) {
+    } else if (n === 0 && (ours || pending)) {
+      const p = pending;
+      pending = null;
+      if (ours && time.pauseReason === "menu") time.resume("menu");
+      else if (p && time.state.paused) time.resume(p);
       ours = false;
-      if (time.pauseReason === "menu") time.resume("menu");
     } else if (n > 0 && time.pauseReason !== "menu") ours = false;
+    // A player's own pause while nothing is pending stays a pause.
+    if (time.pauseReason === "user") pending = null;
   }, POLL_MS);
   return () => {
     window.clearInterval(id);

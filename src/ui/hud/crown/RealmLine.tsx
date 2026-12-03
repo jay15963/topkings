@@ -45,7 +45,8 @@ export default function RealmLine({ realm, bus }: { realm: RealmEconomy; bus: Bu
   const econ = attachEcon(bus);
   useEcon(econ);
   const s = econ.snap && econ.snap.polityId === realm.polityId ? econ.snap : null;
-  const net = s?.budget ? s.budget.net : realm.riquezaNet;
+  const bud = s ? (s.forecast ?? s.budget) : null;
+  const net = bud ? bud.net : realm.riquezaNet;
   let food = 0;
   let foodNet = 0;
   if (s) for (const g of FOOD) {

@@ -209,12 +209,12 @@ export class TimeController {
     this.bus.emit("pauseChange", { paused: true, reason });
   }
 
-  /** UI guard: returns true (and explains itself) to keep a player's resume from going through. */
-  resumeGuard: (() => boolean) | null = null;
+  /** UI guard: returns true to keep a resume from going through (an open card holds the clock). */
+  resumeGuard: ((reason: PauseReason) => boolean) | null = null;
 
   resume(reason: PauseReason = "user"): void {
     if (!this.paused) return;
-    if (reason === "user" && this.resumeGuard?.()) return;
+    if (this.resumeGuard?.(reason)) return;
     this.paused = false;
     this.reason = null;
     this.rate = SPEED_DAYS_PER_SECOND[this.speed];

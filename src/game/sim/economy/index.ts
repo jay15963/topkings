@@ -137,6 +137,12 @@ interface Realm {
   budget: BudgetView;
   /** Income components this month (accumulated by settlements). */
   headCur: number;
+  /** View-only, never saved: untaxed bases of the running month (construction.ts noteBase). */
+  fcHeadCur?: Float64Array;
+  fcGoodsCur?: Float64Array;
+  fcProdCur?: number;
+  /** View-only, never saved: bases and rates at the last month close (live forecast while paused). */
+  fc?: { head: Float64Array; goods: Float64Array; prod: number; stratum: Uint8Array; prodTax: number; tariff: number; goodTax: Int16Array; lv: Uint8Array } | null;
   goodsCur: number;
   prodTaxCur: number;
   subsCur: number;
@@ -1192,6 +1198,22 @@ export function createEconomy(parts: EconParts = {}) {
     r.baseNet = inc - exp;
     b.net = booked + other;
     r.bookTier = r.tier;
+    // Live forecast (view only): keep the month's untaxed bases and the rates they were taxed at.
+    if (r.fcHeadCur || r.fcGoodsCur || r.fcProdCur) {
+      r.fc = {
+        head: r.fcHeadCur ? new Float64Array(r.fcHeadCur) : new Float64Array(3),
+        goods: r.fcGoodsCur ? new Float64Array(r.fcGoodsCur) : new Float64Array(G),
+        prod: r.fcProdCur ?? 0,
+        stratum: new Uint8Array(r.stratumTax),
+        prodTax: r.prodTax,
+        tariff: r.tariff,
+        goodTax: new Int16Array(r.goodTax),
+        lv: new Uint8Array(r.budgetLv),
+      };
+      r.fcHeadCur?.fill(0);
+      r.fcGoodsCur?.fill(0);
+      r.fcProdCur = 0;
+    }
     r.headCur = r.goodsCur = r.prodTaxCur = r.subsCur = 0;
     b.income.tratados = 0;
     b.expense.tratados = 0;
@@ -1696,6 +1718,7 @@ export function createEconomy(parts: EconParts = {}) {
       treasury: r ? viewTreasury(viewer) : 0,
       budget: r ? (r.bookTier === r.tier ? structuredBudget(r.budget, viewTreasury(viewer)) : { ...emptyBudget(), treasury: viewTreasury(viewer) }) : null,
       taxes: r ? taxView(r) : null,
+      forecast: r && r.bookTier === r.tier ? forecastBudget(r, viewTreasury(viewer)) : null,
       stock: r ? new Float32Array(r.stock) : new Float32Array(G),
       produced: r ? new Float32Array(r.prod) : new Float32Array(G),
       consumed: r ? new Float32Array(r.cons) : new Float32Array(G),
@@ -1733,6 +1756,40 @@ export function createEconomy(parts: EconParts = {}) {
       out.push({ sector, level, tier: budgetTierOf(level), spend, effect: sectorEffect(sector, level) });
     }
     return out;
+  }
+  /**
+   * Live forecast (user request 2026-12-02): the month just closed, re-taxed at today's rates and
+   * sector levels — so moving a slider updates the monthly income even with the clock paused. Null when
+   * nothing changed since the close (the booked month is the answer).
+   */
+  function forecastBudget(r: Realm, treasury: number): BudgetView | null {
+    const f = r.fc;
+    if (!f) return null;
+    let same = f.prodTax === r.prodTax && f.tariff === r.tariff;
+    for (let k = 0; k < 3 && same; k++) same = f.stratum[k] === r.stratumTax[k];
+    for (let g = 0; g < GOOD_COUNT && same; g++) same = f.goodTax[g] === r.goodTax[g];
+    for (let k = 0; k < f.lv.length && same; k++) same = f.lv[k] === r.budgetLv[k];
+    if (same) return null;
+    const b = structuredBudget(r.budget, treasury);
+    const inc0 = b.income.capitacao + b.income.bens + b.income.producao + b.income.comercio;
+    const exp0 = b.expense.educacao ?? 0;
+    const exp1 = b.expense.corte;
+    let head = 0;
+    for (let k = 0; k < 3; k++) head += f.head[k] * (HEAD_TAX[r.stratumTax[k]] ?? 0.1);
+    if (f.head[0] + f.head[1] + f.head[2] > 0) b.income.capitacao = head;
+    let goods = 0;
+    for (let g = 0; g < GOOD_COUNT; g++) if (r.goodTax[g] > 0) goods += (f.goods[g] * r.goodTax[g]) / 100;
+    b.income.bens = goods;
+    if (f.prod > 0) b.income.producao = (f.prod * r.prodTax) / 100;
+    if (f.tariff > 0) b.income.comercio *= r.tariff / f.tariff;
+    // Sectors paid as a share of income × level (education) or the court's pomp: scale with the level.
+    const eduK = f.lv[3] > 0 ? r.budgetLv[3] / f.lv[3] : 1;
+    if (b.expense.educacao !== undefined) b.expense.educacao *= eduK;
+    const ck = courtMul(f.lv[4] / 100);
+    b.expense.corte *= ck > 0 ? courtMul(r.budgetLv[4] / 100) / ck : 1;
+    const inc1 = b.income.capitacao + b.income.bens + b.income.producao + b.income.comercio;
+    b.net += inc1 - inc0 - ((b.expense.educacao ?? 0) - exp0) - (b.expense.corte - exp1);
+    return b;
   }
   function structuredBudget(b: BudgetView, treasury: number): BudgetView {
     const x = b.extra;

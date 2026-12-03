@@ -517,7 +517,7 @@ const HAND: CodexEntry[] = [
     title: "Livro de Contas do Reino",
     category: "economia",
     body:
-      "A janela da economia: Estoque, Produção (com cadeia), Mercado (preços, oferta × demanda), [[impostos|Impostos]], População e Instrução, [[orcamento|Orçamento]] e [[tratados-comerciais|Tratados]]. Tem gráficos de histórico de tudo.",
+      "A janela da economia: Estoque, Produção (com cadeia), Mercado (preços, oferta × demanda), [[impostos|Impostos]], População e Instrução, [[orcamento|Orçamento]] e [[tratados-comerciais|Tratados]]. Tem gráficos de histórico de tudo. Mexeu num imposto ou no orçamento? A receita, a despesa e o saldo do mês viram **previstos** na hora, mesmo com o tempo parado: é o último mês recalculado com as alíquotas novas, até o próximo mês fechar.",
     aliases: ["livro de contas", "ledger"],
   },
   {
