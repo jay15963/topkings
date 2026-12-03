@@ -19,6 +19,7 @@ import { SimClient, type SimClientOptions } from "@/game/sim/SimClient";
 import { ARMY_FLAG, BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, type ChronicleEvent, type SimSnapshot } from "@/game/sim/types";
 import { MAX_LEAD_DAYS, MAX_LEAD_DAYS_CONTACT, MAX_LEAD_DAYS_FOCUS } from "@/game/sim/protocol";
 import { formatYear } from "@/game/time/calendar";
+import { attachCrown } from "@/ui/hud/crown/crownStore";
 import { Autosaver, keepAsPrevious, readSave, SAVE_CHRONICLE_MAX, type SaveRecord, type SaveSlot, type SaveSummary, type SaveView } from "@/game/save/autosave";
 import { NOTICE_CATEGORIES } from "@/game/time/TimeController";
 import { BASE_PATH } from "@/game/core/paths";
@@ -330,6 +331,8 @@ export default function GameRoot() {
     let refollowSent = 0;
     /** A resumed spectator game: the band it followed (the follow is not in the checkpoint). */
     let resumeFollow = 0;
+    /** The record "Continuar" resumed (kept aside if the worker cannot restore it). */
+    let resumedRec: SaveRecord | null = null;
     /** The recent Chronicle (oldest first), saved with every autosave. */
     const recentEvents: ChronicleEvent[] = [];
     /** A resumed game's saved Chronicle, re-fed to the HUD once it is mounted and the sim answered. */
@@ -477,6 +480,14 @@ export default function GameRoot() {
           console.warn("[save] resume failed, new world:", why);
           choiceMade.current = false;
           restoreEvents = null;
+          // The fresh world has no dynasty: never keep following the saved one (the charter
+          // "Escolha seu povo" must open), and set the save aside before an autosave replaces it.
+          resumeFollow = 0;
+          sim.setFollow(0);
+          if (resumedRec) void keepAsPrevious(resumedRec);
+          resumedRec = null;
+          time.pause("auto");
+          attachCrown(bus).say("O jogo salvo não pôde ser aberto nesta versão: começa um mundo novo (o antigo fica guardado)", "gold", 6000);
           time.setDay(0);
         }),
         bus.on("armySelect", ({ armyId }) => {
@@ -534,6 +545,7 @@ export default function GameRoot() {
       startSimRef.current = startSim;
       /** "Continuar": the worker will start from this checkpoint (set before startSim). */
       const applyResume = (rec: SaveRecord) => {
+        resumedRec = rec;
         simOpts.restore = rec.checkpoint;
         simOpts.seed = rec.checkpoint.seed;
         choiceMade.current = true;
