@@ -25,6 +25,8 @@ const ST_BROKEN = 3;
 const ST_EXPIRED = 4;
 const ST_CANCELLED = 5;
 const LETTER_DAYS = 60;
+/** A letter to the player waits longer: at high speed it may reach the screen weeks late. */
+const PLAYER_LETTER_DAYS = 180;
 const MAX_ACTIVE = 8;
 const LOW_DELIVERY = 0.5;
 const LOW_MONTHS_BREAK = 3;
@@ -168,7 +170,7 @@ export function createTreaties(host: MarketHost, market: Market, fiscal: Fiscal,
       lastShipped: 0,
       lowMonths: 0,
       awaitingPlayer: isPlayer(to),
-      expiresDay: day + LETTER_DAYS,
+      expiresDay: day + (isPlayer(to) ? PLAYER_LETTER_DAYS : LETTER_DAYS),
       endDay: -1,
     };
     list.push(t);

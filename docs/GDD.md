@@ -207,7 +207,7 @@ Mecânicas de grand strategy econômico com nomes e forma próprios do TopKings 
 - **Dinheiro circulando:** construções vendem ao preço da Feira, pagam salários; as camadas compram suas cestas; o governo tributa.
 - **Feiras** (regiões de mercado por conectividade de rios, estradas e costa) com **preço por oferta e demanda**.
 - **Comércio orgânico:** mercadores e caravanas movem bens pela diferença de preço, com capacidade limitada por estradas/portos; guerra bloqueia rotas; Rascunhos atacam caravanas.
-- **Tratados comerciais:** contratos grandes e específicos entre reinos (bem, quantidade/mês, preço, duração); o jogador propõe ou a IA manda a carta.
+- **Tratados comerciais:** contratos grandes e específicos entre reinos (bem, quantidade/mês, preço, duração); o jogador propõe ou a IA manda a carta. Carta da IA ao jogador espera 180 dias (entre IAs, 60); o cartão da carta fecha no clique mesmo se ela já tiver expirado (2026-12-03).
 - **Impostos:** por cabeça (por camada), sobre comércio (pedágio/tarifa) e sobre produção; **alíquota por bem de −500% a +500%** (negativo = incentivo pago pelo governo).
 - **Investimento orgânico:** artesãos e letrados com poupança constroem oficinas lucrativas sozinhos; o jogador também constrói.
 - **Estoque:** celeiro por cidade, total do reino e **Tesouro Real**; comida estraga sem celeiro.

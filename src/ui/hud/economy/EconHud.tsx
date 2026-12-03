@@ -30,6 +30,9 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
   useEcon(store);
   useEffect(() => store.attachCrown(crown), [store, crown]);
   const [counterTo, setCounterTo] = useState(0);
+  // letters already answered here: the card closes on the click, even before the next snapshot
+  // (time is paused while it is open, so a stale or expired letter could never close otherwise)
+  const [answered, setAnswered] = useState<ReadonlySet<number>>(() => new Set());
 
   // M5 integration: the shell's Pesquisa button drives the research tree (and closing the tree clears it).
   useEffect(() => {
@@ -97,7 +100,11 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
   const s = store.snap;
   const hud = attachSimHud(bus);
   if (!s || hud.onboarding) return <EconDefs />;
-  const letters = s.treaties.filter((t) => t.awaitingPlayer);
+  const letters = s.treaties.filter((t) => t.awaitingPlayer && !answered.has(t.id));
+  const answer = (id: number, accept: boolean, sfx: "treatySeal" | "close" | null): void => {
+    setAnswered((prev) => new Set(prev).add(id));
+    void store.order({ kind: "answerTreaty", polityId: s.polityId, treatyId: id, accept }, sfx);
+  };
   return (
     <>
       <EconDefs />
@@ -141,10 +148,10 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
             </div>
           </div>
           <div className={styles.answerBtns}>
-            <button type="button" className={styles.goldBtn} onClick={() => void store.order({ kind: "answerTreaty", polityId: s.polityId, treatyId: t.id, accept: true }, "treatySeal")}>
+            <button type="button" className={styles.goldBtn} onClick={() => answer(t.id, true, "treatySeal")}>
               Aceitar e selar
             </button>
-            <button type="button" className={styles.inkBtn} onClick={() => void store.order({ kind: "answerTreaty", polityId: s.polityId, treatyId: t.id, accept: false }, "close")}>
+            <button type="button" className={styles.inkBtn} onClick={() => answer(t.id, false, "close")}>
               Recusar
             </button>
             <button
@@ -152,7 +159,7 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
               className={styles.linkBtn}
               onClick={() => {
                 setCounterTo(t.fromId);
-                void store.order({ kind: "answerTreaty", polityId: s.polityId, treatyId: t.id, accept: false }, null);
+                answer(t.id, false, null);
                 store.setPropose(true, t.terms.good);
               }}
             >

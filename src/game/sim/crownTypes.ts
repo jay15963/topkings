@@ -718,7 +718,7 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   noDeposit: "Não há jazida ao alcance desta cidade.",
   methodLocked: "Seu reino ainda não conhece a Ideia desse método.",
   noGoods: "Faltam bens no celeiro para essa obra.",
-  noTreaty: "Esse tratado não existe mais.",
+  noTreaty: "Essa carta expirou antes da resposta (ou o tratado já terminou).",
   closedBorder: "Fronteira fechada: é preciso guerra, aliança ou fronteiras abertas.",
   unitLocked: "Seu reino ainda não sabe formar essa unidade.",
   refused: "Eles recusaram a proposta.",
