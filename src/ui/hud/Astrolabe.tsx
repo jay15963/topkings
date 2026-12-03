@@ -186,6 +186,9 @@ export default function Astrolabe({ bus, time, leftHanded }: AstrolabeProps) {
       const k = e.key;
       if (k === " " || e.code === "Space") {
         e.preventDefault();
+        // Space is the clock only: it never presses the card button that happens to have focus.
+        const f = document.activeElement as HTMLElement | null;
+        if (f && f.tagName === "BUTTON") f.blur();
         if (!e.repeat) time.togglePause("user");
       } else if (/^[1-5]$/.test(k)) {
         time.setSpeed(Number(k) as Speed);

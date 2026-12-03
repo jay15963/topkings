@@ -143,7 +143,7 @@ export default function RealmSection({ bus, polity, detail }: RealmSectionProps)
         </button>
       )}
       {own.length === 0 ? (
-        <p className={styles.empty}>{r && r.armyLimit === 0 ? `Um ${POLITY_STAGE_LABEL[polity.stage].toLowerCase()} ainda não ergue hostes.` : "Nenhuma hoste em campo."}</p>
+        <p className={styles.empty}>{polity.stage === "tribe" || polity.stage === "band" ? "Nenhuma hoste em campo. Recrute Guerreiros da Tribo na aldeia (cartão da cidade › Construir unidades)." : "Nenhuma hoste em campo."}</p>
       ) : (
         <ul className={styles.list}>
           {own.map((a) => (
@@ -239,17 +239,13 @@ function Neighbours({ bus }: { bus: Bus }) {
   const all = marchNeighbours(hud, store.data.realm, pid, enemies);
   const reach = reachDays(store.data.realm);
   const shown = all.slice(0, MAX_LISTED);
-  const me = hud.polity(pid);
-  const isBand = me?.stage === "band";
   return (
     <>
       <h4 className={styles.h}>
         Ao alcance da guerra <small>{`até ${reach} dias de marcha`}</small>
       </h4>
-      {isBand ? (
-        <p className={styles.empty}>Um bando não declara guerras.</p>
-      ) : shown.length === 0 ? (
-        <p className={styles.empty}>Nenhum reino a menos de {reach} dias de marcha. Bandos não se atacam.</p>
+      {shown.length === 0 ? (
+        <p className={styles.empty}>Nenhum povo a menos de {reach} dias de marcha.</p>
       ) : (
         <ul className={styles.list} aria-label="Reinos ao alcance da guerra">
           {shown.map((n, i) => {
@@ -332,7 +328,6 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
     const enemies = war ? [polity.id] : [];
     const near = marchNeighbours(hud, store.data.realm, pid, enemies).find((n) => n.polityId === polity.id);
     const reach = reachDays(store.data.realm);
-    const isBand = polity.stage === "band";
     const offer = (terms: PeaceTerms) => {
       if (!war) return;
       setPeaceOpen(false);
@@ -349,8 +344,6 @@ export function RealmDock({ bus, polity, detail }: RealmSectionProps) {
             <>
               <strong>Em guerra</strong> · {war.name}
             </>
-          ) : isBand ? (
-            <>Um bando errante · não pode ser atacado</>
           ) : near ? (
             <>
               Em paz · <span className={styles.march}>{marchText(near)}</span>

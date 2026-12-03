@@ -20,7 +20,36 @@
 .item {
   display: inline-flex;
   align-items: baseline;
+}
+
+.inner {
+  display: inline-flex;
+  align-items: baseline;
   gap: 5px;
+  cursor: help;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background 0.2s ease;
+}
+.inner:hover {
+  background: rgba(255, 220, 150, 0.1);
+}
+
+.delta {
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: lining-nums tabular-nums;
+  animation: flicker 0.9s ease-out both;
+}
+.delta[data-sign="up"] {
+  color: #9fe08a;
+}
+.delta[data-sign="down"] {
+  color: #ff9a7a;
+}
+.delta[data-sign="flat"] {
+  color: #cdb98a;
 }
 
 .item + .item::before {
@@ -68,16 +97,16 @@
   }
 }
 
-.item[data-warn] .value {
+.inner[data-warn] .value {
   color: #ffb39c;
 }
 
-.item[data-wide] {
+.item:has(> .inner[data-wide]) {
   display: none;
 }
 
 @media (min-width: 1200px) {
-  .item[data-wide] {
+  .item:has(> .inner[data-wide]) {
     display: inline-flex;
   }
   .value {

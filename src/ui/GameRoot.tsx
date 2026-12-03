@@ -19,6 +19,7 @@ import { SimClient, type SimClientOptions } from "@/game/sim/SimClient";
 import { ARMY_FLAG, BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, type ChronicleEvent, type SimSnapshot } from "@/game/sim/types";
 import { MAX_LEAD_DAYS, MAX_LEAD_DAYS_CONTACT, MAX_LEAD_DAYS_FOCUS } from "@/game/sim/protocol";
 import { formatYear } from "@/game/time/calendar";
+import { installModalPause } from "./hud/modalPause";
 import { attachCrown } from "@/ui/hud/crown/crownStore";
 import { Autosaver, keepAsPrevious, readSave, SAVE_CHRONICLE_MAX, type SaveRecord, type SaveSlot, type SaveSummary, type SaveView } from "@/game/save/autosave";
 import { NOTICE_CATEGORIES } from "@/game/time/TimeController";
@@ -756,6 +757,9 @@ export default function GameRoot() {
       window.removeEventListener("resize", onResize);
     };
   }, [time, audio]);
+
+  // Cards and modals pause the clock and hold it (user request 2026-12-02).
+  useEffect(() => installModalPause(time, (text) => attachCrown(bus).say(text, "gold", 2600)), [bus, time]);
 
   // Dev handle: window.__topkings.{time,bus,resume,pause} (stripped in production).
   useEffect(

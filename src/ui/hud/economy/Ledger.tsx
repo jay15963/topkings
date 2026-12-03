@@ -6,7 +6,7 @@
  * top-bar ledger button or the L key; Esc closes. Reads EconStore only; orders go through store.order.
  */
 import { useEffect, useMemo, useState } from "react";
-import { GOOD_COUNT, GOOD_GROUP_LABEL, GOOD_TAX_MAX, GOOD_TAX_MIN, STRATUM_LABEL, type BudgetView, type EconSnapshot, type TreatyView } from "@/game/sim/economy/types";
+import { BAND_GOODS, GOOD_COUNT, GOOD_GROUP_LABEL, GOOD_TAX_MAX, GOOD_TAX_MIN, STRATUM_LABEL, type BudgetView, type EconSnapshot, type TreatyView } from "@/game/sim/economy/types";
 import { yearASFromDay } from "@/game/time/calendar";
 import { attachSimHud, fmtYear } from "../simHud";
 import { haptic } from "../hudStore";
@@ -973,12 +973,22 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
       if (t.toId !== s.polityId) ids.set(t.toId, t.toName);
     }
     for (const f of s.feiras) if (f.polityId !== s.polityId && !ids.has(f.polityId)) ids.set(f.polityId, hud.polity(f.polityId)?.name ?? `Reino ${f.polityId}`);
-    for (const p of hud.polities.slice(0, 40)) if (p.id !== s.polityId && !ids.has(p.id)) ids.set(p.id, p.name);
-    if (initialTarget && !ids.has(initialTarget)) ids.set(initialTarget, hud.polity(initialTarget)?.name ?? `Reino ${initialTarget}`);
-    // M5: undiscovered realms never appear in lists (GDD §6c "Exploração e névoa").
+    // M5: undiscovered peoples never appear in lists (GDD §6c "Exploração e névoa"). Every known people
+    // trades, bands and tribes too (GDD §6c 2026-12-02): the nearest 40 to our capital.
     const m5 = attachM5(store.bus);
-    // Bands (no town, no Feira) never trade by treaty: only settled realms are listed.
-    return [...ids.entries()].filter(([id]) => id === initialTarget || (m5.knows(id) && hud.polity(id)?.stage !== "band"));
+    const me = hud.polity(s.polityId);
+    const near = hud.polities
+      .filter((p) => p.id !== s.polityId && !ids.has(p.id) && m5.knows(p.id))
+      .map((p) => ({ p, d: me ? Math.hypot(p.capitalLon - me.capitalLon, p.capitalLat - me.capitalLat) : 0 }))
+      .sort((a, b) => a.d - b.d || a.p.id - b.p.id)
+      .slice(0, 40);
+    for (const { p } of near) ids.set(p.id, p.name);
+    if (initialTarget && !ids.has(initialTarget)) ids.set(initialTarget, hud.polity(initialTarget)?.name ?? `Povo ${initialTarget}`);
+    const tag = (id: number) => {
+      const st = hud.polity(id)?.stage;
+      return st === "band" ? " (bando)" : st === "tribe" ? " (tribo)" : "";
+    };
+    return [...ids.entries()].filter(([id]) => id === initialTarget || m5.knows(id)).map(([id, n]) => [id, n + tag(id)] as [number, string]);
   }, [s, hud, initialTarget, store.bus]);
   const [target, setTarget] = useState(initialTarget || (partners[0]?.[0] ?? 0));
   const [good, setGood] = useState(store.proposeGood >= 0 ? store.proposeGood : store.good);
@@ -1003,11 +1013,22 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
   };
   const goodName = GOODS_UI[good].name.toLowerCase();
   const tName = partners.find(([id]) => id === target)?.[1] ?? "";
+  const tPol = target ? hud.polity(target) : null;
+  const tBand = tPol?.stage === "band";
   const tb = target ? balanceOf(target, good) : null;
-  const fit = !tb ? null : dir === "receive" ? tb.net > 0.05 : tb.net < -0.05;
+  // A band has no Feira: it sells its herds and hunt (1 per 200 people a month) and buys at a fair price.
+  const bandSup = tBand && tPol ? (BAND_GOODS.includes(good) ? tPol.pop / 200 : 0) : 0;
+  // A band buyer's purse is not visible: never promise its yes (fit unknown).
+  const fit = !tb ? null : tBand ? (dir === "receive" ? bandSup >= qty && p >= GOODS_UI[good].basePrice : p <= GOODS_UI[good].basePrice * 1.1 ? null : false) : dir === "receive" ? tb.net > 0.05 : tb.net < -0.05;
   const fitText = !tb
     ? ""
-    : dir === "receive"
+    : tBand
+      ? dir === "receive"
+        ? bandSup > 0
+          ? `Bando nômade: troca o que caça e cria. Oferece até ~${fmtNum(bandSup, 1)}/mês de ${goodName}, a preço justo (≥ ${fmtMoney(GOODS_UI[good].basePrice)}).`
+          : `Bando nômade: só oferece peixe, gado, frutas, madeira, lã e cavalos. ${GOODS_UI[good].name} eles não têm.`
+        : `Bando nômade: compra ${goodName} se o preço for justo (até ${fmtMoney(GOODS_UI[good].basePrice * 1.1)}) e se tiver Riqueza para pagar.`
+      : dir === "receive"
       ? tb.net > 0.05
         ? `${tName} tem ${goodName} de sobra: ~${fmtNum(tb.net, 1)}/mês (${tb.names.join(", ")}). Peça até isso.`
         : tb.sup > 0.05
@@ -1025,7 +1046,7 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
   if (partners.length === 0)
     return (
       <p className={styles.blockNote}>
-        <b>Nenhum reino para negociar.</b> Tratados comerciais só com reinos assentados que vocês já conhecem. Explore com unidades (Explorador) ou espere os bandos vizinhos se assentarem.
+        <b>Nenhum povo para negociar.</b> Tratados comerciais valem com qualquer povo que vocês já conhecem (reinos, tribos e bandos). Explore com unidades (Explorador) para encontrar vizinhos.
       </p>
     );
   return (

@@ -962,6 +962,8 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
     const dep = st.lotDeposit[li];
     let srcMul = sourceMul(st, slot, b, dep);
     if (dep >= 0 && st.depReserve[dep] === 0) srcMul = 0;
+    // A deposit outside the realm's land (border moved, or another realm's) yields nothing (GDD §6c 2026-12-02).
+    if (dep >= 0 && ctx.deps.cellOwner && ctx.deps.cellOwner(st.deposits[dep].cell) !== s.polity) srcMul = 0;
     if (md.needsRiver && grid.river[s.cell] < 2) srcMul *= 0.5;
     if (ctx.silenced && md.preSilence) srcMul = 0;
 

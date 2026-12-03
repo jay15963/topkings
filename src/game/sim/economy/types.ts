@@ -80,6 +80,13 @@ export type GoodKey = keyof typeof GOOD;
 export type GoodId = number;
 export const GOOD_COUNT = 30;
 
+/** What a band can sell by treaty (herds, hunt, gathering, wood; GDD §6c 2026-12-02). */
+export const BAND_GOODS: readonly number[] = [1, 2, 3, 5, 8, 14]; // peixe, gado, frutas, madeira, lã, cavalos
+/** Units a band offers per month of one of its goods: 1 per 200 people. */
+export function bandOffer(pop: number, g: number): number {
+  return BAND_GOODS.includes(g) ? Math.max(0, pop) / 200 : 0;
+}
+
 export type GoodGroup = "sustento" | "materiais" | "metais" | "estrategicos" | "oficina" | "luxo";
 export const GOOD_GROUP_LABEL: Record<GoodGroup, string> = {
   sustento: "Sustento",
@@ -443,6 +450,8 @@ export interface EconomyDeps {
   playerPolity(): PolityId;
   /** Road multiplier at a cell (desire roads / Estradas), 1 = none. */
   roadFactor(cell: number): number;
+  /** Owner of a sim cell (influence field). A deposit only works inside its town's realm (GDD §6c 2026-12-02). */
+  cellOwner?(cell: number): PolityId;
 }
 
 export interface EconomyApi {

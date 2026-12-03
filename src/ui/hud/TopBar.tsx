@@ -259,7 +259,7 @@ export default function TopBar({ bus, time, audio }: TopBarProps) {
             <span className={styles.line2}>
               <span ref={dayRef} className={styles.day} />
             </span>
-            {realmMode && <RealmLine realm={crown.data.realm!} />}
+            {realmMode && <RealmLine realm={crown.data.realm!} bus={bus} />}
           </span>
         </div>
         {realmMode && <ShellBar bus={bus} />}

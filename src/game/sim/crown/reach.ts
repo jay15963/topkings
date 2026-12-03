@@ -133,12 +133,12 @@ export class MarchReach {
     const pl = this.planner();
     if (!player || !b || !pl) return;
     const stage = b.stageOf(player);
-    if (!stage || stage === "band") return;
-    // Targets: settlement cells of every other tribe+ realm alive.
+    if (!stage) return;
+    // Targets: settlement cells (camps too) of every other people alive (GDD §6c 2026-12-02).
     const targets = this.targets;
     targets.clear();
     for (const p of sh.polities(day)) {
-      if (p.id === player || p.stage === "band" || !p.capitalId) continue;
+      if (p.id === player || !p.capitalId) continue;
       for (const sid of b.settlementsOf(p.id)) {
         const s = b.settlement(sid);
         if (s && !targets.has(s.cell)) targets.set(s.cell, p.id);

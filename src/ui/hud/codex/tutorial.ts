@@ -90,7 +90,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Erga um exército",
     lead: "Unidades, suprimento e desgaste.",
     body:
-      "Construa [[lanceiros|Lanceiros]] e [[arqueiros|Arqueiros]] na janela da cidade. Unidades prontas formam um [[exercito|exército]], que aparece no [[painel-unidades|painel de unidades]] (canto superior direito). Clique nele para selecioná-lo; o **botão direito** no mapa, um novo clique nele, o **✕** ou **Esc** o soltam ([[desselecionar|veja como]]).\n\nCada cidade sustenta poucas unidades: acima do [[suprimento|limite]] a barra fica amarela, e muito acima, vermelha. Espalhe os exércitos entre cidades e mantenha o setor **exército** do Orçamento verde.",
+      "Construa unidades na janela da cidade: numa Aldeia, [[guerreiros|Guerreiros da Tribo]]; com uma Vila, [[lanceiros|Lanceiros]] e [[arqueiros|Arqueiros]]. Unidades prontas formam um [[exercito|exército]], que aparece no [[painel-unidades|painel de unidades]] (canto superior direito). Clique nele para selecioná-lo; o **botão direito** no mapa, um novo clique nele, o **✕** ou **Esc** o soltam ([[desselecionar|veja como]]).\n\nCada cidade sustenta poucas unidades: acima do [[suprimento|limite]] a barra fica amarela, e muito acima, vermelha. Espalhe os exércitos entre cidades e mantenha o setor **exército** do Orçamento verde.",
     entry: "unidades",
   },
   {

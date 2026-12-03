@@ -439,7 +439,10 @@ export class Relations {
         if (me === player && !forPlayer) continue;
         if (!this.sh.isAlive(me) || !this.sh.isAlive(other)) continue;
         const info = this.sh.polity(me, day);
-        if (!info || info.stage === "band") continue;
+        if (!info) continue;
+        // Bands deal with the player's people only (GDD §6c 2026-12-02): AI realms and bands keep the
+        // M1 rhythm between themselves.
+        if (me !== player && other !== player && (info.stage === "band" || this.info(other, day)?.stage === "band")) continue;
         if (this.aiPair(me, other, day)) acts++;
       }
     }
@@ -475,7 +478,7 @@ export class Relations {
       // = margin(me, other, t, day) with the cached interest
       if (t === "alliance" && this.allyCount(other) >= MAX_ALLIES) continue;
       if (Math.round(rel + theirInterest() - TREATY_THRESHOLD[t]) < 0) continue;
-      if (t === "alliance" && (this.allyCount(me) >= MAX_ALLIES || (this.info(me, day)?.stage ?? "band") === "tribe")) continue;
+      if (t === "alliance" && this.allyCount(me) >= MAX_ALLIES) continue;
       if (!rng.chance(t === "alliance" ? 0.25 : 0.5)) continue;
       h.submit("propose", me, other, t, day);
       return true;
@@ -497,7 +500,7 @@ export class Relations {
     for (const p of list) byId.set(p.id, p);
     this.look = (id) => byId.get(id) ?? null;
     for (const p of list) {
-      if (p.id === player || p.stage === "band") continue;
+      if (p.id === player) continue;
       const reasons: string[] = [];
       const stored = this.rel.get(pairKey(player, p.id));
       const base = this.baseline(player, p.id, day, reasons);

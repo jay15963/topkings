@@ -7,6 +7,7 @@
  * checks; unit/economy orders end in `war.applyOrder`. Spectator mode (no dynasty): nothing runs and
  * nothing is folded into the checksum, so the M1 history stays bit-identical.
  */
+import { minHostMen } from "../war/units";
 import {
   ARMY_FLAG,
   MAX_WARS_WORLD,
@@ -421,7 +422,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   /** The AI ally's answer: same rule for defensive and offensive wars (user decision 2026-12-02). */
   function aiAcceptsCall(ally: PolityId, leader: PolityId, enemy: PolityId, day: number): boolean {
     const info = sh.polity(ally, day);
-    if (!info || info.stage === "band") return false;
+    if (!info) return false;
     if (dip.warsOf(ally) >= 2 || dip.weariness(ally) >= 0.5) return false;
     const v = rel.get(ally, leader, day) + rel.interest(ally, leader, day) - 0.3 * rel.get(ally, enemy, day);
     return v >= 40;
@@ -486,14 +487,12 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       );
   }
 
-  /** Validation shared by the pact orders: a living, non-band realm other than oneself. */
+  /** Validation shared by the pact orders: a living people other than oneself (bands and tribes too, GDD §6c 2026-12-02). */
   function pactTarget(from: PolityId, to: PolityId, day: number, byPlayer: boolean): OrderRejectReason | null {
     if (!to || to === from || !sh.isAlive(to)) return "invalid";
     const ti = sh.polity(to, day);
     const fi = sh.polity(from, day);
     if (!ti || !fi) return "invalid";
-    if (fi.stage === "band") return "selfBand";
-    if (ti.stage === "band") return "targetBand";
     if (byPlayer && !knows(from, to)) return "unknownRealm";
     return null;
   }
@@ -630,7 +629,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     if (!s) return false;
     const foes = w.attackers.includes(p) ? w.defenders : w.attackers;
     for (const a of host.armiesToday(day)) {
-      if (a.kind !== "army" || a.men < MIN_ARMY_MEN || !foes.includes(a.polityId) || (a.flags & (ARMY_FLAG.retreating | ARMY_FLAG.inBattle)) !== 0) continue;
+      if (a.kind !== "army" || a.men < minHostMen(b?.stageOf(a.polityId), MIN_ARMY_MEN) || !foes.includes(a.polityId) || (a.flags & (ARMY_FLAG.retreating | ARMY_FLAG.inBattle)) !== 0) continue;
       if (kmBetween(a.lon, a.lat, s.lon, s.lat) <= a.zocKm) return true;
     }
     return false;
@@ -845,8 +844,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     const a = sh.polity(att, day);
     const d = sh.polity(def, day);
     if (!a || !d) return rej("invalid");
-    // Bands do not make war and are not attacked (Decision 4; M1 conquest skips mobile realms too).
-    if (a.stage === "band" || d.stage === "band") return rej("invalid");
+    // Bands fight the player's people both ways (GDD §6c 2026-12-02, revises M2 Decision 4); between AI
+    // peoples bands still never go to war (M1 history intact, no hunts across the world).
+    if ((a.stage === "band" || d.stage === "band") && att !== playerPolity() && def !== playerPolity()) return rej("bandWar");
     if (dip.atWar(att, def)) return rej("alreadyAtWar");
     if (dip.hasTruce(att, def, day)) return rej("cooldown");
     if (realms.married(att, def)) return rej("cooldown");

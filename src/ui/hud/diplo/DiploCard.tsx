@@ -79,15 +79,9 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
   const war = crown.warWith(id);
   const myAllies = m5.allies().filter((a) => a !== id);
   const isBand = p.stage === "band";
-  const meBand = hud.polity(pid)?.stage === "band";
-  /** Why diplomacy with this realm is closed right now ("" = open): shown before any click. */
-  const block = meBand
-    ? "Seu povo ainda é um bando nômade: assente uma aldeia para enviar embaixadas e fazer tratados."
-    : isBand
-      ? "Bandos nômades não fazem diplomacia: só reinos assentados (com aldeia ou cidade)."
-      : !known
-        ? "Vocês ainda não se conhecem: explore até as terras deles."
-        : "";
+  /** Why diplomacy with this people is closed right now ("" = open): shown before any click. Bands and
+   * tribes deal like any realm (GDD §6c 2026-12-02); only an unknown people is closed. */
+  const block = !known ? "Vocês ainda não se conhecem: explore até as terras deles." : "";
   const pending = war ? crown.data.peaceOffers.find((o) => o.warId === war.id && o.from === pid) : undefined;
 
   const send = (o: Record<string, unknown>, sfx: Parameters<CrownStore["submit"]>[1], note?: string) => {
@@ -219,7 +213,7 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
               {m5.envoy?.targetId === id
                 ? `+3 de relação por mês · ${Math.max(0, Math.ceil((m5.envoy.untilDay - crown.data.day) / 30))} meses`
                 : block
-                  ? isBand ? "bandos não recebem enviados" : meBand ? "um bando não envia embaixadas" : "reino ainda desconhecido"
+                  ? "povo ainda desconhecido"
                   : war
                     ? "em guerra: faça a paz primeiro"
                     : m5.envoy
@@ -244,7 +238,7 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
                     <b>{TREATY_LABEL[t]}</b>
                   </Tip>
                   <small>
-                    {on ? "Em vigor" : block ? (isBand ? "Bandos não assinam tratados" : meBand ? "Assente uma aldeia primeiro" : "Reino desconhecido") : war ? "Em guerra: faça a paz primeiro" : will === undefined ? "Aceita se relação + interesse passarem da relutância" : will >= 0 ? "Devem aceitar" : `Relutantes (faltam ${Math.ceil(-will)})`}
+                    {on ? "Em vigor" : block ? "Povo desconhecido" : war ? "Em guerra: faça a paz primeiro" : will === undefined ? "Aceita se relação + interesse passarem da relutância" : will >= 0 ? "Devem aceitar" : `Relutantes (faltam ${Math.ceil(-will)})`}
                   </small>
                 </span>
                 {on ? (
@@ -313,7 +307,7 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
               type="button"
               className={styles.warBtn}
               data-armed={armed === "war" || undefined}
-              disabled={isBand || meBand || !known || rel.treaties.includes("alliance")}
+              disabled={!known || rel.treaties.includes("alliance")}
               onClick={() => arm("war", () => {
                 haptic([20, 50, 30]);
                 void crown.submit({ kind: "declareWar", polityId: pid, targetId: id }, "warDeclared");
@@ -323,7 +317,13 @@ export default function DiploCard({ bus, crown, m5, sim }: { bus: Bus; crown: Cr
                 <path d="M-8 8 L6 -6 M3 -8 L8 -3 M-8 -8 L6 6 M3 8 L8 3" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
               </svg>
               {armed === "war" ? "Confirmar a guerra" : "Declarar guerra"}
-              <small>{isBand ? "bandos não podem ser atacados" : meBand ? "um bando não declara guerras" : `${ORDER_COST.declareWarAutoridade} de Autoridade · −relação com todos`}</small>
+              <small>
+                {!known
+                  ? "povo ainda desconhecido"
+                  : isBand
+                    ? `${ORDER_COST.declareWarAutoridade} de Autoridade · acampamento não se anexa: a paz traz tributo`
+                    : `${ORDER_COST.declareWarAutoridade} de Autoridade · −relação com todos`}
+              </small>
             </button>
           </div>
         )}

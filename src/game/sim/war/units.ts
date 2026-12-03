@@ -18,7 +18,9 @@ export type LandUnitKind =
   | "carroDeGuerra"
   | "cavalariaPesada"
   | "arqueirosCompostos"
-  | "arqueirosMontados";
+  | "arqueirosMontados"
+  // Tribal levy (2026-12-02): the only war unit of a camp or an Aldeia.
+  | "guerreiros";
 export type UnitTypeId = LandUnitKind;
 
 export interface UnitDef {
@@ -46,6 +48,8 @@ export interface UnitDef {
   upkeepMonth: number;
   /** Minimum settlement stage to build it. */
   minStage: number;
+  /** Can be raised at a band's mobile camp too (guerreiros). */
+  allowMobile?: boolean;
   /** Vision radius, km (explorador ~3x). */
   visionKm: number;
   /** pt-BR description for tooltips. */
@@ -62,15 +66,16 @@ export const UNIT_DEFS: Record<UnitTypeId, UnitDef> = {
   cavalariaPesada: { kind: "cavalariaPesada", label: "Cavalaria Pesada", domain: "land", men: 500, days: 75, riqueza: 140, mao: 500, popCost: 0, quality: 2.1, military: true, foodMonth: 36, upkeepMonth: 12, minStage: 3, visionKm: 90, blurb: "Cavaleiros couraçados: a carga que decide batalhas." },
   arqueirosCompostos: { kind: "arqueirosCompostos", label: "Arqueiros de Arco Composto", domain: "land", men: 800, days: 45, riqueza: 75, mao: 800, popCost: 0, quality: 1.4, military: true, foodMonth: 24, upkeepMonth: 6, minStage: 2, visionKm: 70, blurb: "Arcos de chifre e tendão: flechas que voam o dobro." },
   arqueirosMontados: { kind: "arqueirosMontados", label: "Arqueiros Montados", domain: "land", men: 600, days: 55, riqueza: 95, mao: 600, popCost: 0, quality: 1.6, military: true, foodMonth: 30, upkeepMonth: 9, minStage: 1, visionKm: 110, blurb: "Flechas a galope: o terror da estepe." },
+  guerreiros: { kind: "guerreiros", label: "Guerreiros da Tribo", domain: "land", men: 80, days: 15, riqueza: 8, mao: 80, popCost: 0, quality: 0.8, military: true, foodMonth: 3, upkeepMonth: 1, minStage: 0, allowMobile: true, visionKm: 70, blurb: "Homens do clã com lanças de pau e fundas: baratos, rápidos de reunir, frágeis contra soldados de ofício. Recrutam-se já no Acampamento ou na Aldeia." },
   explorador: { kind: "explorador", label: "Explorador", domain: "land", men: 50, days: 10, riqueza: 15, mao: 50, popCost: 0, quality: 0.5, military: false, foodMonth: 2, upkeepMonth: 1, minStage: 1, visionKm: 180, blurb: "Batedores rápidos que enxergam longe. Também se desgastam." },
 };
 
-export const UNIT_KINDS: readonly UnitTypeId[] = ["lanceiros", "arqueiros", "cavaleiros", "falange", "carroDeGuerra", "cavalariaPesada", "arqueirosCompostos", "arqueirosMontados", "colono", "explorador"];
-export const MILITARY_KINDS: readonly UnitTypeId[] = ["lanceiros", "arqueiros", "cavaleiros", "falange", "carroDeGuerra", "cavalariaPesada", "arqueirosCompostos", "arqueirosMontados"];
+export const UNIT_KINDS: readonly UnitTypeId[] = ["guerreiros", "lanceiros", "arqueiros", "cavaleiros", "falange", "carroDeGuerra", "cavalariaPesada", "arqueirosCompostos", "arqueirosMontados", "colono", "explorador"];
+export const MILITARY_KINDS: readonly UnitTypeId[] = ["guerreiros", "lanceiros", "arqueiros", "cavaleiros", "falange", "carroDeGuerra", "cavalariaPesada", "arqueirosCompostos", "arqueirosMontados"];
 
 /** Unit codes (saved as numbers in the state graph). */
-export const UNIT_CODE: Record<UnitTypeId, number> = { lanceiros: 0, arqueiros: 1, cavaleiros: 2, colono: 3, explorador: 4, falange: 5, carroDeGuerra: 6, cavalariaPesada: 7, arqueirosCompostos: 8, arqueirosMontados: 9 };
-export const UNIT_OF_CODE: readonly UnitTypeId[] = ["lanceiros", "arqueiros", "cavaleiros", "colono", "explorador", "falange", "carroDeGuerra", "cavalariaPesada", "arqueirosCompostos", "arqueirosMontados"];
+export const UNIT_CODE: Record<UnitTypeId, number> = { lanceiros: 0, arqueiros: 1, cavaleiros: 2, colono: 3, explorador: 4, falange: 5, carroDeGuerra: 6, cavalariaPesada: 7, arqueirosCompostos: 8, arqueirosMontados: 9, guerreiros: 10 };
+export const UNIT_OF_CODE: readonly UnitTypeId[] = ["lanceiros", "arqueiros", "cavaleiros", "colono", "explorador", "falange", "carroDeGuerra", "cavalariaPesada", "arqueirosCompostos", "arqueirosMontados", "guerreiros"];
 
 /** Saved unit record (inside WarState.units, keyed by army id). */
 export interface UnitRec {
@@ -166,7 +171,7 @@ export interface UnitHooks {
   revealAround(polity: number, lon: number, lat: number, km: number): void;
   /** econ.budgetTier(polity, "army"). Default green. */
   budgetTier(polity: number, sector: "army" | "navy"): AttritionTier;
-  /** research.unitUnlocked(polity, kind). Default: lanceiros/colono/explorador always; others by stage. */
+  /** research.unitUnlocked(polity, kind). Default: every kind (Ideas gate the rest). */
   unitUnlocked?(polity: number, kind: UnitTypeId): boolean;
   /** econ.bookExternal(polity, "soldo" | "manutencao", amount). */
   book?(polity: number, kind: "soldo" | "manutencao", amount: number): void;
@@ -180,7 +185,8 @@ export const DEFAULT_UNIT_HOOKS: UnitHooks = {
 
 /** Military units one settlement sustains (GDD §6c: proportional to population). */
 export function settlementSupply(pop: number, stage: number): number {
-  if (stage < 2) return pop >= 1500 ? 1 : 0;
+  // Every camp or Aldeia sustains one war unit (2026-12-02: tribes and bands can field Guerreiros).
+  if (stage < 2) return 1;
   return 1 + Math.floor(pop / 5000);
 }
 
@@ -201,4 +207,11 @@ export function unitDef(kind: string): UnitDef | null {
 
 export function tierRank(t: AttritionTier): number {
   return t === "red" ? 2 : t === "yellow" ? 1 : 0;
+}
+
+/** Smallest host the AI keeps (below it, hosts melt home): bands and tribes field small Guerreiros bands. */
+export const MIN_TRIBAL_HOST_MEN = 40;
+/** Smallest real host for a polity stage: Guerreiros bands of a band/tribe count, realms need MIN_ARMY_MEN. */
+export function minHostMen(stage: string | null | undefined, minArmyMen: number): number {
+  return stage === "band" || stage === "tribe" ? MIN_TRIBAL_HOST_MEN : minArmyMen;
 }

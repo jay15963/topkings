@@ -681,6 +681,7 @@ export type OrderRejectReason =
   | "noCapacity"
   | "notCoastal"
   | "stageLow"
+  | "bandWar"
   | "targetBand"
   | "selfBand";
 
@@ -722,7 +723,8 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   tooFar: "Longe demais: aproxime a hoste da frota (até 30 km).",
   noCapacity: "Não há lugar a bordo.",
   notCoastal: "É preciso estar na costa.",
-  stageLow: "A cidade ainda é pequena demais para essa obra: veja o porte exigido.",
+  bandWar: "Bandos só entram em guerra com o seu povo.",
+  stageLow: "O assentamento ainda é pequeno demais para isso: veja o porte exigido.",
   targetBand: "Bandos nômades não fazem diplomacia: só reinos assentados (com aldeia ou cidade).",
   selfBand: "Seu povo ainda é um bando nômade: assente uma aldeia para fazer diplomacia.",
 };

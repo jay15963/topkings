@@ -32,6 +32,8 @@ export interface EconHost {
   readonly crown: { playerPolity: PolityId; atWar(a: PolityId, b: PolityId): boolean };
   readonly ideas: { adopted(p: PolityId): number };
   readonly eras: unknown;
+  /** Influence field (cell owners): deposits only work inside the realm. */
+  readonly field?: { owner: ArrayLike<number> };
 }
 
 interface WarEngineLike {
@@ -125,6 +127,7 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     },
     playerPolity: () => host.crown.playerPolity,
     roadFactor: () => 1,
+    cellOwner: host.field ? (c) => host.field!.owner[c] ?? 0 : undefined,
     landIncome: (p) => engine?.S.econ.get(p)?.income ?? 0,
     armyUpkeep: (p) => engine?.S.econ.get(p)?.upkeep ?? 0,
     warsOf: (p) => engine?.ctx?.diplomacy?.warsOf(p) ?? 0,
@@ -133,6 +136,10 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     loyalty: (id) => bridge?.raw(id)?.loyalty ?? 50,
     hasTreasury: (p) => !!engine && engine.S.econ.has(p),
     startTreasury: START_RIQUEZA,
+    campOf(p) {
+      const s = bridge ? bridge.raw(bridge.capitalOf(p)) : null;
+      return s && s.alive && s.mobile && s.polity === p ? { pop: s.pop, lon: s.lon, lat: s.lat } : null;
+    },
   };
   const daily = econ.daily;
   (econ as { daily: (d: number) => void }).daily = (d: number) => {

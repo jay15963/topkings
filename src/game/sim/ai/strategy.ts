@@ -5,6 +5,7 @@
  * meanwhile for wars that will be real; peace offers/answers; disband at peace when broke.
  * Owned by sim-crown. Every action is an Order through the host (same validator as the player).
  */
+import { minHostMen } from "../war/units";
 import {
   AI_WAR_INTENT_MIN_DAYS,
   MAX_ARMIES_BY_STAGE,
@@ -188,7 +189,7 @@ export class Strategy {
     const mine = side === 0 ? w.attackers : w.defenders;
     const theirs = side === 0 ? w.defenders : w.attackers;
     for (const a of armies) {
-      if (a.kind !== "army" || !mine.includes(a.polityId) || a.men < MIN_ARMY_MEN) continue;
+      if (a.kind !== "army" || !mine.includes(a.polityId) || a.men < minHostMen(b.stageOf(a.polityId), MIN_ARMY_MEN)) continue;
       for (const e of theirs)
         for (const sid of b.settlementsOf(e)) {
           const s = b.settlement(sid);
@@ -315,6 +316,14 @@ export class Strategy {
     const b = h.sh.bridge;
     const eco = h.sh.ctx.war.economy(p.id);
     if (!b || !eco) return;
+    // Bands and tribes recruit Guerreiros (war engine aiUnits), never the old levy (GDD §6c 2026-12-02).
+    if (p.stage === "band" || p.stage === "tribe") {
+      // The bot/delegated dynasty (the war engine's aiUnits skips the player) recruits one band of
+      // Guerreiros at its capital through the same order the player clicks.
+      const cap = isPlayer ? b.capitalOf(p.id) : 0;
+      if (cap && eco.riqueza >= 20 && eco.maoDeObra >= 120) this.emit({ kind: "buildUnit", polityId: p.id, settlementId: cap, unitKind: "guerreiros" }, day, isPlayer);
+      return;
+    }
     // Before the declaration, never spend the Autoridade the declaration itself needs.
     if (beforeWar && eco.autoridade < ORDER_COST.declareWarAutoridade + ORDER_COST.raiseAutoridade) return;
     // Levy of the last stand: the dynasty's realm (or any 1–2 town realm) defending its land calls

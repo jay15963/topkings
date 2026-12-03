@@ -91,7 +91,7 @@ import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, MinHeap, PathPlanner } from "./path";
 import { placeCrossingLegs } from "./legs";
-import { ATTRITION_REASON_BIT, ATTRITION_REASONS, ATTRITION_TIERS, DEFAULT_UNIT_HOOKS, GREEN_HEAL_PER_DAY, MAX_BUILDS_PER_CITY, MAX_UNITS_PER_ARMY, MILITARY_KINDS, RED_DIE_PER_DAY, RED_WOUND_PER_DAY, settlementSupply, UNIT_CODE, UNIT_DEFS, UNIT_OF_CODE, unitDef, WOUNDED_SHARE, type AttritionInfo, type BuildRec, type UnitBuildInfo, type UnitHooks, type UnitInfo, type UnitOrder, type UnitRec, type UnitTypeId } from "./units";
+import { ATTRITION_REASON_BIT, ATTRITION_REASONS, ATTRITION_TIERS, DEFAULT_UNIT_HOOKS, GREEN_HEAL_PER_DAY, MAX_BUILDS_PER_CITY, MAX_UNITS_PER_ARMY, MILITARY_KINDS, minHostMen, RED_DIE_PER_DAY, RED_WOUND_PER_DAY, settlementSupply, UNIT_CODE, UNIT_DEFS, UNIT_OF_CODE, unitDef, WOUNDED_SHARE, type AttritionInfo, type BuildRec, type UnitBuildInfo, type UnitHooks, type UnitInfo, type UnitOrder, type UnitRec, type UnitTypeId } from "./units";
 import { NavyEngine, newNavyState, type CargoRec, type NavyHost, type NavyOrder, type NavyState } from "./naval";
 import { RASCUNHO_ACTS, RASCUNHO_EVENT_CHANCE, RASCUNHO_REACH_KM, SEASON, seasonAt, seasonAttrition, seasonMarch, SUPPLY_EVERY_DAYS, SUPPLY_FOOD_PER_DAY, SUPPLY_KM, UNSUPPLIED_LOSS_PER_DAY } from "./depth";
 
@@ -1364,7 +1364,7 @@ export class WarEngine {
         S.retreatUntil[s] = day;
         if (S.regroupUntil[s] > day + REGROUP_DAYS) S.regroupUntil[s] = day + REGROUP_DAYS;
         // An AI remnant too small to be a host melts back into the town (frees the host slot).
-        if (S.men[s] < MIN_ARMY_MEN && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
+        if (S.men[s] < this.minHost(S.polity[s]) && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
         this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} chegou ao refúgio`, "A hoste vencida alcançou terra amiga e se reagrupa: por algumas semanas não buscará batalha.");
       } else if (S.posture[s] !== POSTURE_CODE.seguir) this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} chegou`, "A hoste alcançou o destino e aguarda ordens.");
     }
@@ -1929,7 +1929,7 @@ export class WarEngine {
     for (let q = S.queue.length - 1; q >= 0; q--) if (S.queue[q].slot === s) S.queue.splice(q, 1);
     this.clearRoute(s);
     const eta = this.sendHome(s, day);
-    if (eta === 0 && S.men[s] < MIN_ARMY_MEN && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
+    if (eta === 0 && S.men[s] < this.minHost(S.polity[s]) && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
     if (eta < 0 && this.ctx.field.owner[S.cell[s]] !== S.polity[s]) {
       this.disperse(s, day, `${b.name} desbaratou a hoste longe de casa e sem caminho de volta: os sobreviventes se dispersaram.`);
       return;
@@ -2317,7 +2317,7 @@ export class WarEngine {
     if (!this.bridge) return;
     for (const s of S.order) {
       if (S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.retreatUntil[s] > day || S.regroupUntil[s] > day) continue;
-      if (S.men[s] < MIN_ARMY_MEN || this.foe[S.polity[s]] !== 1 || S.posture[s] === POSTURE_CODE.defender) continue;
+      if (S.men[s] < this.minHost(S.polity[s]) || this.foe[S.polity[s]] !== 1 || S.posture[s] === POSTURE_CODE.defender) continue;
       if (this.siegeOfArmy(S.id[s]) || this.queued(s)) continue;
       const st = this.enemyTownAt(s, 1, SIEGE_KM);
       if (st) this.joinSiege(s, st, day);
@@ -2656,7 +2656,7 @@ export class WarEngine {
     const g = this.ctx.world.grid;
     const b = this.bridge!;
     for (const s of S.order) {
-      if (S.kind[s] !== 0 || S.men[s] < MIN_ARMY_MEN || S.retreatUntil[s] > day || S.battle[s] || this.foe[S.polity[s]] !== 1) continue;
+      if (S.kind[s] !== 0 || S.men[s] < this.minHost(S.polity[s]) || S.retreatUntil[s] > day || S.battle[s] || this.foe[S.polity[s]] !== 1) continue;
       if (this.contested(s, day)) continue;
       const pol = S.polity[s];
       const z = zocKm(S.men[s]);
@@ -3305,7 +3305,7 @@ export class WarEngine {
       if (queued) continue;
       const p = S.polity[s];
       if (owner[S.cell[s]] === p) {
-        if (S.men[s] < MIN_ARMY_MEN) this.disband(p, S.id[s], day);
+        if (S.men[s] < this.minHost(p)) this.disband(p, S.id[s], day);
         continue;
       }
       if (dip.warsOf(p) > 0) continue;
@@ -3323,6 +3323,11 @@ export class WarEngine {
   // ===========================================================================================
   // Orders
   // ===========================================================================================
+
+  /** Smallest host that counts (melts home below it): small for bands/tribes (Guerreiros). */
+  private minHost(polity: number): number {
+    return minHostMen(this.bridge?.stageOf(polity), MIN_ARMY_MEN);
+  }
 
   private econOf(polity: number): EconRec {
     let r = this.S.econ.get(polity);
@@ -3478,6 +3483,8 @@ export class WarEngine {
     if (st.polity !== polity) return { ok: false, reason: "notYours" };
     const stage = b.stageOf(polity);
     if (!stage) return { ok: false, reason: "invalid" };
+    // Bands and tribes have no levy order: they recruit Guerreiros like the player does (GDD §6c 2026-12-02).
+    if (stage === "band" || stage === "tribe") return { ok: false, reason: "stageLow" };
     const limit = MAX_ARMIES_BY_STAGE[stage];
     if (limit <= 0 || st.mobile) return { ok: false, reason: "invalid" };
     if (this.armiesOf(polity, 0) >= limit || this.S.order.length >= MAX) return { ok: false, reason: "limit" };
@@ -3703,9 +3710,12 @@ export class WarEngine {
    * M2a-1 cession (occupation proper is M2a-2): the enemy settlements a winner army HOLDS (forHeld:
    * inside its ZOC, uncontested) change hands, with their basin.
    */
-  private cede(war: number, winners: readonly PolityId[], day: number): void {
+  private cede(war: number, winnersIn: readonly PolityId[], day: number): void {
     const S = this.S;
     const b = this.bridge!;
+    // A band has no land to rule: it takes tribute at the table, never towns (GDD §6c 2026-12-02).
+    const winners = winnersIn.filter((p) => b.stageOf(p) !== "band");
+    if (!winners.length) return;
     const dip = this.ctx.diplomacy;
     const taken: { sid: number; to: number }[] = [];
     for (const s of S.order) {
@@ -3746,7 +3756,7 @@ export class WarEngine {
   private forHeld(s: number, day: number, fn: (st: { id: number; polity: number; pop: number }) => void): void {
     const S = this.S;
     const b = this.bridge;
-    if (!b || S.kind[s] !== 0 || S.men[s] < MIN_ARMY_MEN || S.retreatUntil[s] > day || S.battle[s]) return;
+    if (!b || S.kind[s] !== 0 || S.men[s] < this.minHost(S.polity[s]) || S.retreatUntil[s] > day || S.battle[s]) return;
     const pol = S.polity[s];
     const lon = S.lon[s];
     const lat = S.lat[s];
@@ -4281,7 +4291,7 @@ export class WarEngine {
     const st = b.raw(sid);
     if (!st) return { ok: false, reason: "invalid" };
     if (st.polity !== polity) return { ok: false, reason: "notYours" };
-    if (st.mobile || st.stage < def.minStage) return { ok: false, reason: "invalid" };
+    if ((st.mobile && !def.allowMobile) || st.stage < def.minStage) return { ok: false, reason: "stageLow" };
     if (!this.unlocked(polity, def.kind)) return { ok: false, reason: "unitLocked" };
     if (this.buildsAt(sid) >= MAX_BUILDS_PER_CITY) return { ok: false, reason: "limit" };
     const r = this.econOf(polity);
@@ -4758,7 +4768,7 @@ export class WarEngine {
       let lim = 0;
       for (let i = 0; i < sl.length; i++) {
         const st = sl[i];
-        if (!st.alive || st.mobile || st.polity !== id) continue;
+        if (!st.alive || st.polity !== id) continue;
         lim += settlementSupply(st.pop, st.stage);
       }
       if (!lim) continue;
@@ -4787,9 +4797,10 @@ export class WarEngine {
       const capSid = b.capitalOf(p);
       if (!capSid || this.buildsAt(capSid) > 0) continue;
       const st = b.raw(capSid);
-      if (!st || st.mobile || st.polity !== p) continue;
+      if (!st || st.polity !== p) continue;
       const r = this.econOf(p);
-      const pick: UnitTypeId = st.stage >= 3 && (S.month + p) % 3 === 0 ? "cavaleiros" : (S.month + p) % 2 === 0 ? "arqueiros" : "lanceiros";
+      // Camps and Aldeias raise Guerreiros (the only unit below a Vila, GDD §6c 2026-12-02).
+      const pick: UnitTypeId = st.stage < 2 ? "guerreiros" : st.stage >= 3 && (S.month + p) % 3 === 0 ? "cavaleiros" : (S.month + p) % 2 === 0 ? "arqueiros" : "lanceiros";
       const def = UNIT_DEFS[pick];
       if (r.riqueza < def.riqueza * 2 || r.mao < def.mao * 1.5) continue;
       this.buildUnit(p, capSid, pick, day);

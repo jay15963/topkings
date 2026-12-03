@@ -88,3 +88,5 @@ Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval,
 - Partida de 1000 anos no celular com retomadas pelo "Continuar".
 - APK Android (`releases/tag/android-latest`): gerado pelo GitHub Actions, **não instalado nem testado** num aparelho.
 - Desempenho de render no celular (fps) não medido desde a M2.
+
+- 2026-12-02 (tribos): bando-jogador não tem botão para recrutar Guerreiros no acampamento (o jogador vira tribo na cerimônia, então quase nunca é bando). Remapeamento de jazidas ao carregar não filtra território (a produção zera mesmo assim). Receita mensal ao vivo com o tempo parado: próximo envio.

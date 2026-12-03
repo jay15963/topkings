@@ -56,7 +56,7 @@ const NAVAL_BUY_MUL = 1.5;
 const BUILDING_KEYS: readonly string[] = BUILDINGS.map((b) => b.key);
 import { createFeiraNet } from "./market";
 import { aiBudget, armySupplyMul, courtMul, EDU_SHARE, eduRateMul, eduTargetMul, newBudgetLevels, SECTOR_COUNT, SECTOR_INDEX, sectorEffect, wageMul } from "./budget";
-import { BUDGET_SECTORS, budgetTierOf, type BudgetSector, type BudgetSectorView, type BudgetTier } from "./types";
+import { BUDGET_SECTORS, bandOffer, budgetTierOf, type BudgetSector, type BudgetSectorView, type BudgetTier } from "./types";
 
 export * from "./types";
 
@@ -347,6 +347,8 @@ export interface EconomyDepsExt extends EconomyDeps {
   hasTreasury?(polity: PolityId): boolean;
   /** Tesouro shown before the realm's first books (war/economy.ts START_RIQUEZA). */
   startTreasury?: number;
+  /** A band's mobile camp (null for settled peoples): bands trade by treaty in kind (GDD §6c 2026-12-02). */
+  campOf?(polity: PolityId): { pop: number; lon: number; lat: number } | null;
 }
 
 /** Hook econ-core installs to replace the baseline settlement month (same slot arrays). */
@@ -608,12 +610,16 @@ export function createEconomy(parts: EconParts = {}) {
   // ---- Feiras: market regions of neighbouring realms + organic trade (market.ts) ----
   /** A realm's store: the aggregated ledger for far realms, else the capital's celeiro. */
   function storeAvail(p: PolityId, g: GoodId): number {
+    const camp = campOfP(p);
+    if (camp) return bandOffer(camp.pop, g);
     const r = realms.get(p);
     if (r && r.tier === 0 && baseHook) return baseHook.stockOf(p, g);
     const slot = deps ? capitalSlot(p) : -1;
     return slot >= 0 ? Math.max(0, st.stock[slot * GOOD_COUNT + g]) : 0;
   }
   function storeMove(p: PolityId, g: GoodId, dq: number): void {
+    // A band trades in kind: what it sells comes from its herds and hunt, what it buys is used at once.
+    if (campOfP(p)) return;
     const r = realms.get(p);
     if (r && r.tier === 0 && baseHook) return baseHook.addStock(p, g, dq);
     const slot = deps ? capitalSlot(p) : -1;
@@ -1292,6 +1298,10 @@ export function createEconomy(parts: EconParts = {}) {
     return bit < 0 || ((d.ideasMask(s.polity) >>> bit) & 1) === 1;
   }
 
+  /** The band's camp, or null for a settled people (deps.campOf, GDD §6c 2026-12-02). */
+  function campOfP(p: PolityId): { pop: number; lon: number; lat: number } | null {
+    return deps && deps.campOf ? deps.campOf(p) : null;
+  }
   function capitalSlot(p: PolityId): number {
     return slotFor(deps!.capitalOf(p));
   }
@@ -1307,7 +1317,9 @@ export function createEconomy(parts: EconParts = {}) {
     const imp = exp === t.fromId ? t.toId : t.fromId;
     const a = capitalSlot(exp);
     const b = capitalSlot(imp);
-    if (a < 0 || b < 0) return endTreaty(t, "broken", day);
+    const campE = campOfP(exp);
+    const campI = campOfP(imp);
+    if ((a < 0 && !campE) || (b < 0 && !campI)) return endTreaty(t, "broken", day);
     const g = t.terms.good;
     const G = GOOD_COUNT;
     void G;
@@ -1317,8 +1329,8 @@ export function createEconomy(parts: EconParts = {}) {
     const shipped = t.terms.price > 0 ? Math.min(q, pay / t.terms.price) : q;
     storeMove(exp, g, -shipped);
     storeMove(imp, g, shipped);
-    const ri = realmOf(imp);
-    if (shipped > 0.05 && !(ri.seen & (1 << g))) {
+    const ri = campI ? null : realmOf(imp);
+    if (ri && shipped > 0.05 && !(ri.seen & (1 << g))) {
       ri.seen |= 1 << g;
       const cs = d.settlement(d.capitalOf(imp));
       if (allowEvent(ri, 3, day, imp === d.playerPolity())) events.push({ type: "goodArrived", polityId: imp, good: g, day, lon: cs ? cs.lon : 0, lat: cs ? cs.lat : 0 });
@@ -1326,14 +1338,14 @@ export function createEconomy(parts: EconParts = {}) {
     if (pay > 0) {
       d.addTreasury(imp, -pay);
       d.addTreasury(exp, pay);
-      realmOf(exp).budget.income.tratados += pay;
-      realmOf(imp).budget.expense.tratados += pay;
+      if (!campE) realmOf(exp).budget.income.tratados += pay;
+      if (!campI) realmOf(imp).budget.expense.tratados += pay;
     }
     t.lastShipped = shipped;
     t.monthsDone++;
     t.shortMonths = shipped < 0.5 * t.terms.qty ? t.shortMonths + 1 : 0;
     if (t.shortMonths >= 3) {
-      d.addLoyalty(d.capitalOf(imp), -10);
+      if (!campI) d.addLoyalty(d.capitalOf(imp), -10);
       return endTreaty(t, "broken", day);
     }
     if (t.monthsDone >= t.terms.months) endTreaty(t, "expired", day);
@@ -1350,6 +1362,19 @@ export function createEconomy(parts: EconParts = {}) {
   }
   /** AI answer (§7): sells at ≥ 1.1 × its price with surplus, buys at ≤ 0.9 × with a shortage. */
   function aiAccepts(t: Treaty, who: PolityId): boolean {
+    const shipperB = t.terms.direction === "send" ? t.fromId : t.toId;
+    const camp = campOfP(who);
+    if (camp) {
+      // A band (no market, no books): sells its herds and hunt at a fair price, buys what it lacks when cheap.
+      const g = t.terms.good;
+      if (shipperB === who) {
+        // Its herds and hunt are shared by all its treaties of that good.
+        let used = 0;
+        for (const o of treaties) if (o !== t && o.state === "active" && o.terms.good === g && (o.terms.direction === "send" ? o.fromId : o.toId) === who) used += o.terms.qty;
+        return bandOffer(camp.pop, g) - used >= t.terms.qty && t.terms.price >= BASE_PRICE[g];
+      }
+      return t.terms.price <= BASE_PRICE[g] * 1.1 && deps!.treasury(who) >= t.terms.qty * t.terms.price * 2;
+    }
     const r = realmOf(who);
     const g = t.terms.good;
     const sells = (t.terms.direction === "send" ? t.toId : t.fromId) === who ? false : true;
@@ -1517,10 +1542,15 @@ export function createEconomy(parts: EconParts = {}) {
       }
       for (const t of treaties)
         if (t.state === "active" && (t.fromId === player || t.toId === player)) {
-          const a = realmOf(t.fromId);
-          const b = realmOf(t.toId);
-          if (!a.tier) a.tier = 1;
-          if (!b.tier) b.tier = 1;
+          // Bands keep no books (no realm row): only the settled side is promoted.
+          if (!campOfP(t.fromId)) {
+            const a = realmOf(t.fromId);
+            if (!a.tier) a.tier = 1;
+          }
+          if (!campOfP(t.toId)) {
+            const b = realmOf(t.toId);
+            if (!b.tier) b.tier = 1;
+          }
         }
     } else {
       // Spectator: the most populous realms in full detail.
@@ -1574,8 +1604,8 @@ export function createEconomy(parts: EconParts = {}) {
       // Treaty flows (golden dotted lines on the map).
       for (const t of treaties) {
         if (t.state !== "active" || (t.fromId !== viewer && t.toId !== viewer)) continue;
-        const a = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.fromId : t.toId));
-        const b = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.toId : t.fromId));
+        const a = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.fromId : t.toId)) ?? campOfP(t.terms.direction === "send" ? t.fromId : t.toId);
+        const b = d.settlement(d.capitalOf(t.terms.direction === "send" ? t.toId : t.fromId)) ?? campOfP(t.terms.direction === "send" ? t.toId : t.fromId);
         if (a && b) flows.push({ fromLon: a.lon, fromLat: a.lat, toLon: b.lon, toLat: b.lat, good: t.terms.good, qty: t.lastShipped, kind: "tratado", blocked: false });
       }
     }

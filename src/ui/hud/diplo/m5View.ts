@@ -102,6 +102,7 @@ export const UNIT_GLYPH: Record<string, string> = {
   cavalariaPesada: "M-7 6 L-5 -1 L2 -2 L5 -7 L7 -5 L5 0 L6 6 M-2 -2 L-2 -8 L1 -8",
   arqueirosCompostos: "M-5 -8 C1 -6 -1 -2 3 0 C-1 2 1 6 -5 8 M-5 -8 L-5 8 M-7 0 L7 0",
   arqueirosMontados: "M-7 7 L-5 1 L2 0 L5 -4 L7 -3 L5 2 L6 7 M-4 -8 C0 -6 0 -2 -4 0",
+  guerreiros: "M-7 8 L3 -6 M1 -8 L5 -4 M2 8 C6 4 8 0 6 -3 C4 0 2 1 0 1 M-3 8 L1 8",
   lanceiros: "M-6 8 L6 -8 M3 -8 L6 -8 L6 -5 M-2 8 L2 8",
   arqueiros: "M-5 -8 C3 -4 3 4 -5 8 M-5 -8 L-5 8 M-7 0 L7 0 M4 -2 L7 0 L4 2",
   cavaleiros: "M-7 6 L-5 -1 L2 -2 L5 -7 L7 -5 L5 0 L6 6 M-5 -1 L-7 -4",

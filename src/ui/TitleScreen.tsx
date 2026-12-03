@@ -124,6 +124,7 @@ export default function TitleScreen({ progress, ready, leaving, onStart, saved, 
         onStart();
       }}
       role="dialog"
+      data-nopause
       aria-label="TopKings — A Era do Lume"
     >
       <div className={styles.veil} aria-hidden />

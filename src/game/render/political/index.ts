@@ -155,6 +155,12 @@ class PoliticalLayer implements RenderLayer {
       const d = this.fields[this.cur].image.data as Uint8Array;
       return d[c * 4] + 256 * d[c * 4 + 1];
     });
+    // HUD: who owns the land at a point (city card: a deposit only works inside the realm, GDD §6c).
+    (window as unknown as { __topkingsOwnerAt?: (lon: number, lat: number) => number }).__topkingsOwnerAt = (lon, lat) => {
+      const c = simCellOf(lon, lat);
+      const d = this.fields[this.cur].image.data as Uint8Array;
+      return d[c * 4] + 256 * d[c * 4 + 1];
+    };
     // names keep clear of the Nascente medallions, the town standards and (softly) the Veio threads
     this.labels.setMarks(ctx.assets.nascentes ?? [], () => this.ctx.sim.snapshot?.settlements ?? null, ctx.assets.veios ?? []);
     this.labels.setExploredLookup((x, z) => {

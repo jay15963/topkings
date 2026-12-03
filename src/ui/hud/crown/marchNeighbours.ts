@@ -1,7 +1,7 @@
 /**
  * March-neighbours of the player's realm (docs/M2-SPEC.md §12, user decision 2026-12-01, option b):
  * two tribe-or-larger realms are neighbours for war when a host from one can reach the other's nearest
- * settlement within WAR_REACH_DAYS days of march. Bands can never be attacked (Decision 4).
+ * settlement within WAR_REACH_DAYS days of march. Bands count too (GDD §6c 2026-12-02: their camps are targets).
  *
  * The sim's own list (route cost from war/path, cached per year) is read from the player's
  * `RealmEconomy.marchNeighbours` when the worker sends it (contract requested from the lead/sim-crown).
@@ -59,7 +59,7 @@ export function marchNeighbours(hud: SimHud, realm: RealmEconomy | null, player:
   const r = realm as RealmWithReach | null;
   if (r?.marchNeighbours) {
     const list = r.marchNeighbours
-      .filter((n) => n.polityId !== player && hud.polity(n.polityId)?.stage !== "band")
+      .filter((n) => n.polityId !== player && !!hud.polity(n.polityId))
       .map((n) => ({ polityId: n.polityId, days: Math.max(1, Math.round(n.days)), exact: true }));
     // An enemy beyond the sim's list (out of reach, or a band that attacked us): the HUD estimate.
     const missing = atWar.filter((id) => !list.some((n) => n.polityId === id));
@@ -115,7 +115,7 @@ function estimate(hud: SimHud, player: PolityId, yearAS: number, atWar: readonly
   const out: MarchNeighbour[] = [];
   for (const [pid, d] of best) {
     const p = hud.polity(pid);
-    if (!p || (p.stage === "band" && !atWar.includes(pid))) continue;
+    if (!p) continue;
     const days = Math.max(1, Math.ceil((d * DETOUR) / speed));
     if (days <= FALLBACK_REACH_DAYS || atWar.includes(pid)) out.push({ polityId: pid, days, exact: false });
   }

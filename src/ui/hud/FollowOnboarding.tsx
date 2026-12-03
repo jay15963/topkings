@@ -164,7 +164,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
 
   if (folded && !leaving)
     return (
-      <div className={styles.root} data-folded role="dialog" aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"}>
+      <div className={styles.root} data-folded role="dialog" data-nopause aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"}>
         <button type="button" className={styles.unfold} style={{ pointerEvents: "auto" }} onClick={() => fold(false)}>
           <span className={styles.unfoldSeal} aria-hidden>
             <svg viewBox="-12 -12 24 24" width="22" height="22">
@@ -181,7 +181,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
     );
 
   return (
-    <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"} data-watch={watch || undefined}>
+    <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" data-nopause aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"} data-watch={watch || undefined}>
       <div className={styles.banner} style={{ pointerEvents: "auto" }}>
         <span className={styles.paper} aria-hidden />
         <button type="button" className={styles.foldBtn} onClick={() => fold(true)} aria-label="Recolher e explorar o mapa" title="Recolher (Esc)">

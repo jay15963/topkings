@@ -26,7 +26,7 @@ import { Meter } from "./charts";
 import GoodIcon from "./GoodIcon";
 import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import type { EconStore } from "./econStore";
-import { methodMarginUi } from "./Windows";
+import { methodMarginUi, realmShort } from "./Windows";
 import styles from "./Economy.module.css";
 import ShipShop from "../navy/ShipShop";
 import { CITY_FLY_WIDTH_KM } from "../fly";
@@ -214,8 +214,9 @@ function LotDetail({ store, c, l, onDone }: { store: EconStore; c: CityEconView;
 function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconView; lot: number; onDone: () => void }) {
   const [kind, setKind] = useState<BuildingKind>("extracao");
   const pid = store.player;
-  const near = store.deposits.filter((d) => c.deposits.includes(d.id) && !d.exhausted);
   const nearDeps = depositsNear(store, c);
+  // Usable = cached for this town, not exhausted, within reach and inside our land (GDD §6c 2026-12-02).
+  const near = store.deposits.filter((d) => nearDeps.some((x) => x.id === d.id && x.usable));
   const depositFor = (b: BuildingDef) => (b.source?.type === "deposit" ? near.find((d) => (b.source as { goods: number[] }).goods.includes(d.good)) : undefined);
   const stage = settlementOf(store.bus, c.settlementId).stage;
   const small = (b: BuildingDef) => stage < b.minStage;
@@ -438,23 +439,32 @@ export function depositsNear(store: EconStore, c: CityEconView): NearDeposit[] {
   const at = cityLonLat(store.bus, c.settlementId);
   if (!at) return [];
   const out: NearDeposit[] = [];
+  // A deposit only works inside the realm's own land (GDD §6c 2026-12-02); the map's field says whose it is.
+  const ownerAt = (window as unknown as { __topkingsOwnerAt?: (lon: number, lat: number) => number }).__topkingsOwnerAt;
+  const me = store.player;
   for (const d of store.deposits) {
     if (Math.abs(d.lat - at.lat) > 2.5) continue;
     const km = kmBetween(at.lon, at.lat, d.lon, d.lat);
     if (km > DEPOSIT_REACH_KM * 2) continue;
     const mine = c.deposits.includes(d.id);
+    const owner = ownerAt ? ownerAt(d.lon, d.lat) : me;
+    const outside = owner !== me;
     const why = d.exhausted
       ? "esgotada"
       : km > DEPOSIT_REACH_KM
         ? `fora do alcance (${Math.round(km)} km; alcance ${DEPOSIT_REACH_KM} km)`
-        : mine
+        : outside
+          ? owner
+            ? `em terra de ${realmShort(store, owner, me)}: só vale dentro do seu território`
+            : "fora do seu território: expanda a fronteira até ela"
+          : mine
           ? d.exploited
             ? "em uso"
             : "ao alcance"
           : d.exploited
             ? "em uso por outra cidade"
             : "ao alcance, mas a cidade já tem outras 6 jazidas na lista";
-    out.push({ id: d.id, good: d.good, km, usable: mine && !d.exhausted, why });
+    out.push({ id: d.id, good: d.good, km, usable: mine && !d.exhausted && !outside && km <= DEPOSIT_REACH_KM, why });
   }
   out.sort((a, b) => a.km - b.km);
   return out;

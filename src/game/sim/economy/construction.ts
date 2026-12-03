@@ -62,7 +62,7 @@ const OBRA_TOOLS = 0.02;
 // ---------------------------------------------------------------------------------------------
 
 /** First eligible deposit within reach for building b (revealed, active, free, not exhausted). */
-export function pickDeposit(st: EconCore, slot: number, b: number, ideas: number, green: number, wanted: number): number {
+export function pickDeposit(st: EconCore, slot: number, b: number, ideas: number, green: number, wanted: number, polity = -1, cellOwner?: (cell: number) => number): number {
   const T = coreTables();
   const mask = T.depositGoods[b];
   if (mask === 0) return -1;
@@ -78,6 +78,8 @@ export function pickDeposit(st: EconCore, slot: number, b: number, ideas: number
       if (ii !== undefined && ((ideas >>> ii) & 1) === 0) continue;
     }
     if (dep.needsGreen > 0 && green < dep.needsGreen) continue;
+    // Only inside the town's own territory (GDD §6c 2026-12-02): outside, or on another realm's land, no.
+    if (polity >= 0 && cellOwner && cellOwner(dep.cell) !== polity) continue;
     if (st.depReserve[d] === 0) continue;
     const owner = st.depLot[d];
     if (owner >= 0 && ((owner / L) | 0) !== slot) continue;
@@ -166,7 +168,7 @@ export function startBuild(
     if (st.lotLevel[li] >= maxLevelAt(st, slot, b, dep)) return "noLot";
   } else {
     if (T.depositGoods[b] !== 0) {
-      dep = pickDeposit(st, slot, b, ideas, ctx.deps.saharaGreen(), depositId >= 0 ? depositId : -1);
+      dep = pickDeposit(st, slot, b, ideas, ctx.deps.saharaGreen(), depositId >= 0 ? depositId : -1, s.polity, ctx.deps.cellOwner);
       if (dep < 0) return "noDeposit";
     } else if (T.areaKey[b] >= 0 && st.area[slot * 7 + T.areaKey[b]] === 0) return "noDeposit";
     if (maxLevelAt(st, slot, b, dep) < 1) return "noDeposit";
@@ -335,7 +337,7 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
       if (lot < 0) {
         if (freeLot < 0) continue;
         if (T.depositGoods[b] !== 0) {
-          dep = pickDeposit(st, slot, b, ideas, green, -1);
+          dep = pickDeposit(st, slot, b, ideas, green, -1, s.polity, ctx.deps.cellOwner);
           if (dep < 0) continue;
         } else if (T.areaKey[b] >= 0 && st.area[slot * 7 + T.areaKey[b]] === 0) continue;
         if (maxLevelAt(st, slot, b, dep) < 1) continue;

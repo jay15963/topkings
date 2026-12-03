@@ -26,6 +26,8 @@ import { CrownShared, pairKey, yearASOf, yearPhrase } from "./shared";
 export const TRUCE_YEARS = 10;
 /** A realm this small keeps its capital at the peace table (cession of the rest only). */
 export const SMALL_REALM_SETTLEMENTS = 2;
+/** Most Riqueza a peace with a band moves as tribute (half the loser's purse, capped). */
+export const BAND_TRIBUTE_MAX = 60;
 /** AI realms leave the dynasty's realm alone this long after any of its peaces (its breathing truce). */
 export const PLAYER_BREATH_YEARS = 10;
 /** Player answers AI offers within this many days (§2.8). */
@@ -170,6 +172,8 @@ export class Diplomacy {
   decisionPending = false;
   /** Settlements that changed hands in the last peace (harness; Chronicle wording). */
   lastCeded = 0;
+  /** Riqueza paid as tribute by the last peace with a band (0 = none). View only. */
+  lastTribute = 0;
   /** Called when a war starts / ends (AI wake-up). */
   onWarStarted: ((w: WarRec) => void) | null = null;
   onWarEnded: ((w: WarRec, cause: PeaceCause) => void) | null = null;
@@ -372,6 +376,8 @@ export class Diplomacy {
         const o = occ[st.cell];
         if (o && winners.includes(o)) giveTo = o;
       }
+      // A band takes no towns (tribute instead, below).
+      if (b.stageOf(giveTo) === "band") give = 0;
       sh.ctx.war.endWar(w.id, "white", winners, day);
       if (give && sh.isAlive(L)) {
         const st = b.settlement(give);
@@ -388,10 +394,25 @@ export class Diplomacy {
       if (st && st.polityId !== p) moved++;
     }
     this.lastCeded = moved;
+    let tribute = 0;
     if (terms === "cede" && cause !== "conquest" && !moved && b) {
       // Nothing changed hands (no winner host held a town): the treaty is a white peace in all but name.
       cause = "white";
+      // A war with a band (its camp is never annexed) ends in tribute instead (GDD §6c 2026-12-02).
+      const L = losers[0];
+      const W = winners[0];
+      const band = [...losers, ...winners].some((p) => b.stageOf(p) === "band");
+      const war = sh.ctx.war as { economy?: (p: PolityId) => { riqueza: number } | null; spendRiqueza?: (p: PolityId, v: number) => boolean; addRiqueza?: (p: PolityId, v: number) => void };
+      if (band && L && W && sh.isAlive(L) && sh.isAlive(W) && war.economy && war.spendRiqueza && war.addRiqueza) {
+        const has = war.economy(L)?.riqueza ?? 0;
+        const amt = Math.floor(Math.min(BAND_TRIBUTE_MAX, Math.max(0, has) * 0.5));
+        if (amt > 0 && war.spendRiqueza(L, amt)) {
+          war.addRiqueza(W, amt);
+          tribute = amt;
+        }
+      }
     }
+    this.lastTribute = tribute;
     const i = this.wars.indexOf(w);
     if (i >= 0) this.wars.splice(i, 1);
     for (const a of w.attackers)
@@ -436,6 +457,10 @@ export class Diplomacy {
       case "extinct":
         text = `${yearPhrase(day)}, a guerra entre ${an} e ${dn} terminou: um dos lados já não existia.`;
         break;
+    }
+    if (tribute > 0 && win && lose) {
+      title = `${sh.shortName(lose, day)} paga tributo a ${sh.shortName(win, day)}`;
+      text = `${yearPhrase(day)}, ${sh.fullName(att, day)} e ${sh.fullName(def, day)} selaram a paz: ${sh.fullName(lose, day)} pagou ${tribute} de Riqueza em tributo a ${sh.fullName(win, day)}.`;
     }
     sh.emit(
       day,

@@ -6,6 +6,7 @@
  * morale lags the enemy's by > 0.1; retreat when morale < 0.35 and power < 0.7× the enemy's.
  * Owned by sim-crown. Same Order objects as the player; no state is mutated here.
  */
+import { minHostMen } from "../war/units";
 import {
   AI_REPLAN_MIN_DAYS,
   ARMY_FLAG,
@@ -118,7 +119,7 @@ export class Tactics {
     const myPow = power(a);
     // (0) a broken host (routed remnant, bled white, morale gone) does not seek battle: it goes home to
     // the nearest own settlement, disbands there if it is a remnant, else holds in Defender.
-    if (a.men < MIN_ARMY_MEN || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
+    if (a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
     // (1) defend own land.
     let threat: AiArmy | null = null;
     let threatKm = Infinity;
@@ -230,7 +231,7 @@ export class Tactics {
     }
     if (!best) return false;
     if (bestKm > AT_KM) return this.moveTo(a, lon, lat, day, ctl);
-    if (a.men < MIN_ARMY_MEN && h.sh.ctx.field.owner[simCellOf(a.lon, a.lat)] === me)
+    if (a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) && h.sh.ctx.field.owner[simCellOf(a.lon, a.lat)] === me)
       return this.send(ctl, { kind: "disband", polityId: me, armyId: a.id }, day);
     if (a.posture !== "defender") return this.send(ctl, { kind: "setPosture", polityId: me, armyId: a.id, posture: "defender" }, day);
     return false;

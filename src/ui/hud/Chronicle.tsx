@@ -187,7 +187,7 @@ export default function Chronicle({ bus, sim }: ChronicleProps) {
   let index = 0;
 
   return (
-    <section className={styles.root} data-closing={closing || undefined} role="dialog" aria-label="Crônica" aria-modal={false} style={{ pointerEvents: "auto" }}>
+    <section className={styles.root} data-closing={closing || undefined} role="dialog" data-nopause aria-label="Crônica" aria-modal={false} style={{ pointerEvents: "auto" }}>
       <span className={styles.paper} aria-hidden />
       <span className={styles.roll} aria-hidden />
       <header className={styles.header}>

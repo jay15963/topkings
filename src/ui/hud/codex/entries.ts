@@ -141,7 +141,7 @@ const HAND: CodexEntry[] = [
     category: "tempo",
     summary: "O relógio do jogo, no canto inferior direito: pausa e cinco velocidades (as luas).",
     body:
-      "O Astrolábio controla o tempo. O centro pausa (vira um eclipse); o **arco das cinco luas** escolhe a velocidade: 1 dia/s, 1 semana/s, 1 mês/s, 1 estação/s e 1 ano/s. O anel mostra as estações e o ritmo real da simulação.\n\nTeclado: Espaço pausa, 1–5 escolhe a lua, +/− acelera ou freia. Ordens funcionam com o jogo pausado. Toque longo (ou clique direito) abre as [[leis-do-tempo|Leis do Tempo]].",
+      "O Astrolábio controla o tempo. O centro pausa (vira um eclipse); o **arco das cinco luas** escolhe a velocidade: 1 dia/s, 1 semana/s, 1 mês/s, 1 estação/s e 1 ano/s. O anel mostra as estações e o ritmo real da simulação.\n\nTeclado: Espaço pausa, 1–5 escolhe a lua, +/− acelera ou freia. Ordens funcionam com o jogo pausado.\n\n**Cartões pausam o tempo:** abrir a janela de uma cidade, a diplomacia, o Livro de Contas, uma carta (guerra, paz, tratado) ou qualquer outro cartão pausa o mundo, e ele só volta a correr depois que você fecha tudo (o Espaço avisa em vez de despausar e nunca aperta o botão em foco). Toque longo (ou clique direito) abre as [[leis-do-tempo|Leis do Tempo]].",
     aliases: ["tempo", "velocidade", "pausa", "luas"],
   },
   {
@@ -562,7 +562,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Depósitos naturais (minas, florestas, pastos) que a Extração aproveita; algumas minas se esgotam.",
     body:
-      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade, e cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km. Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
+      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade **e dentro do seu território**: jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km. Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
     aliases: ["jazida", "jazidas", "depósito", "depósitos", "recurso"],
   },
   {
@@ -602,7 +602,7 @@ const HAND: CodexEntry[] = [
     title: "Tratados comerciais",
     category: "economia",
     body:
-      "Contratos entre reinos: um bem, quantidade por mês, preço e duração. Você propõe ou a IA manda a carta. Ficam na aba Tratados do [[livro-de-contas|Livro de Contas]].",
+      "Contratos entre povos (reinos, tribos e **bandos**): um bem, quantidade por mês, preço e duração. Um bando não tem feira nem celeiro: troca o que caça e cria (peixe, gado, frutas, madeira, lã, cavalos; ~1 por mês a cada 200 pessoas) e compra a preço justo se tiver Riqueza. Você propõe ou a IA manda a carta. Ficam na aba Tratados do [[livro-de-contas|Livro de Contas]].",
     aliases: ["tratado comercial", "contrato"],
   },
 
@@ -640,7 +640,7 @@ const HAND: CodexEntry[] = [
     category: "guerra",
     summary: "Declare pelo cartão diplomático; aliados são chamados; batalhas e cercos decidem.",
     body:
-      "Declare guerra pelo [[cartao-diplomatico|cartão diplomático]] de um reino. Os [[alianca|aliados]] dos dois lados são chamados e decidem se entram. Guerra revela todo o território do inimigo e abre a fronteira dele para os seus [[exercito|exércitos]].\n\nVença [[batalhas]], tome cidades em [[cerco|cercos]] e negocie a paz. O cansaço de guerra pesa na [[lealdade]].",
+      "Declare guerra pelo [[cartao-diplomatico|cartão diplomático]] de um povo: reino, tribo ou bando. Um bando pode atacar o seu povo e ser atacado por você; o acampamento dele não se sitia nem se anexa, então a paz com um bando é branca ou um **tributo** em Riqueza (metade do cofre do vencido, até 60). Entre si, os povos da IA não guerreiam com bandos. Tribos e bandos não têm a velha leva: recrutam [[guerreiros|Guerreiros da Tribo]]. Os [[alianca|aliados]] dos dois lados são chamados e decidem se entram. Guerra revela todo o território do inimigo e abre a fronteira dele para os seus [[exercito|exércitos]].\n\nVença [[batalhas]], tome cidades em [[cerco|cercos]] e negocie a paz. O cansaço de guerra pesa na [[lealdade]].",
     aliases: ["declarar guerra", "paz", "inimigo"],
   },
   {
@@ -683,8 +683,15 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Construídas nas cidades com bens, Riqueza, mão de obra e tempo; mantidas com soldo.",
     body:
-      "Cada cidade constrói unidades na sua janela. Custam bens, [[riqueza|Riqueza]], [[mao-de-obra|mão de obra]] e tempo, e se mantêm com soldo e bens por mês. Tipos iniciais: [[lanceiros|Lanceiros]], [[arqueiros|Arqueiros]] e [[cavaleiros|Cavaleiros]]. [[pesquisa|Ideias]] liberam [[carro-de-guerra|Carros de Guerra]], [[falange|Falange]], [[arqueiros-montados|Arqueiros Montados]], [[arqueiros-compostos|Arqueiros de Arco Composto]], [[cavalaria-pesada|Cavalaria Pesada]] e os [[marinha|navios]]. E as civis: [[colono|Colono]] e [[explorador|Explorador]].\n\nCada cidade tem uma fila de até **4** unidades; cancelar devolve metade da Riqueza e toda a mão de obra.\n\nCada unidade tem **homens sãos, feridos e mortos**: feridos voltam com o tempo (barra verde), mortos não.",
+      "Cada cidade constrói unidades na sua janela. Custam bens, [[riqueza|Riqueza]], [[mao-de-obra|mão de obra]] e tempo, e se mantêm com soldo e bens por mês. Tipos iniciais: [[guerreiros|Guerreiros da Tribo]] (já no Acampamento ou na Aldeia), [[lanceiros|Lanceiros]], [[arqueiros|Arqueiros]] e [[cavaleiros|Cavaleiros]]. [[pesquisa|Ideias]] liberam [[carro-de-guerra|Carros de Guerra]], [[falange|Falange]], [[arqueiros-montados|Arqueiros Montados]], [[arqueiros-compostos|Arqueiros de Arco Composto]], [[cavalaria-pesada|Cavalaria Pesada]] e os [[marinha|navios]]. E as civis: [[colono|Colono]] e [[explorador|Explorador]].\n\nCada cidade tem uma fila de até **4** unidades; cancelar devolve metade da Riqueza e toda a mão de obra.\n\nCada unidade tem **homens sãos, feridos e mortos**: feridos voltam com o tempo (barra verde), mortos não.",
     aliases: ["unidade", "tropas", "recrutar", "construir unidade"],
+  },
+  {
+    id: "guerreiros",
+    title: "Guerreiros da Tribo",
+    category: "unidades",
+    body: "A unidade militar de quem ainda não tem Vila: homens do clã com lanças de pau e fundas. Recrutam-se já no **Acampamento** de um bando ou na **Aldeia** de uma tribo, sem Ideia, baratos e rápidos (poucos homens, pouca mão de obra). Frágeis contra soldados de ofício: com uma Vila, passe a [[lanceiros|Lanceiros]]. Tribos e bandos da IA usam a mesma regra (nada de hostes surgidas do nada).",
+    aliases: ["guerreiros", "guerreiros da tribo", "unidade tribal"],
   },
   {
     id: "lanceiros",
@@ -760,7 +767,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Cada cidade sustenta algumas unidades; acima disso, ou longe de cidades, há desgaste.",
     body:
-      "Cada assentamento sustenta unidades militares conforme a população: **1 + 1 a cada 5 mil** pessoas (Acampamentos e Aldeias, só 1 se passarem de 1.500). O limite é a soma do reino. Acima dele a barra fica **amarela**; muito acima (mais de 50%), **vermelha**.\n\nNa sua própria terra a unidade está sempre abastecida. Fora dela precisa estar a até **~220 km** de uma cidade sua ou em terra que você ocupa. Em terra de [[alianca|aliados]] e de quem tem [[fronteiras-abertas|fronteiras abertas]] ela pode entrar; [[portos-compartilhados|portos compartilhados]] e o [[estoque-frota|estoque de uma frota]] também abastecem.",
+      "Cada assentamento sustenta unidades militares conforme a população: **1 + 1 a cada 5 mil** pessoas (Acampamentos e Aldeias sustentam **1**). O limite é a soma do reino. Acima dele a barra fica **amarela**; muito acima (mais de 50%), **vermelha**.\n\nNa sua própria terra a unidade está sempre abastecida. Fora dela precisa estar a até **~220 km** de uma cidade sua ou em terra que você ocupa. Em terra de [[alianca|aliados]] e de quem tem [[fronteiras-abertas|fronteiras abertas]] ela pode entrar; [[portos-compartilhados|portos compartilhados]] e o [[estoque-frota|estoque de uma frota]] também abastecem.",
     aliases: ["abastecimento", "limite de suprimento"],
   },
   {
@@ -945,7 +952,7 @@ const HAND: CodexEntry[] = [
     category: "diplomacia",
     summary: "Relações de −100 a +100, tratados, alianças e guerra, no cartão de cada reino.",
     body:
-      "Só **reinos assentados** fazem diplomacia: um bando nômade não recebe enviados nem assina tratados, e enquanto o seu povo for bando a diplomacia fica fechada (o cartão diz o motivo). Cada par de reinos tem [[relacoes|relações]] de −100 a +100. Pelo [[cartao-diplomatico|cartão diplomático]] você melhora relações, propõe [[tratados]], forma [[alianca|alianças]] e declara [[guerra]]. A IA tem interesses próprios (vizinhança, rivalidade, fé, cultura, poder) e muda as relações sozinha.",
+      "Todo povo faz diplomacia: reinos, tribos e **bandos** recebem enviados, assinam [[tratados]] (inclusive aliança e [[tratados-comerciais|comércio]]) e vão à [[guerra]]. Só um povo que vocês ainda não conhecem fica fechado (o cartão diz o motivo). Cada par de povos tem [[relacoes|relações]] de −100 a +100. Pelo [[cartao-diplomatico|cartão diplomático]] você melhora relações, propõe [[tratados]], forma [[alianca|alianças]] e declara [[guerra]]. A IA tem interesses próprios (vizinhança, rivalidade, fé, cultura, poder) e muda as relações sozinha.",
   },
   {
     id: "relacoes",
@@ -968,7 +975,7 @@ const HAND: CodexEntry[] = [
     title: "Tratados",
     category: "diplomacia",
     body:
-      "Acordos entre dois reinos: [[compartilhar-mapas|compartilhar mapas]], [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]], [[portos-compartilhados|portos compartilhados]] e [[tratados-comerciais|comércio]]. Assinar um tratado revela o território do outro reino. Romper custa relação: mapas −5, portos −10, fronteiras −15, aliança −35.",
+      "Acordos entre dois povos (bandos e tribos também): [[compartilhar-mapas|compartilhar mapas]], [[fronteiras-abertas|fronteiras abertas]], [[alianca|aliança]], [[portos-compartilhados|portos compartilhados]] e [[tratados-comerciais|comércio]]. Assinar um tratado revela o território do outro reino. Romper custa relação: mapas −5, portos −10, fronteiras −15, aliança −35.",
     aliases: ["tratado", "romper tratado"],
   },
   {
@@ -1016,6 +1023,7 @@ const HAND: CodexEntry[] = [
 
 /** Unit kind (sim key) → entry id. Ships are listed even before navy-core adds them to UNIT_DEFS. */
 const UNIT_ENTRY: Record<string, string> = {
+  guerreiros: "guerreiros",
   lanceiros: "lanceiros",
   arqueiros: "arqueiros",
   cavaleiros: "cavaleiros",
