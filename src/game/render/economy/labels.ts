@@ -16,6 +16,8 @@ const LABEL_VERT =
   WORLD_GLSL +
   /* glsl */ `
 attribute vec4 iL; // x, z, slot (row·4 + column), width px
+attribute float iT; // zoom tier: 2 any zoom, 1 regional zoom, 0 zoomed in only
+uniform float uLift;
 uniform float uK;
 uniform float uRows;
 uniform vec2 uViewport;
@@ -30,11 +32,11 @@ void main() {
   vec4 clip = projectionMatrix * viewMatrix * vec4(w, 1.0);
   float fog = 1.0 - smoothstep(0.3, 0.6, gessoAt(ll));
   // fade when zoomed far out (they would pile up) and when very close (the tent speaks for itself)
-  float zoomK = 1.0 - smoothstep(9.0, 16.0, kmpp);
+  float zoomK = iT > 1.5 ? 1.0 - smoothstep(40.0, 70.0, kmpp) : iT > 0.5 ? 1.0 - smoothstep(9.0, 16.0, kmpp) : 1.0 - smoothstep(2.2, 3.6, kmpp);
   vA = uK * fog * zoomK;
   float wpx = iL.w;
   vec2 off = vec2(position.x * wpx, position.y * ${ROW_H.toFixed(1)}) * 0.62 * uPixelRatio;
-  off.y += 26.0 * uPixelRatio;
+  off.y += uLift * uPixelRatio;
   clip.xy += off / uViewport * 2.0 * clip.w;
   float col = mod(iL.z, ${COLS.toFixed(1)});
   float row = floor(iL.z / ${COLS.toFixed(1)} + 0.01);
@@ -60,6 +62,8 @@ export interface LabelItem {
   color: number;
   x: number;
   z: number;
+  /** Zoom tier (default 1): 2 shows at any zoom, 1 at regional zoom, 0 only zoomed in. */
+  tier?: number;
 }
 
 export class FeiraLabels {
@@ -69,9 +73,11 @@ export class FeiraLabels {
   private geo = new THREE.InstancedBufferGeometry();
   private mat: THREE.ShaderMaterial;
   private attr: THREE.InstancedBufferAttribute;
+  private tierAttr: THREE.InstancedBufferAttribute;
   private key = "";
 
-  constructor(uniforms: Record<string, THREE.IUniform>, renderOrder: number) {
+  /** liftPx: how far above the anchor the pennant's centre sits (CSS px). */
+  constructor(uniforms: Record<string, THREE.IUniform>, renderOrder: number, liftPx = 26) {
     this.canvas = document.createElement("canvas");
     this.canvas.width = ATLAS_W;
     this.canvas.height = ROW_H * 8;
@@ -82,9 +88,11 @@ export class FeiraLabels {
     this.geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
     this.attr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ROWS * 3 * 4), 4);
     this.geo.setAttribute("iL", this.attr);
+    this.tierAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ROWS * 3).fill(1), 1);
+    this.geo.setAttribute("iT", this.tierAttr);
     this.geo.instanceCount = 0;
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { ...uniforms, tLabels: { value: this.tex }, uK: { value: 0 }, uRows: { value: 8 }, uViewport: { value: new THREE.Vector2(1600, 900) } },
+      uniforms: { ...uniforms, tLabels: { value: this.tex }, uK: { value: 0 }, uLift: { value: liftPx }, uRows: { value: 8 }, uViewport: { value: new THREE.Vector2(1600, 900) } },
       vertexShader: LABEL_VERT,
       fragmentShader: LABEL_FRAG,
       transparent: true,
@@ -106,7 +114,7 @@ export class FeiraLabels {
   set(items: LabelItem[], wrapW: number): void {
     const list = items.slice(0, MAX_ROWS);
     let key = "";
-    for (const it of list) key += `${it.name}|${it.color}|${Math.round(it.x)}|${Math.round(it.z)};`;
+    for (const it of list) key += `${it.name}|${it.color}|${Math.round(it.x)}|${Math.round(it.z)}|${it.tier ?? 1};`;
     if (key === this.key) return;
     this.key = key;
     const rows = Math.max(8, 1 << Math.ceil(Math.log2(Math.max(1, Math.ceil(list.length / COLS)))));
@@ -118,6 +126,7 @@ export class FeiraLabels {
     g.textBaseline = "middle";
     g.textAlign = "center";
     const A = this.attr.array as Float32Array;
+    const T = this.tierAttr.array as Float32Array;
     let n = 0;
     for (let r = 0; r < list.length; r++) {
       const it = list[r];
@@ -162,12 +171,14 @@ export class FeiraLabels {
         A[o + 1] = it.z;
         A[o + 2] = r;
         A[o + 3] = wpx;
+        T[n] = it.tier ?? 1;
         n++;
       }
     }
     this.mat.uniforms.uRows.value = rows;
     this.tex.needsUpdate = true;
     this.attr.needsUpdate = true;
+    this.tierAttr.needsUpdate = true;
     this.geo.instanceCount = n;
   }
 

@@ -29,6 +29,7 @@ export const TOLL_KM = 80;
 export const PORT_COAST_KM = 15;
 const RIVER_MIN = 4;
 const LAT_KM = 110.57;
+const LON_KM = 111.32;
 
 /** Grid cell of a lon/lat (same equirectangular layout as deposits.ts cellAt, sized by the grid). */
 export function gridCellAt(grid: SimGrid, lon: number, lat: number): number {
@@ -101,7 +102,7 @@ export interface WebSite {
   river: number;
   port: boolean;
   vela: boolean;
-  /** 1 capital / 2 sede (own Feiras of a full-detail realm), 0 cluster. */
+  /** 1 capital (also a far people's own Feira) / 2 sede (own Feiras of a full-detail realm), 0 cluster (spread reach). */
   kind: number;
 }
 
@@ -163,25 +164,100 @@ export function buildEdges(
     ee.push(e);
     em.push(m);
   };
+  // Flat copies for the n² pair scan (rebuilds only).
+  const sLat = new Float64Array(n);
+  const sLand = new Int32Array(n);
+  const sRiver = new Int32Array(n);
+  const sPort = new Uint8Array(n);
+  const sExtra = new Float64Array(n);
+  const sLon = new Float64Array(n);
+  // Lower bound of the east-west km per degree at a site's latitude (cos shrinks away from the equator, so
+  // the pair's mid-latitude factor is ≥ the smaller of the two). A bound only: the exact km decides.
+  const sCos = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = sites[i];
+    sLon[i] = x.lon;
+    sCos[i] = Math.cos((Math.min(90, Math.abs(x.lat)) * Math.PI) / 180) * 0.99 * LON_KM;
+    sLat[i] = x.lat;
+    sLand[i] = x.land;
+    sRiver[i] = x.river;
+    sPort[i] = x.port ? 1 : 0;
+    sExtra[i] = x.kind === 0 ? WEB_CLUSTER_EXTRA_KM : 0;
+  }
+  // Sites by latitude: each site scans only the band its widest reach can touch (the kept best edges are
+  // ordered by (effective km, j), so the scan order does not change the result).
+  const byLat = Int32Array.from({ length: n }, (_, k) => k).sort((x, y) => sLat[x] - sLat[y] || x - y);
+  const latSorted = new Float64Array(n);
+  for (let k = 0; k < n; k++) latSorted[k] = sLat[byLat[k]];
+  const lowerBound = (v: number): number => {
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (latSorted[mid] < v) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  let extraMax = 0;
+  for (let i = 0; i < n; i++) if (sExtra[i] > extraMax) extraMax = sExtra[i];
+  const landMax = Math.max(WEB_LAND_KM + 2 * extraMax, WEB_RIVER_KM);
   for (let i = 0; i < n; i++) {
     near.length = 0;
     const si = sites[i];
-    for (let j = 0; j < n; j++) {
+    const li = sLat[i];
+    const landI = sLand[i];
+    const riverI = sRiver[i];
+    const portI = sPort[i];
+    const band = (portI ? Math.max(WEB_SEA_KM, landMax) : landMax) / LAT_KM + 0.01;
+    const kEnd = lowerBound(li + band + 1e-9);
+    for (let k = lowerBound(li - band); k < kEnd; k++) {
+      const j = byLat[k];
       if (j === i) continue;
-      const dl = sites[j].lat - si.lat;
-      if (dl > latMax || dl < -latMax) continue;
+      // Widest reach any mode could give this pair (bestMode's limits): skips the trig for pairs that
+      // can never link (another landmass without two ports, or farther apart in latitude than the reach).
+      let reach = 0;
+      if (landI > 0 && landI === sLand[j]) {
+        reach = WEB_LAND_KM + sExtra[i] + sExtra[j];
+        if (riverI > 0 && riverI === sRiver[j] && WEB_RIVER_KM > reach) reach = WEB_RIVER_KM;
+      }
+      if (portI && sPort[j]) reach = WEB_SEA_KM;
+      if (reach === 0) continue;
+      const dl = sLat[j] - li;
+      if (dl > latMax || dl < -latMax || (dl < 0 ? -dl : dl) * LAT_KM > reach + 1) continue;
+      let dx = sLon[j] - sLon[i];
+      if (dx < 0) dx = -dx;
+      if (dx > 180) dx = 360 - dx;
+      if (dx * (sCos[i] < sCos[j] ? sCos[i] : sCos[j]) > reach + 1) continue;
+      const sj = sites[j];
       const d = km(i, j);
       if (d > WEB_SEA_KM) continue;
-      bestMode(si, sites[j], d, pick);
-      if (pick.mode >= 0) near.push({ j, d, e: pick.ekm, m: pick.mode });
+      bestMode(si, sj, d, pick);
+      if (pick.mode < 0) continue;
+      // Keep only the MAX_EDGES_PER_NODE best (effective km, then j): sorted insertion, same result as a full sort.
+      const full = near.length >= MAX_EDGES_PER_NODE;
+      if (full) {
+        const w = near[near.length - 1];
+        if (pick.ekm > w.e || (pick.ekm === w.e && j > w.j)) continue;
+      }
+      const c = full ? near.pop()! : { j: 0, d: 0, e: 0, m: 0 };
+      c.j = j;
+      c.d = d;
+      c.e = pick.ekm;
+      c.m = pick.mode;
+      let at = near.length;
+      while (at > 0 && (near[at - 1].e > c.e || (near[at - 1].e === c.e && near[at - 1].j > c.j))) at--;
+      near.splice(at, 0, c);
     }
-    near.sort((x, y) => x.e - y.e || x.j - y.j);
-    for (let k = 0; k < near.length && k < MAX_EDGES_PER_NODE; k++) add(i, near[k].j, near[k].d, near[k].e, near[k].m);
+    for (let k = 0; k < near.length; k++) add(i, near[k].j, near[k].d, near[k].e, near[k].m);
   }
+  // Own (non-cluster) seats per owner: a realm with a single seat needs no royal road.
+  const ownSeats = new Map<number, number>();
+  for (let i = 0; i < n; i++) if (sites[i].kind !== 0) ownSeats.set(sites[i].owner, (ownSeats.get(sites[i].owner) ?? 0) + 1);
   // Royal roads: an own seat with no link to another seat of its realm joins the nearest one.
   for (let i = 0; i < n; i++) {
     const si = sites[i];
-    if (si.kind === 0) continue;
+    if (si.kind === 0 || (ownSeats.get(si.owner) ?? 0) < 2) continue;
     let linked = false;
     for (let k = 0; k < ea.length && !linked; k++) {
       const o = ea[k] === i ? eb[k] : eb[k] === i ? ea[k] : -1;

@@ -11,6 +11,7 @@ import { haptic, hud, shortcutsBlocked, useLeftHanded } from "./hudStore";
 import { attachCrown, useCrownView } from "./crown/crownStore";
 import { attachSimHud, useSimState } from "./simHud";
 import styles from "./MapModeToggle.module.css";
+import TeiaLegend from "./TeiaLegend";
 
 export interface MapModeToggleProps {
   bus: Bus;
@@ -179,6 +180,7 @@ export default function MapModeToggle({ bus }: MapModeToggleProps) {
           </button>
         ))}
       </div>
+      <TeiaLegend bus={bus} shown={mode === "teia" && !open} />
       <button
         type="button"
         className={styles.pill}

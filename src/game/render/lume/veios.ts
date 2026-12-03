@@ -11,6 +11,7 @@ import type { Nascente } from "../../core/types";
 import type { Quality, Veio } from "../core/contract";
 import { HALF_W, RENDER_ORDER, W, project } from "../core/contract";
 import { LUME_GLSL, LUME_TAIL, lumeFootprintKm } from "./glsl";
+import { TEIA_FOCUS_GLSL, uTeiaFocus } from "../core/teiaFocus";
 import { TYPE_INDEX } from "./monuments";
 import { TOWN_GLSL, townUniforms } from "../water/town";
 
@@ -75,7 +76,7 @@ void main() {
 }
 `;
 
-const FRAG = LUME_GLSL + TOWN_GLSL + /* glsl */ `
+const FRAG = LUME_GLSL + TOWN_GLSL + TEIA_FOCUS_GLSL + /* glsl */ `
 varying float vAcross;
 varying float vS;
 varying float vPx;
@@ -195,7 +196,8 @@ void main() {
   col += LUME_GOLD_HOT * coreM * (1.0 - smoothstep(0.25, 0.9, town)) * town * 0.5 * thin;
   mon *= town;
   if (mon <= 0.0) discard;
-  gl_FragColor = vec4(col * thin, a) * mon;
+  // map mode Teia: the gold threads step back so the web of Feiras reads alone
+  gl_FragColor = vec4(col * thin, a) * mon * (1.0 - 0.88 * uTeiaFocus);
   ${LUME_TAIL}
 }
 `;
@@ -369,7 +371,7 @@ export class VeiosMesh {
     g.instanceCount = 3;
     this.geo = g;
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { ...uniforms, ...townUniforms() },
+      uniforms: { ...uniforms, ...townUniforms(), uTeiaFocus },
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,

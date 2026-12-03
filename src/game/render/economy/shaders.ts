@@ -259,6 +259,7 @@ export const RIBBON_FRAG =
   WORLD_GLSL +
   /* glsl */ `
 uniform float uK;
+uniform float uDashFloor; // resting brightness between the drifting pulses (Teia raises it)
 varying float vDim;
 varying float vU;
 varying float vV;
@@ -290,7 +291,7 @@ void main() {
   } else {
     c = vKind < 0.5 ? vec3(0.82, 0.6, 0.32) : vKind < 1.5 ? vec3(0.36, 0.62, 0.92) : vec3(0.88, 0.94, 1.0);
     float f = fract(vU / (kmpp * 22.0) - t * 0.7);
-    dash = 0.45 + 0.55 * smoothstep(0.6, 0.95, f);
+    dash = uDashFloor + (1.0 - uDashFloor) * smoothstep(0.6, 0.95, f);
   }
   float fog = 1.0 - smoothstep(0.3, 0.7, gessoAt(vLL));
   float a = edge * dash * uK * fog * 0.9 * (1.0 - 0.68 * vDim);

@@ -22,6 +22,7 @@ import { RENDER_ORDER, W, WORLD_GLSL, fixedPlacement, project } from "../core/co
 import type { HuntResult, ProphecyKind, ProphecyVision, ReliquaryInfo, TombInfo } from "../../sim/lume/types";
 import { fakeParam } from "../cities/fake";
 import { LUME_COMMON } from "./glsl";
+import { TEIA_FOCUS_GLSL, uTeiaFocus } from "../core/teiaFocus";
 
 const TOMB_KM = 7;
 const TOMB_H_KM = 1.7;
@@ -359,7 +360,7 @@ void main() {
   gl_PointSize = aAlpha > 0.0 ? uPx : 0.0;
 }
 `;
-const BEACON_FRAG = WORLD_GLSL + LUME_COMMON + /* glsl */ `
+const BEACON_FRAG = WORLD_GLSL + LUME_COMMON + TEIA_FOCUS_GLSL + /* glsl */ `
 varying float vKind;
 varying float vAlpha;
 void main() {
@@ -387,7 +388,7 @@ void main() {
   vec3 col = mix(dark, LUME_GOLD_HOT * 1.4, max(shape * disc, rim));
   float a = max(disc, halo);
   col = mix(LUME_GOLD * 1.2, col, disc);
-  a *= vAlpha;
+  a *= vAlpha * (1.0 - uTeiaFocus);
   if (a < 0.003) discard;
   gl_FragColor = vec4(col * a, a);
 }
@@ -469,7 +470,7 @@ export class LumeCrownMarks {
     bg.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
     bg.setDrawRange(0, 0);
     this.beaconMat = new THREE.ShaderMaterial({
-      uniforms: { ...this.shared, uPx: { value: 22 } },
+      uniforms: { ...this.shared, uPx: { value: 22 }, uTeiaFocus },
       vertexShader: BEACON_VERT,
       fragmentShader: BEACON_FRAG,
       transparent: true,

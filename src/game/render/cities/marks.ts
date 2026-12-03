@@ -17,6 +17,7 @@
  * Campanha: its stage-0 miniature is only ~1 km across and would be lost among the trees.
  */
 import { LUME_GLSL, LUME_TAIL } from "../lume/glsl";
+import { TEIA_FOCUS_GLSL } from "../core/teiaFocus";
 
 const SLOT_GLSL = /* glsl */ `
 uniform sampler2D tSlots;
@@ -85,7 +86,7 @@ void main() {
 }
 `;
 
-export const MARK_FRAG = LUME_GLSL + SLOT_GLSL + /* glsl */ `
+export const MARK_FRAG = LUME_GLSL + SLOT_GLSL + TEIA_FOCUS_GLSL + /* glsl */ `
 varying vec2 vQ;
 flat varying vec4 vInfo;
 flat varying vec3 vCiv;
@@ -173,7 +174,9 @@ void main() {
     add += gold * (halo * 0.16 + rim * breathe * 0.3);
     a = max(a, halo * 0.18);
   }
-  gl_FragColor = vec4((rgb + add) * vA, a * vA);
+  // map mode Teia: standards step back (dimmed, no candle) under the Feira medallions
+  float tf = 1.0 - 0.6 * uTeiaFocus;
+  gl_FragColor = vec4((rgb * tf + add * (1.0 - uTeiaFocus)) * vA, a * vA * tf);
   if (gl_FragColor.a < 0.002 && max(add.r, add.g) * vA < 0.002) discard;
   ${LUME_TAIL}
 }

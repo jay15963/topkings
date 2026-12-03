@@ -31,6 +31,7 @@ import type { CityEconView } from "../../sim/economy/types";
 import { realmFlows, realmHubs, type RealmFeiraHub } from "./realmFeiras";
 import { FeiraLabels, type LabelItem } from "./labels";
 import { TEIA_MOVER_STRIDE, TeiaLayer } from "./teia";
+import { uTeiaFocus } from "../core/teiaFocus";
 import type { TeiaView } from "../../sim/economy/types";
 
 const ECON_MODES = ["recursos", "feiras", "prosperidade", "instrucao"] as const;
@@ -93,6 +94,8 @@ class KitBatch {
     this.geo.setAttribute("iA", this.a);
     this.geo.setAttribute("iB", this.b);
     this.geo.setAttribute("iC", this.c);
+    // drop the cached VAO and instance cap of the old (smaller) buffers
+    this.geo.dispose();
   }
   begin(): void {
     this.n = 0;
@@ -286,7 +289,7 @@ class EconomyLayer implements RenderLayer {
     this.ribGeo = new THREE.InstancedBufferGeometry();
     this.ribGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
     this.growRibbons(1024);
-    this.ribMat = new THREE.ShaderMaterial({ uniforms: { ...u, uK: { value: 0 } }, vertexShader: RIBBON_VERT, fragmentShader: RIBBON_FRAG, ...blend });
+    this.ribMat = new THREE.ShaderMaterial({ uniforms: { ...u, uK: { value: 0 }, uDashFloor: { value: 0.45 } }, vertexShader: RIBBON_VERT, fragmentShader: RIBBON_FRAG, ...blend });
     this.rib = new THREE.Mesh(this.ribGeo, this.ribMat);
     this.rib.frustumCulled = false;
     this.rib.renderOrder = RENDER_ORDER.routes;
@@ -339,6 +342,7 @@ class EconomyLayer implements RenderLayer {
     this.ribGeo.setAttribute("iP", new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     this.ribGeo.setAttribute("iQ", new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
     this.ribGeo.setAttribute("iR", new THREE.InstancedBufferAttribute(new Float32Array(n * 2), 2));
+    this.ribGeo.dispose(); // drop the cached VAO and instance cap of the old buffers
   }
 
   update(f: FrameInfo): void {
@@ -396,6 +400,8 @@ class EconomyLayer implements RenderLayer {
     this.labels.update(this.kLabel, cv.width, cv.height);
     // M5 Teia: only in its own map mode
     this.teiaLayer.update(f.dt, mode === "teia" && real, cv.width, cv.height);
+    // the other glowing markers (Nascentes, Veios, beacons, city standards) step back under it
+    uTeiaFocus.value = this.teiaLayer.k;
     // miniatures
     for (const b of this.batches) b.begin();
     if (f.view.widthKm < MINIATURE_MAX_WIDTH_KM && this.kWorld > 0) this.instance(f);
@@ -1051,6 +1057,7 @@ class EconomyLayer implements RenderLayer {
     this.iconTex?.dispose();
     this.labels.dispose();
     this.teiaLayer.dispose();
+    uTeiaFocus.value = 0;
     if (this.overlay) releaseMapOverlay(this.ctx.three.renderer.domElement);
     this.overlay = null;
     delete (window as unknown as { __topkingsEconRender?: unknown }).__topkingsEconRender;

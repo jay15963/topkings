@@ -11,6 +11,7 @@
 import * as THREE from "three";
 import type { Nascente } from "../../core/types";
 import { RENDER_ORDER, project } from "../core/contract";
+import { TEIA_FOCUS_GLSL, uTeiaFocus } from "../core/teiaFocus";
 import { LUME_GLSL, LUME_TAIL } from "./glsl";
 import { siteSeed } from "./monuments";
 
@@ -88,7 +89,7 @@ void main() {
 }
 `;
 
-const FRAG = LUME_GLSL + /* glsl */ `
+const FRAG = LUME_GLSL + TEIA_FOCUS_GLSL + /* glsl */ `
 varying vec2 vUV;
 varying float vX;
 varying float vKpp;
@@ -137,7 +138,7 @@ void main() {
   col = mix(col, crownC, smoothstep(0.45, 0.85, v) * 0.45);
   float k = prof * ends * patchy * rays * flick * vI * 0.5;
   if (k <= 0.0005) discard;
-  gl_FragColor = vec4(col * k, 0.0);
+  gl_FragColor = vec4(col * k * (1.0 - 0.75 * uTeiaFocus), 0.0);
   ${LUME_TAIL}
 }
 `;
@@ -171,7 +172,7 @@ export class VeuAurora {
     g.instanceCount = n;
     this.geo = g;
     this.mat = new THREE.ShaderMaterial({
-      uniforms,
+      uniforms: { ...uniforms, uTeiaFocus },
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,

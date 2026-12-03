@@ -11,6 +11,7 @@
 import * as THREE from "three";
 import type { Nascente } from "../../core/types";
 import { RENDER_ORDER, project } from "../core/contract";
+import { TEIA_FOCUS_GLSL, uTeiaFocus } from "../core/teiaFocus";
 import { LUME_GLSL, LUME_TAIL } from "./glsl";
 import { TYPE_INDEX, siteSeed } from "./monuments";
 
@@ -226,7 +227,7 @@ void main() {
 }
 `;
 
-const FX_FRAG = LUME_GLSL + /* glsl */ `
+const FX_FRAG = LUME_GLSL + TEIA_FOCUS_GLSL + /* glsl */ `
 varying vec2 vQ;
 varying vec4 vCol;
 flat varying float vKind;
@@ -342,7 +343,7 @@ void main() {
     c.rgb = c.rgb * (m * facet + glow) + LUME_SILVER * m * smoothstep(0.85, 0.0, abs(q.x) * 6.0) * 0.6 * step(0.0, q.y);
     if (r2 > 1.0 && m <= 0.0) discard;
   }
-  gl_FragColor = c;
+  gl_FragColor = c * (1.0 - 0.8 * uTeiaFocus);
   ${LUME_TAIL}
 }
 `;
@@ -382,7 +383,7 @@ void main() {
 }
 `;
 
-const MARK_FRAG = LUME_GLSL + /* glsl */ `
+const MARK_FRAG = LUME_GLSL + TEIA_FOCUS_GLSL + /* glsl */ `
 varying vec2 vQ;
 flat varying float vType;
 flat varying float vPower;
@@ -468,7 +469,9 @@ void main() {
   rgb += hue * halo * night;
   float a = max(disc, ring) * 0.9;
   if (r > 1.6) discard;
-  gl_FragColor = vec4(rgb, a) * fade;
+  // map mode Teia: the Nascente medallions (disc + glowing glyph) give way to the Feira medallions
+  gl_FragColor = vec4(rgb, a) * fade * (1.0 - uTeiaFocus);
+  if (gl_FragColor.a < 0.002 && max(gl_FragColor.r, gl_FragColor.g) < 0.002) discard;
   ${LUME_TAIL}
 }
 `;
@@ -540,7 +543,7 @@ export class LumeFx {
     g.setAttribute("iFx", new THREE.InstancedBufferAttribute(fxA, 4));
     g.setAttribute("iNasc", new THREE.InstancedBufferAttribute(nascA, 1));
     g.instanceCount = n;
-    const mat = premulMaterial(uniforms, FX_VERT, FX_FRAG, true);
+    const mat = premulMaterial({ ...uniforms, uTeiaFocus }, FX_VERT, FX_FRAG, true);
     const m = new THREE.Mesh(g, mat);
     m.frustumCulled = false;
     m.renderOrder = RENDER_ORDER.monuments + 2;
@@ -564,7 +567,7 @@ export class LumeFx {
     mg.setAttribute("iType", new THREE.InstancedBufferAttribute(mt, 1));
     mg.setAttribute("iIdx", new THREE.InstancedBufferAttribute(mi, 1));
     mg.instanceCount = nascentes.length;
-    const mm = premulMaterial(uniforms, MARK_VERT, MARK_FRAG, false);
+    const mm = premulMaterial({ ...uniforms, uTeiaFocus }, MARK_VERT, MARK_FRAG, false);
     const mk = new THREE.Mesh(mg, mm);
     mk.frustumCulled = false;
     mk.renderOrder = RENDER_ORDER.monuments + 3;

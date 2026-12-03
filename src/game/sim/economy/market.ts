@@ -940,6 +940,8 @@ export interface FeiraNetHost {
   capital(p: PolityId): { id: SettlementId; lon: number; lat: number } | null;
   settlementName(id: SettlementId): string;
   atWar(a: PolityId, b: PolityId): boolean;
+  /** Optional fast pre-check: false = the realm is at war with nobody (skips the pairwise lookups). */
+  atWarAny?(p: PolityId): boolean;
   /** Goods a realm can ship now (its store). */
   available(p: PolityId, g: number): number;
   /** Move goods in (+) or out (−) of a realm's store. */
@@ -952,8 +954,13 @@ export interface FeiraNetHost {
   // ---- M5 Teia (docs/M5-TEIA-SPEC.md §2; implemented by index.ts, all optional for selftests) ----
   /** LOD tier of a realm: 0 aggregated (far), 1 full-detail neighbour, 2 the player's. */
   tierOf?(p: PolityId): number;
-  /** A band (no Feira of its own; may trade inside a cluster, never its hub/seat). */
+  /** A band (no Feira of its own, never a member of one: bands trade in kind outside the web). */
   isBand?(p: PolityId): boolean;
+  /**
+   * Stage of a realm's capital (0 Acampamento, 1 Aldeia, 2 Vila…). A far people whose capital reached
+   * FEIRA_MIN_STAGE holds its own Feira there; absent hook = every non-band realm holds one.
+   */
+  capitalStage?(p: PolityId): number;
   /** Live towns of a realm in slot order (full-detail realms; called at rebuilds only). */
   forEachTown?(p: PolityId, fn: (slot: number, sid: SettlementId, lon: number, lat: number, pop: number, stage: number, cell: number) => void): void;
   /** Slot of a live settlement (−1 = none). */
@@ -991,6 +998,13 @@ export interface StoreRef {
 }
 
 const NET_HUB_KM = 850;
+/**
+ * Capital stage from which a far people holds its own Feira (GDD §6d): 2 = Vila. Peoples still in an Aldeia
+ * or Acampamento trade at the nearest one. 1 (Aldeia) gives ~30% more nodes and ~30% more Feira-net cost.
+ */
+const FEIRA_MIN_STAGE = 2;
+/** Cycles between checks for settled peoples without a Feira (new realms, Aldeia raised): ~half a year. */
+const ORPHAN_CYCLES = 6;
 const NET_SHARE = 0.35;
 const NET_KEEP_MONTHS = 2;
 /** Organic picks per origin Feira and cycle (spec §4: NET_PICKS = 4). */
@@ -1004,6 +1018,10 @@ const SEAT_KEEP = 0.7;
 const MAX_SEATS = 6;
 /** Destinations per origin (cheapest reachable) and the cached list length (spares for war skips). */
 const MAX_DEST = 10;
+/** Small far Feiras (a single people under this population): fewer markets known, fewer picks a cycle. */
+const SMALL_FEIRA_POP = 20000;
+const SMALL_MAX_DEST = 5;
+const SMALL_PICKS = 2;
 const CACHE_DEST = 16;
 /** Transit toll per foreign Feira passed (share of the goods' value). */
 export const TOLL_PCT = 0.03;
@@ -1153,6 +1171,8 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   const cD = new Int32Array(MAX_DEST);
   const cOk = new Uint8Array(MAX_DEST);
   const gapM = new Float32Array(MAX_DEST * G);
+  /** Cells of gapM that start positive, ascending: the only ones a pick can choose (cells only drop to 0). */
+  const gapPos = new Int32Array(MAX_DEST * G);
   let hubScore = new Float64Array(1);
   let hubOrder = new Int32Array(1);
 
@@ -1176,6 +1196,20 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   }
 
   let relinkDue = false;
+  /**
+   * A live people that should hold a Feira (not a band, capital ≥ FEIRA_MIN_STAGE) but owns none: linked to
+   * no Feira, or still trading at a neighbour's (its capital just became a Vila).
+   */
+  function hasOrphanPeople(): boolean {
+    for (const r of host.realms()) {
+      if (r.pop <= 0) continue;
+      if (r.feira > 0 && r.feira <= count && hubP[r.feira] === r.id) continue;
+      if (host.isBand && host.isBand(r.id)) continue;
+      if (host.capitalStage && host.capitalStage(r.id) < FEIRA_MIN_STAGE) continue;
+      if (host.capital(r.id)) return true;
+    }
+    return false;
+  }
   /**
    * Re-resolve realm objects from the live list exactly as load() does (feira links, byId, memR).
    * Without this a live run keeps dead realms in memR until the next rebuild while a resumed run
@@ -1323,6 +1357,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
   }
   /** No intermediate of the traced path belongs to a realm at war with oS or oD. */
   function pathWarOk(oS: number, oD: number): boolean {
+    if (host.atWarAny && !host.atWarAny(oS) && !host.atWarAny(oD)) return true;
     for (let i = 1; i < pathLen; i++) {
       const o = hubP[pathN[i]];
       if (o !== oS && host.atWar(oS, o)) return false;
@@ -1394,28 +1429,53 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       landLab = labelLandmasses(grid);
       riverLab = labelRivers(grid);
     }
-    type GItem = { r: NetRealm; lon: number; lat: number; sid: number; band: boolean };
+    type GItem = { r: NetRealm; lon: number; lat: number; sid: number; settled: boolean };
     const list: GItem[] = [];
     const seatRealms: { r: NetRealm; c: { id: SettlementId; lon: number; lat: number } }[] = [];
     for (const r of realms) {
       const c = r.pop > 0 ? host.capital(r.id) : null;
       r.feira = 0;
       if (!c) continue;
-      const band = host.isBand ? host.isBand(r.id) : false;
-      if (teia && !band && host.tierOf!(r.id) >= 1) seatRealms.push({ r, c });
-      else list.push({ r, lon: c.lon, lat: c.lat, sid: c.id, band });
+      // A band never owns nor joins a Feira (GDD §6d: bandos não têm feira; they trade in kind).
+      if (host.isBand && host.isBand(r.id)) continue;
+      if (teia && host.tierOf!(r.id) >= 1) seatRealms.push({ r, c });
+      else list.push({ r, lon: c.lon, lat: c.lat, sid: c.id, settled: host.capitalStage ? host.capitalStage(r.id) >= FEIRA_MIN_STAGE : true });
     }
-    // Clusters of far realms: greedy hubs by population; a band is never a hub; a band-only group has no Feira.
+    // Far realms (GDD §6d): every people whose capital is a Vila or more holds its own Feira there; a people
+    // whose capital is still an Aldeia or Acampamento trades at the nearest such Feira ≤ NET_HUB_KM, else none.
     list.sort((a, b) => b.r.pop - a.r.pop || a.r.id - b.r.id);
     const m = list.length;
     const owner = new Int32Array(m).fill(-1);
     const hubs: number[] = [];
     for (let i = 0; i < m; i++) {
-      if (owner[i] >= 0 || list[i].band) continue;
+      if (!list[i].settled) continue;
       owner[i] = hubs.length;
-      for (let j = 0; j < m; j++)
-        if (owner[j] < 0 && Math.abs(list[j].lat - list[i].lat) * 110.57 <= NET_HUB_KM && kmBetween(list[i].lon, list[i].lat, list[j].lon, list[j].lat) <= NET_HUB_KM) owner[j] = hubs.length;
       hubs.push(i);
+    }
+    for (let j = 0; j < m; j++) {
+      if (owner[j] >= 0) continue;
+      let best = -1;
+      let bd = NET_HUB_KM;
+      for (let k = 0; k < hubs.length; k++) {
+        const h = list[hubs[k]];
+        if (Math.abs(h.lat - list[j].lat) * 110.57 > bd) continue;
+        const d = kmBetween(h.lon, h.lat, list[j].lon, list[j].lat);
+        if (d <= bd) {
+          bd = d;
+          best = k;
+        }
+      }
+      owner[j] = best;
+    }
+    // Node numbers follow the seat town id (not population), so a surviving Feira keeps its place: its trade
+    // day stays put and the path cache can carry over the rebuild (see carryRows).
+    {
+      const perm = hubs.map((_, k) => k).sort((x, y) => list[hubs[x]].sid - list[hubs[y]].sid);
+      const newK = new Int32Array(hubs.length);
+      for (let k = 0; k < perm.length; k++) newK[perm[k]] = k;
+      const sorted = perm.map((k) => hubs[k]);
+      for (let k = 0; k < hubs.length; k++) hubs[k] = sorted[k];
+      for (let j = 0; j < m; j++) if (owner[j] >= 0) owner[j] = newK[owner[j]];
     }
     // Own Feiras of full-detail realms.
     type Town = { slot: number; sid: number; lon: number; lat: number; pop: number; stage: number; cell: number };
@@ -1486,6 +1546,13 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     const oldKeys = new Map<string, number>();
     for (let e = 0; e < nE; e++) oldKeys.set(`${hubSid[eA[e]]}:${hubSid[eB[e]]}`, e);
     const oEOpen = eOpen;
+    // Old graph, to carry the path cache over the rebuild (carryRows).
+    const oCount = count;
+    const oHubP = hubP;
+    const oHubSid = hubSid;
+    const oEA = eA;
+    const oEB = eB;
+    const oEEkm = eEkm;
     const oEUsed = eUsed;
     const oEVolCur = eVolCur;
     const oEVolLast = eVolLast;
@@ -1544,7 +1611,8 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       memStart[f + 1] = memL.length;
       sidStart[f + 1] = sidL.length;
       const cell = grid ? gridCellAt(grid, h.lon, h.lat) : -1;
-      sites.push(site(h.lon, h.lat, h.r.id, cell, coastal(cell), 0));
+      // A people's own Feira stands at one capital: no cluster reach (site kind 1), still node kind 0.
+      sites.push(site(h.lon, h.lat, h.r.id, cell, coastal(cell), 1));
     }
     for (let k = 0; k < seats.length; k++) {
       const f = ng + k + 1;
@@ -1624,7 +1692,127 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     realmsById();
     memR = new Array<NetRealm | undefined>(mem.length);
     for (let k = 0; k < mem.length; k++) memR[k] = byId.get(mem[k]);
+    const oRows = rowSize === oCount ? { ekm: rowEkm, prev: rowPrev, hops: rowHops, dest: rowDest, nDest: rowNDest, epoch: rowEpoch, at: pathEpoch, adjStart, adjEdge } : null;
     deriveMaps();
+    if (oRows) carryRows(oRows, oCount, oHubSid, oHubP, oEA, oEB, oEEkm, oEOpen, old);
+  }
+
+  /**
+   * Path cache across a rebuild. A cached row of a surviving node is still exact when its search labelled
+   * no node whose web changed (gone, other owner, other links / km / open state) and the surviving nodes
+   * kept their relative order (node ids break the search's ties): the search then runs the same steps on the
+   * new graph. Such rows are renumbered; the others are searched again on demand.
+   */
+  function carryRows(
+    o: { ekm: (Float32Array | null)[]; prev: (Int32Array | null)[]; hops: (Uint8Array | null)[]; dest: (Int32Array | null)[]; nDest: Int32Array; epoch: Int32Array; at: number; adjStart: Int32Array; adjEdge: Int32Array },
+    oCount: number,
+    oHubSid: Int32Array,
+    oHubP: Int32Array,
+    oEA: Int32Array,
+    oEB: Int32Array,
+    oEEkm: Float32Array,
+    oEOpen: Uint8Array,
+    oldBySid: Map<number, number>,
+  ): void {
+    // Survivors in new order with their old ids; keep the longest run whose old ids also ascend (a node
+    // that moved out of order counts as a new one, so the kept ones break the search's ties alike).
+    const sf: number[] = [];
+    const so: number[] = [];
+    for (let f = 1; f <= count; f++) {
+      const of = oldBySid.get(hubSid[f]) ?? 0;
+      if (of <= 0 || of > oCount || oHubSid[of] !== hubSid[f]) continue;
+      sf.push(f);
+      so.push(of);
+    }
+    const tailAt: number[] = [];
+    const back = new Int32Array(so.length).fill(-1);
+    for (let i = 0; i < so.length; i++) {
+      let lo = 0;
+      let hi = tailAt.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (so[tailAt[mid]] < so[i]) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0) back[i] = tailAt[lo - 1];
+      tailAt[lo] = i;
+    }
+    const newOf = new Int32Array(oCount + 1);
+    for (let i = tailAt.length > 0 ? tailAt[tailAt.length - 1] : -1; i >= 0; i = back[i]) newOf[so[i]] = sf[i];
+    // Old edge → new edge (both ends survive), by renumbered ends.
+    const eKey = new Map<number, number>();
+    for (let e = 0; e < nE; e++) eKey.set(eA[e] * 65536 + eB[e], e);
+    const edgeOf = new Int32Array(oEA.length).fill(-1);
+    for (let e = 0; e < oEA.length; e++) {
+      const a = newOf[oEA[e]];
+      const b = newOf[oEB[e]];
+      if (a > 0 && b > 0) edgeOf[e] = eKey.get(a < b ? a * 65536 + b : b * 65536 + a) ?? -1;
+    }
+    const changed = new Uint8Array(oCount + 1);
+    for (let of = 1; of <= oCount; of++) {
+      const f = newOf[of];
+      if (f === 0 || hubP[f] !== oHubP[of]) {
+        changed[of] = 1;
+        continue;
+      }
+      const o0 = o.adjStart[of];
+      const o1 = o.adjStart[of + 1];
+      if (o1 - o0 !== adjStart[f + 1] - adjStart[f]) {
+        changed[of] = 1;
+        continue;
+      }
+      for (let x = 0; x < o1 - o0; x++) {
+        const oe = o.adjEdge[o0 + x];
+        const ne = adjEdge[adjStart[f] + x];
+        if (edgeOf[oe] !== ne || oEEkm[oe] !== eEkm[ne] || oEOpen[oe] !== eOpen[ne]) {
+          changed[of] = 1;
+          break;
+        }
+      }
+    }
+    for (let S = 1; S <= oCount; S++) {
+      const ek = o.ekm[S];
+      const nS = newOf[S];
+      if (!ek || nS === 0 || o.epoch[S] !== o.at) continue;
+      let ok = true;
+      for (let v = 1; v <= oCount && ok; v++) if (ek[v] >= 0 && changed[v]) ok = false;
+      if (!ok) continue;
+      const pv = o.prev[S]!;
+      const hp = o.hops[S]!;
+      const ds = o.dest[S]!;
+      const nEk = new Float32Array(count + 1).fill(-1);
+      const nPv = new Int32Array(count + 1).fill(-1);
+      const nHp = new Uint8Array(count + 1);
+      const nDs = new Int32Array(CACHE_DEST);
+      for (let v = 1; v <= oCount; v++) {
+        if (ek[v] < 0) continue;
+        const nv = newOf[v];
+        nEk[nv] = ek[v];
+        nPv[nv] = pv[v] >= 0 ? edgeOf[pv[v]] : -1;
+        nHp[nv] = hp[v];
+      }
+      const nd = o.nDest[S];
+      for (let k = 0; k < nd; k++) nDs[k] = newOf[ds[k]];
+      rowEkm[nS] = nEk;
+      rowPrev[nS] = nPv;
+      rowHops[nS] = nHp;
+      rowDest[nS] = nDs;
+      rowNDest[nS] = nd;
+      rowEpoch[nS] = pathEpoch;
+    }
+  }
+
+  /**
+   * An edge a–b opened or closed: only cached rows whose search reached a or b can change (a search that
+   * labels neither endpoint never looks at the edge), so only those go stale. Exact, not a heuristic:
+   * every kept row equals a fresh search on the new graph.
+   */
+  function staleRowsAt(a: number, b: number): void {
+    if (rowSize !== count) return;
+    for (let S = 1; S <= count; S++) {
+      const r = rowEkm[S];
+      if (r && rowEpoch[S] === pathEpoch && (r[a] >= 0 || r[b] >= 0)) rowEpoch[S] = -1;
+    }
   }
 
   /** Slot 0: open / closed by war or siege, capacity from the merchants, monthly use reset. */
@@ -1641,6 +1829,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       if ((eOpen[e] === 1) !== open) {
         changed = true;
         eOpen[e] = open ? 1 : 0;
+        staleRowsAt(a, b);
         if (!open) {
           const key = oa < ob ? oa * 65536 + ob : ob * 65536 + oa;
           if (!warned) warned = [];
@@ -1655,10 +1844,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       eCap[e] = EDGE_CAP_BASE[eMode[e]] + 0.5 * (ca < cb ? ca : cb);
       eUsed[e] = 0;
     }
-    if (changed) {
-      pathEpoch++;
-      teiaVer++;
-    }
+    if (changed) teiaVer++;
   }
 
   function feiraMonth(f: number): void {
@@ -1946,10 +2132,17 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     const oS = hubP[S];
     const so = S * G;
     let nd = 0;
-    for (let i = 0; i < nd0 && nd < MAX_DEST; i++) {
+    let np = 0;
+    const sWar = !host.atWarAny || host.atWarAny(oS);
+    // A small far people's Feira (one people under SMALL_FEIRA_POP): its merchants know fewer markets and
+    // make fewer trips a month (spec §4; keeps the cost of a Feira per settled people in budget).
+    const small = seatKind[S] === 0 && fPop[S] < SMALL_FEIRA_POP && memStart[S + 1] - memStart[S] <= 1;
+    const maxDest = small ? SMALL_MAX_DEST : MAX_DEST;
+    const maxPicks = small ? SMALL_PICKS : P;
+    for (let i = 0; i < nd0 && nd < maxDest; i++) {
       const D = destR[i];
       const oD = hubP[D];
-      if (oD !== oS && host.atWar(oS, oD)) continue;
+      if (oD !== oS && sWar && host.atWar(oS, oD)) continue;
       if (!tracePath(prevR, S, D)) continue;
       let nf = 0;
       for (let j = 1; j < pathLen; j++) {
@@ -1965,23 +2158,26 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       for (let x = 0; x < ns; x++) {
         const g = sellG[x];
         const pS = price[so + g];
-        gapM[go + x] = pS > 0 ? (price[dO + g] - pS * (1 + fr)) / pS : 0;
+        const gap = pS > 0 ? (price[dO + g] - pS * (1 + fr)) / pS : 0;
+        gapM[go + x] = gap;
+        if (gapM[go + x] > 0) gapPos[np++] = go + x;
       }
       nd++;
     }
-    if (nd === 0) return;
-    const tot = nd * ns;
+    if (nd === 0 || np === 0) return;
     let capLeft = merchCap[S];
     let picks = 0;
     let altDone = false;
-    for (let it = 0; it < P * 3 && picks < P && capLeft > 0.05; it++) {
+    for (let it = 0; it < maxPicks * 3 && picks < maxPicks && capLeft > 0.05; it++) {
       let bi = -1;
       let bv = 0;
-      for (let x = 0; x < tot; x++)
+      for (let k = 0; k < np; k++) {
+        const x = gapPos[k];
         if (gapM[x] > bv) {
           bv = gapM[x];
           bi = x;
         }
+      }
       if (bi < 0) break;
       gapM[bi] = 0;
       const d = (bi / ns) | 0;
@@ -2128,6 +2324,10 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
     daily(day: number) {
       if (relinkDue) relink(host.realms());
       const slot = day % ECON_CYCLE_DAYS;
+      // A new people or one whose capital just became a Vila (split, revolt, colony) gets its Feira within half a
+      // year (this check every 6th cycle + the yearly rebuild), not only at year end. Rebuilds re-search every
+      // path, so they are not run monthly. Stateless (derived from the realms): a resumed run takes the same path.
+      if (slot === 0 && !dirty && ((day / ECON_CYCLE_DAYS) | 0) % ORPHAN_CYCLES === 0 && hasOrphanPeople()) dirty = true;
       if (dirty && slot === 0) rebuild();
       if (count === 0) return;
       if (rowSize !== count) deriveMaps();
@@ -2416,9 +2616,10 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       w.f64(stats.volumeMonth);
       w.f64(stats.tariffMonth);
       w.i32(stats.blocked);
-      // M5 Teia tail (saveTail.ts): magic, layout version 1, then the web.
+      // M5 Teia tail (saveTail.ts): magic, layout version (2; same layout as 1), then the web.
       w.i32(TEIA_TAIL_MAGIC);
-      w.u8(1);
+      // v2: every settled people owns a Feira (v1 clustered far realms: rebuilt on the next slot 0).
+      w.u8(2);
       w.array(seatKind);
       w.array(storeSlot);
       w.array(popShare);
@@ -2489,11 +2690,13 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
       accTransit = 0;
       accTolls = 0;
       accHubs = 0;
-      // M5 Teia tail: absent (pre-Teia save) or v0 (skeleton) → rebuild the web on the next slot 0.
+      // M5 Teia tail: absent (pre-Teia save), v0 (skeleton) or v1 (far realms clustered) → rebuild on the next slot 0.
       let tail = false;
+      let tailVer = 0;
       if (readerRemaining(r) > 0) {
         if (r.i32() !== TEIA_TAIL_MAGIC) throw new Error("economy: bad Teia tail");
         const ver = r.u8();
+        tailVer = ver;
         if (ver >= 1) {
           tail = true;
           r.arrayInto(seatKind);
@@ -2524,7 +2727,7 @@ export function createFeiraNet(host: FeiraNetHost, events: { push(e: EconEvent):
           accHubs = r.i32();
         }
       }
-      if (!tail) dirty = true;
+      if (!tail || tailVer < 2) dirty = true;
       stats.routes = nE;
       // Realm → Feira links are derived from the member lists; graph lookups from the edges.
       relink(realms);

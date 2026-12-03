@@ -1,0 +1,162 @@
+/* M5 Teia legend: a dusky lapis card right above the "Mapa" pill (bottom left; mirrored left-handed). */
+
+.legend {
+  position: absolute;
+  left: 0;
+  bottom: 54px;
+  width: 218px;
+  padding: 6px 10px 8px;
+  border-radius: 12px;
+  color: #f3e6c4;
+  font-family: var(--font-text);
+  font-size: 12.5px;
+  line-height: 1.2;
+  background: radial-gradient(ellipse at 25% 0%, rgba(44, 58, 108, 0.94) 0%, rgba(20, 24, 48, 0.94) 70%);
+  box-shadow:
+    0 0 0 1px rgba(212, 169, 74, 0.85),
+    0 0 0 2.5px rgba(46, 31, 10, 0.9),
+    inset 0 1px 2px rgba(255, 255, 255, 0.12),
+    0 6px 16px rgba(6, 4, 2, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(10px) scale(0.96);
+  transform-origin: bottom left;
+  pointer-events: none;
+  transition:
+    opacity 0.32s ease,
+    transform 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.25),
+    visibility 0s linear 0.42s;
+}
+
+:global([data-left]) > .legend {
+  left: auto;
+  right: 0;
+  transform-origin: bottom right;
+}
+
+.legend[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity 0.32s ease 0.12s,
+    transform 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.25) 0.12s,
+    visibility 0s;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #f6d98a;
+  cursor: pointer;
+  font: inherit;
+}
+
+.head:focus-visible {
+  outline: 2px solid #fff1c0;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.03em;
+}
+
+.chev {
+  transition: transform 0.3s ease;
+}
+
+.legend[data-folded] .chev {
+  transform: rotate(180deg);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  max-height: 340px;
+  transition: max-height 0.38s ease, opacity 0.3s ease;
+}
+
+.legend[data-folded] .body {
+  max-height: 0;
+  opacity: 0;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.list li > svg {
+  flex: none;
+}
+
+.note {
+  margin: 5px 0 2px;
+  font-style: italic;
+  font-size: 11.5px;
+  color: rgba(243, 230, 196, 0.72);
+}
+
+.flow {
+  animation: flow 1.6s linear infinite;
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -11;
+  }
+}
+
+.coinGlow {
+  filter: drop-shadow(0 0 3px rgba(255, 196, 80, 0.85));
+  animation: breathe 2.6s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    filter: drop-shadow(0 0 1px rgba(255, 196, 80, 0.4));
+  }
+}
+
+@media (max-height: 430px) {
+  .legend {
+    width: 200px;
+    font-size: 11.5px;
+  }
+  .list li {
+    min-height: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow,
+  .coinGlow {
+    animation: none;
+  }
+  .legend,
+  .legend[data-shown] {
+    transition: opacity 0.2s, visibility 0s;
+    transform: none;
+  }
+}

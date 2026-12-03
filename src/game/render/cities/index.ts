@@ -22,6 +22,7 @@ import { FAKE_COLORS, fakeMode, fakeSettlements } from "./fake";
 import { CANAL_CLEAR_KM, RIVER_FAR, RIVER_NEAR, RiverClearance } from "./rivers";
 import { CLEAR_RADIUS_KM } from "../core/settleClear";
 import { MARK_FRAG, MARK_VERT } from "./marks";
+import { uTeiaFocus } from "../core/teiaFocus";
 import { ARRIVAL_ID_BASE, ArrivalTrails, fakeArrivals, readArrivals, type ArrivalView } from "./arrivals";
 
 const HIDE_STYLE = SETTLEMENT_STYLES.indexOf("hide");
@@ -383,7 +384,7 @@ class CitiesLayer implements RenderLayer {
     this.round = new Batch(buildRoundKit(), B, roundMat, RENDER_ORDER.cities, "cities.round");
     this.fields = new Batch(buildFieldKit(), ["iA", "iB", "iD"], fieldMat, RENDER_ORDER.cities - 1, "cities.fields");
     this.puffs = new Batch(buildPuffKit(), ["iA", "iB", "iD"], puffMat, RENDER_ORDER.cities + 1, "cities.puffs");
-    const markMat = mk(MARK_VERT, MARK_FRAG, {}, {
+    const markMat = mk(MARK_VERT, MARK_FRAG, { uTeiaFocus }, {
       transparent: true,
       depthTest: false,
       depthWrite: false,

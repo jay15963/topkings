@@ -674,7 +674,7 @@ function TeiaNodeFolio({ store, s, n }: { store: EconStore; s: EconSnapshot; n: 
       <header className={styles.folioHead}>
         <span className={styles.feiraBadge} style={{ background: hex(n.color) }} />
         <div>
-          <span className={styles.ledgerKicker}>Feira · {n.seat === "regiao" ? `${n.memberPolities.length} povos` : realmShort(store, n.polityId, s.polityId)}</span>
+          <span className={styles.ledgerKicker}>Feira · {n.seat === "regiao" && n.memberPolities.length > 1 ? `${realmShort(store, n.polityId, s.polityId)} e mais ${n.memberPolities.length - 1} ${n.memberPolities.length === 2 ? "povo" : "povos"}` : realmShort(store, n.polityId, s.polityId)}</span>
           <h2>{n.name}</h2>
           <span className={styles.muted}>preços desta feira chegam só por tratados ou vizinhança</span>
           <button type="button" className={styles.reachBtn} onClick={() => store.showOnTeia(n.lon, n.lat)}>

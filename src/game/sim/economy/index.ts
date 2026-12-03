@@ -656,6 +656,7 @@ export function createEconomy(parts: EconParts = {}) {
       },
       settlementName: (id) => (deps && deps.settlementName ? deps.settlementName(id) : "capital"),
       atWar: (a, b) => a !== b && deps!.atWar(a, b),
+      atWarAny: (p) => !deps!.warsOf || deps!.warsOf(p) > 0,
       available: storeAvail,
       move: storeMove,
       storeRef(p, out) {
@@ -675,6 +676,7 @@ export function createEconomy(parts: EconParts = {}) {
       // ---- M5 Teia host (docs/M5-TEIA-SPEC.md §2) ----
       tierOf: (p) => realms.get(p)?.tier ?? 0,
       isBand: (p) => campOfP(p) !== null,
+      capitalStage: (p) => deps?.settlement(deps.capitalOf(p))?.stage ?? 0,
       forEachTown(p, fn) {
         const d = deps;
         if (!d) return;
