@@ -5,6 +5,7 @@
  * time ↔ renderer ↔ audio ↔ HUD through the Bus. Modules never import each other directly
  * except through the contracts in src/game/core.
  */
+import { ReachChip } from "./hud/economy/ReachChip";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bus } from "@/game/core/bus";
 import { AudioEngine } from "@/game/audio/AudioEngine";
@@ -60,6 +61,8 @@ interface Core {
 /** Real seconds of the Silêncio sweep (GDD §8: "uma linha de luz branca varre o globo em ~30 s"). */
 const SILENCE_SWEEP_SECONDS = 30;
 /** Real ms the clock waits for the worker's first snapshot before running free (a broken worker must not freeze the game). */
+/** Seconds without a first snapshot before the "world is slow" notice. */
+const SIM_STALL_MS = 45_000;
 const SIM_READY_HOLD_MS = 10 * 60 * 1000;
 
 /** Real seconds between two "reveal" sounds (the cloud sea opening, GDD §9 "com som de vento e papel"). */
@@ -298,6 +301,10 @@ export default function GameRoot() {
   const [titleKey, setTitleKey] = useState(0);
   /** Starts the worker once: fresh, or from `restore` (set by "Continuar" before calling it). */
   const startSimRef = useRef<() => void>(() => {});
+  /** performance.now() when the worker was started (0 = not yet): drives the "world did not load" watchdog. */
+  const simStartedAt = useRef(0);
+  /** The world failed (worker crash) or is taking far too long: shown over the map with "Tentar de novo". */
+  const [simTrouble, setSimTrouble] = useState<{ kind: "fatal" | "slow"; detail: string } | null>(null);
   const autosaverRef = useRef<Autosaver | null>(null);
   const resumeRef = useRef<(rec: SaveRecord) => void>(() => {});
   const [progress, setProgress] = useState(0);
@@ -541,6 +548,7 @@ export default function GameRoot() {
         // Until the worker's first snapshot the clock waits (with ?day= the worker fast-forwards
         // history first; a resume decodes the checkpoint); afterwards SimClient keeps it ≤ lead cap ahead.
         holdUntil = performance.now() + SIM_READY_HOLD_MS;
+        simStartedAt.current = performance.now();
         sim.start();
       };
       startSimRef.current = startSim;
@@ -834,6 +842,22 @@ export default function GameRoot() {
     return () => window.removeEventListener("pointerdown", unlock);
   }, [skipTitle, audio]);
 
+  // Watchdog: a crashed or stalled worker used to leave an empty world (no peoples, no "Escolha seu
+  // povo"). Say so plainly and offer a reload; the autosave on disk is never touched by this.
+  useEffect(() => {
+    if (!simEnabled) return;
+    const id = window.setInterval(() => {
+      if (sim.ready && !sim.fatal) {
+        setSimTrouble((t) => (t ? null : t));
+        return;
+      }
+      if (sim.fatal) setSimTrouble((t) => (t?.kind === "fatal" ? t : { kind: "fatal", detail: sim.fatal ?? "" }));
+      else if (simStartedAt.current && performance.now() - simStartedAt.current > SIM_STALL_MS)
+        setSimTrouble((t) => t ?? { kind: "slow", detail: "" });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sim, simEnabled]);
+
   return (
     <div className={styles.root}>
       <canvas ref={canvasRef} className={styles.canvas} />
@@ -843,6 +867,7 @@ export default function GameRoot() {
           <NoticeStack bus={bus} time={time} />
           <Astrolabe bus={bus} time={time} />
           <MapModeToggle bus={bus} />
+          <ReachChip bus={bus} />
           <Chronicle bus={bus} time={time} sim={sim} />
           <CivCard bus={bus} sim={sim} />
           <FollowOnboarding bus={bus} sim={sim} />
@@ -851,6 +876,28 @@ export default function GameRoot() {
             <CrownHud bus={bus} sim={sim} time={time} />
           </div>
           <CodexLayer bus={bus} />
+        </div>
+      )}
+      {simTrouble && phase === "playing" && (
+        <div className={styles.trouble} role="alertdialog" aria-label="O mundo não carregou">
+          <div className={styles.troubleCard}>
+            <h2>{simTrouble.kind === "fatal" ? "O mundo não carregou" : "O mundo está demorando a nascer"}</h2>
+            <p>
+              {simTrouble.kind === "fatal"
+                ? "A simulação parou antes de criar os povos. Nada do que aparece no mapa agora é real."
+                : "A simulação ainda não respondeu. Pode ser um aparelho lento ou uma falha; se nada mudar, tente de novo."}
+            </p>
+            <p className={styles.troubleNote}>Seu jogo salvo continua guardado: tentar de novo não apaga nada.</p>
+            {simTrouble.detail && <code className={styles.troubleDetail}>{simTrouble.detail}</code>}
+            <div className={styles.troubleActions}>
+              <button type="button" onClick={() => window.location.reload()}>Tentar de novo</button>
+              {simTrouble.kind === "slow" && (
+                <button type="button" data-ghost onClick={() => { simStartedAt.current = performance.now(); setSimTrouble(null); }}>
+                  Esperar mais
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
       {phase !== "playing" && (

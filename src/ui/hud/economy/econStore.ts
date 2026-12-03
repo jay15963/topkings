@@ -82,13 +82,9 @@ export class EconStore {
         if (!this.fake) this.ingest(e);
       }),
     );
-    if (typeof window !== "undefined") {
-      // Fallback: no economy in the snapshots after a while → fake feed (dev and pre-integration).
-      const startFake = econFakeRequested() ? 0 : 4000;
-      window.setTimeout(() => {
-        if (econFakeRequested() || performance.now() - this.lastReal > 3500) this.startFake();
-      }, startFake);
-    }
+    // The fake feed runs only when asked for (?econfake): a slow or failed world must never show
+    // invented feiras, routes and letters as if they were real (GameRoot shows the failure instead).
+    if (typeof window !== "undefined" && econFakeRequested()) window.setTimeout(() => this.startFake(), 0);
   }
 
   attachCrown(c: CrownStore): void {

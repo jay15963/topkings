@@ -181,7 +181,7 @@ export default function FollowOnboarding({ bus, sim }: FollowOnboardingProps) {
     );
 
   return (
-    <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" data-nopause aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"} data-watch={watch || undefined}>
+    <div className={styles.root} data-leaving={leaving || undefined} data-beside={store.chronicleOpen || undefined} role="dialog" aria-label={watch ? "Escolha um bando para acompanhar" : "Escolha seu povo"} data-watch={watch || undefined}>
       <div className={styles.banner} style={{ pointerEvents: "auto" }}>
         <span className={styles.paper} aria-hidden />
         <button type="button" className={styles.foldBtn} onClick={() => fold(true)} aria-label="Recolher e explorar o mapa" title="Recolher (Esc)">

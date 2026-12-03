@@ -1,0 +1,49 @@
+.chip {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(46, 34, 20, 0.94), rgba(28, 21, 13, 0.94));
+  border: 1px solid rgba(244, 199, 122, 0.6);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 14px rgba(244, 199, 122, 0.18);
+  color: #f1e3c6;
+  font-size: 13px;
+  pointer-events: auto;
+  animation: chipIn 260ms ease-out both;
+}
+.ring {
+  color: #f4d27a;
+  font-size: 16px;
+  animation: pulse 1.8s ease-in-out infinite;
+}
+.label {
+  white-space: nowrap;
+}
+.close {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 199, 122, 0.7);
+  background: linear-gradient(180deg, #d9a54e, #a8752c);
+  color: #1d140a;
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+.close:hover {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+@keyframes chipIn {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@keyframes pulse {
+  50% { opacity: 0.55; }
+}

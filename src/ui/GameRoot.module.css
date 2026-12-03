@@ -209,3 +209,78 @@
     margin-bottom: 12px;
   }
 }
+
+/* "O mundo não carregou": watchdog notice over the map (crashed or stalled worker). */
+.trouble {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at center, rgba(20, 14, 8, 0.55), rgba(8, 6, 4, 0.82));
+  backdrop-filter: blur(3px);
+  animation: troubleIn 420ms ease-out both;
+}
+.troubleCard {
+  width: min(460px, 88vw);
+  padding: 22px 26px 20px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #2b2116, #1c150e);
+  border: 1px solid rgba(230, 190, 120, 0.45);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 230, 180, 0.12);
+  color: #f1e3c6;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.troubleCard h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  color: #f4c77a;
+  letter-spacing: 0.02em;
+}
+.troubleCard p {
+  margin: 0 0 8px;
+}
+.troubleNote {
+  color: #b9d99a;
+}
+.troubleDetail {
+  display: block;
+  margin: 6px 0 4px;
+  padding: 6px 8px;
+  max-height: 70px;
+  overflow: auto;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #d9b59a;
+  font-size: 11px;
+  word-break: break-word;
+}
+.troubleActions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+.troubleActions button {
+  flex: 1;
+  padding: 9px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 199, 122, 0.7);
+  background: linear-gradient(180deg, #d9a54e, #a8752c);
+  color: #1d140a;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.troubleActions button:hover {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+.troubleActions button[data-ghost] {
+  background: transparent;
+  color: #f1e3c6;
+}
+@keyframes troubleIn {
+  from { opacity: 0; transform: scale(1.02); }
+  to { opacity: 1; transform: none; }
+}

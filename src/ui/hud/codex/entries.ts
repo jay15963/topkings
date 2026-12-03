@@ -141,7 +141,7 @@ const HAND: CodexEntry[] = [
     category: "tempo",
     summary: "O relógio do jogo, no canto inferior direito: pausa e cinco velocidades (as luas).",
     body:
-      "O Astrolábio controla o tempo. O centro pausa (vira um eclipse); o **arco das cinco luas** escolhe a velocidade: 1 dia/s, 1 semana/s, 1 mês/s, 1 estação/s e 1 ano/s. O anel mostra as estações e o ritmo real da simulação.\n\nTeclado: Espaço pausa, 1–5 escolhe a lua, +/− acelera ou freia. Ordens funcionam com o jogo pausado.\n\n**Cartões pausam o tempo:** abrir a janela de uma cidade, a diplomacia, o Livro de Contas, uma carta (guerra, paz, tratado) ou qualquer outro cartão pausa o mundo, e ele só volta a correr depois que você fecha tudo (o Espaço avisa em vez de despausar e nunca aperta o botão em foco). Toque longo (ou clique direito) abre as [[leis-do-tempo|Leis do Tempo]].",
+      "O Astrolábio controla o tempo. O centro pausa (vira um eclipse); o **arco das cinco luas** escolhe a velocidade: 1 dia/s, 1 semana/s, 1 mês/s, 1 estação/s e 1 ano/s. O anel mostra as estações e o ritmo real da simulação.\n\nTeclado: Espaço pausa, 1–5 escolhe a lua, +/− acelera ou freia. Ordens funcionam com o jogo pausado.\n\n**Cartões pausam o tempo:** abrir a janela de uma cidade, a diplomacia, o Livro de Contas, uma carta (guerra, paz, tratado) a tela **Escolha seu povo** ou qualquer outro cartão pausa o mundo, e ele só volta a correr depois que você fecha tudo (o Espaço avisa em vez de despausar e nunca aperta o botão em foco). Toque longo (ou clique direito) abre as [[leis-do-tempo|Leis do Tempo]].",
     aliases: ["tempo", "velocidade", "pausa", "luas"],
   },
   {
@@ -562,7 +562,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Depósitos naturais (minas, florestas, pastos) que a Extração aproveita; algumas minas se esgotam.",
     body:
-      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade **e dentro do seu território**: jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km. Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
+      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade **e dentro do seu território**: jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km, que fica no mapa até você apertar **✕ Fechar** no topo da tela (ou Esc). Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
     aliases: ["jazida", "jazidas", "depósito", "depósitos", "recurso"],
   },
   {

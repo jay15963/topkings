@@ -12,6 +12,7 @@
  * methods with the Idea that unlocks them. Side column: strata (pop, wage, employment, SoL),
  * instruction and the celeiro (stock with monthly balance).
  */
+import { setReach } from "./ReachChip";
 import { useMemo, useState } from "react";
 import { FOCUS_LABEL, SETTLEMENT_STAGE_LABEL, type SettlementFocus } from "@/game/sim/types";
 import { attachCrown, useCrownData, type CrownStore } from "../crown/crownStore";
@@ -470,21 +471,12 @@ export function depositsNear(store: EconStore, c: CityEconView): NearDeposit[] {
   return out;
 }
 
-/** The "Alcance" ring on the map (fleet layer draws window.__topkingsReach), shown for REACH_SHOW_MS. */
-const REACH_SHOW_MS = 25000;
-let reachTimer = 0;
-function setReach(r: { lon: number; lat: number; km: number } | null): void {
-  (window as unknown as { __topkingsReach?: unknown }).__topkingsReach = r;
-  window.clearTimeout(reachTimer);
-  if (r) reachTimer = window.setTimeout(() => setReach(null), REACH_SHOW_MS);
-}
-
 function Deposits({ store, c }: { store: EconStore; c: CityEconView }) {
   const near = depositsNear(store, c);
   const show = () => {
     const at = cityLonLat(store.bus, c.settlementId);
     if (!at) return;
-    setReach({ lon: at.lon, lat: at.lat, km: DEPOSIT_REACH_KM });
+    setReach({ lon: at.lon, lat: at.lat, km: DEPOSIT_REACH_KM, name: c.name });
     store.bus.emit("sfx", { name: "open" });
     store.bus.emit("flyTo", { lon: at.lon, lat: at.lat, widthKm: Math.max(CITY_FLY_WIDTH_KM, DEPOSIT_REACH_KM * 5) });
     attachCrown(store.bus).say(`Anel de ${DEPOSIT_REACH_KM} km de ${c.name}: só jazidas dentro dele servem às obras da cidade`, "gold", 5200);
