@@ -562,7 +562,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Depósitos naturais (minas, florestas, pastos) que a Extração aproveita; algumas minas se esgotam.",
     body:
-      "Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
+      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade, e cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km. Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome.",
     aliases: ["jazida", "jazidas", "depósito", "depósitos", "recurso"],
   },
   {

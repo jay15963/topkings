@@ -21,7 +21,7 @@ import { Term, Tip } from "../codex/Tip";
 import { IDEAS } from "@/game/sim/ideas/catalog";
 import { M5Store, UNIT_DEFAULT_GLYPH, UNIT_GLYPH, attachM5, useM5, type UnitCost } from "../diplo/m5View";
 import { BUILDINGS, DEPOSIT_GOOD } from "@/game/sim/economy/catalog";
-import { AREA_POTENTIAL, GOOD_COUNT, STRATUM_LABEL, type BuildingDef, type BuildingKind, type CityEconView, type LotView, type MethodDef } from "@/game/sim/economy/types";
+import { AREA_POTENTIAL, DEPOSIT_REACH_KM, GOOD_COUNT, STRATUM_LABEL, type BuildingDef, type BuildingKind, type CityEconView, type LotView, type MethodDef } from "@/game/sim/economy/types";
 import { Meter } from "./charts";
 import GoodIcon from "./GoodIcon";
 import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
@@ -29,6 +29,7 @@ import type { EconStore } from "./econStore";
 import { methodMarginUi } from "./Windows";
 import styles from "./Economy.module.css";
 import ShipShop from "../navy/ShipShop";
+import { CITY_FLY_WIDTH_KM } from "../fly";
 import { unitDef } from "@/game/sim/war/units";
 
 const AREA_LABEL = ["Campos", "Pasto", "Pomar", "Pesca", "Mata", "Rocha", "Barro"];
@@ -83,6 +84,7 @@ export default function CityCard({ store }: { store: EconStore }) {
               <span key={AREA_LABEL[i]} style={{ ["--a" as string]: v }}>{AREA_LABEL[i]}</span>
             ))}
           </div>
+          <Deposits store={store} c={c} />
           <h3>Celeiro</h3>
           <div className={styles.celeiro}>
             {Array.from({ length: GOOD_COUNT }, (_, g) => g)
@@ -213,6 +215,7 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
   const [kind, setKind] = useState<BuildingKind>("extracao");
   const pid = store.player;
   const near = store.deposits.filter((d) => c.deposits.includes(d.id) && !d.exhausted);
+  const nearDeps = depositsNear(store, c);
   const depositFor = (b: BuildingDef) => (b.source?.type === "deposit" ? near.find((d) => (b.source as { goods: number[] }).goods.includes(d.good)) : undefined);
   const stage = settlementOf(store.bus, c.settlementId).stage;
   const small = (b: BuildingDef) => stage < b.minStage;
@@ -228,7 +231,15 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
     const src = b.source;
     if (!src) return b.coastal ? "só no litoral" : "";
     if (src.type === "area") return `terra: ${AREA_LABEL[AREA_POTENTIAL[src.potential]].toLowerCase()}`;
-    return `jazida de ${src.goods.map((g) => GOODS_UI[g].name.toLowerCase()).join(" ou ")}`;
+    const goods = src.goods.map((g) => GOODS_UI[g].name.toLowerCase()).join(" ou ");
+    const dep = depositFor(b);
+    if (dep) {
+      const n = nearDeps.find((x) => x.id === dep.id);
+      return `jazida de ${goods}${n ? ` a ${Math.round(n.km)} km` : ""}`;
+    }
+    const best = nearDeps.find((x) => (src.goods as number[]).includes(x.good));
+    if (!best) return `jazida de ${goods} a até ${DEPOSIT_REACH_KM} km (nenhuma conhecida por perto)`;
+    return `jazida de ${goods}: a mais próxima está ${best.why}`;
   };
   return (
     <div className={styles.buildMenu}>
@@ -393,5 +404,106 @@ function CityActions({ store, sid, name }: { store: EconStore; sid: number; name
         </div>
       </div>
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ deposits near a city
+
+function cityLonLat(bus: EconStore["bus"], sid: number): { lon: number; lat: number } | null {
+  const b = attachSimHud(bus).settlements;
+  if (!b) return null;
+  for (let i = 0; i < b.count; i++) if (b.id[i] === sid) return { lon: b.lon[i], lat: b.lat[i] };
+  return null;
+}
+
+function kmBetween(lon1: number, lat1: number, lon2: number, lat2: number): number {
+  const r = Math.PI / 180;
+  const dLat = (lat2 - lat1) * r;
+  const dLon = (lon2 - lon1) * r;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export interface NearDeposit {
+  id: number;
+  good: number;
+  km: number;
+  /** This city can build on it (in its list: within reach, revealed, not used elsewhere). */
+  usable: boolean;
+  why: string;
+}
+
+/** Deposits around a city (≤ 2× the reach), nearest first, with why each one can or cannot be used. */
+export function depositsNear(store: EconStore, c: CityEconView): NearDeposit[] {
+  const at = cityLonLat(store.bus, c.settlementId);
+  if (!at) return [];
+  const out: NearDeposit[] = [];
+  for (const d of store.deposits) {
+    if (Math.abs(d.lat - at.lat) > 2.5) continue;
+    const km = kmBetween(at.lon, at.lat, d.lon, d.lat);
+    if (km > DEPOSIT_REACH_KM * 2) continue;
+    const mine = c.deposits.includes(d.id);
+    const why = d.exhausted
+      ? "esgotada"
+      : km > DEPOSIT_REACH_KM
+        ? `fora do alcance (${Math.round(km)} km; alcance ${DEPOSIT_REACH_KM} km)`
+        : mine
+          ? d.exploited
+            ? "em uso"
+            : "ao alcance"
+          : d.exploited
+            ? "em uso por outra cidade"
+            : "ao alcance, mas a cidade já tem outras 6 jazidas na lista";
+    out.push({ id: d.id, good: d.good, km, usable: mine && !d.exhausted, why });
+  }
+  out.sort((a, b) => a.km - b.km);
+  return out;
+}
+
+/** The "Alcance" ring on the map (fleet layer draws window.__topkingsReach), shown for REACH_SHOW_MS. */
+const REACH_SHOW_MS = 25000;
+let reachTimer = 0;
+function setReach(r: { lon: number; lat: number; km: number } | null): void {
+  (window as unknown as { __topkingsReach?: unknown }).__topkingsReach = r;
+  window.clearTimeout(reachTimer);
+  if (r) reachTimer = window.setTimeout(() => setReach(null), REACH_SHOW_MS);
+}
+
+function Deposits({ store, c }: { store: EconStore; c: CityEconView }) {
+  const near = depositsNear(store, c);
+  const show = () => {
+    const at = cityLonLat(store.bus, c.settlementId);
+    if (!at) return;
+    setReach({ lon: at.lon, lat: at.lat, km: DEPOSIT_REACH_KM });
+    store.bus.emit("sfx", { name: "open" });
+    store.bus.emit("flyTo", { lon: at.lon, lat: at.lat, widthKm: Math.max(CITY_FLY_WIDTH_KM, DEPOSIT_REACH_KM * 5) });
+    attachCrown(store.bus).say(`Anel de ${DEPOSIT_REACH_KM} km de ${c.name}: só jazidas dentro dele servem às obras da cidade`, "gold", 5200);
+    store.setCity(0);
+  };
+  return (
+    <>
+      <h3>
+        <Tip text={`Minas, salinas, pedreiras especiais e outras obras de jazida só usam jazidas a até ${DEPOSIT_REACH_KM} km da cidade. O anel mostra esse alcance no mapa.`}>
+          <span>Jazidas ({DEPOSIT_REACH_KM} km)</span>
+        </Tip>
+      </h3>
+      <button type="button" className={styles.reachBtn} onClick={show}>
+        ◎ Mostrar alcance no mapa
+      </button>
+      {near.length === 0 ? (
+        <p className={styles.muted}>Nenhuma jazida conhecida até {DEPOSIT_REACH_KM * 2} km.</p>
+      ) : (
+        <ul className={styles.depList}>
+          {near.slice(0, 8).map((d) => (
+            <li key={d.id} data-ok={d.usable}>
+              <GoodIcon good={d.good} size={18} />
+              <b>{GOODS_UI[d.good].name}</b>
+              <span>{Math.round(d.km)} km</span>
+              <small>{d.why}</small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }

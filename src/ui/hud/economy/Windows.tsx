@@ -23,6 +23,8 @@ import GoodIcon from "./GoodIcon";
 import { GOODS_UI, KIND_COLOR, KIND_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import { HISTORY_RANGES, type EconStore, type EconWindow } from "./econStore";
 import styles from "./Economy.module.css";
+import { attachM5 } from "../diplo/m5View";
+import { attachSimHud } from "../simHud";
 
 // ------------------------------------------------------------------ shared helpers
 
@@ -183,11 +185,11 @@ function GoodWindow({ store, s, g }: { store: EconStore; s: EconSnapshot; g: num
         <div className={styles.folioCol}>
           <h4>Preço</h4>
           <LineChart series={[{ label: "Preço (Feira da capital)", color: "#8a5a1c", values: ps }, { label: "Preço base", color: "#b8a77f", values: new Float32Array(ps.length).fill(gd.basePrice) }]} height={130} fmt={(v) => fmtNum(v, 2)} xLabel={xl} zero={false} />
-          {s.feiras.length > 0 && (
+          {knownFeiras(store, s).length > 0 && (
             <>
               <h4>Em cada Feira</h4>
               <PairBars
-                rows={s.feiras.map((f) => ({ key: f.id, label: <span>{f.name} ›</span>, a: f.price[g], b: gd.basePrice, color: hex(f.color) }))}
+                rows={knownFeiras(store, s).map((f) => ({ key: f.id, label: <span>{f.name} · {realmShort(store, f.polityId, s.polityId)} · sobra {fmtNum(Math.max(0, f.supply[g] - f.demand[g]), 1)}/mês ›</span>, a: f.price[g], b: gd.basePrice, color: hex(f.color) }))}
                 onPick={(id) => store.openWindow({ kind: "feira", id })}
                 fmt={(v) => fmtNum(v, 2)}
               />
@@ -413,6 +415,19 @@ function maskFromCities(store: EconStore, b: number): number {
 
 // ------------------------------------------------------------------ Feira
 
+/** Feiras the player may see: their own and those of discovered realms (GDD §6c "Exploração e névoa"). */
+export function knownFeiras(store: EconStore, s: EconSnapshot): EconSnapshot["feiras"] {
+  const m5 = attachM5(store.bus);
+  return s.feiras.filter((f) => f.polityId === s.polityId || m5.knows(f.polityId));
+}
+
+/** "nosso reino" or the realm's short name. */
+export function realmShort(store: EconStore, polityId: number, me: number): string {
+  if (polityId === me) return "nosso reino";
+  const p = attachSimHud(store.bus).polity(polityId);
+  return p?.shortName || p?.name || "reino";
+}
+
 function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: number }) {
   const f = s.feiras.find((x) => x.id === id) ?? s.feiras[0];
   const [hover, setHover] = useState(-1);
@@ -427,9 +442,19 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
       <header className={styles.folioHead}>
         <span className={styles.feiraBadge} style={{ background: hex(f.color) }} />
         <div>
-          <span className={styles.ledgerKicker}>Feira · {f.members} cidades</span>
+          <span className={styles.ledgerKicker}>Feira · {f.members} cidades · {realmShort(store, f.polityId, s.polityId)}</span>
           <h2>{f.name}</h2>
           <span className={styles.muted}>oferta {fmtMoney(totalS)} · demanda {fmtMoney(totalD)} por mês em valor</span>
+          <button
+            type="button"
+            className={styles.reachBtn}
+            onClick={() => {
+              store.bus.emit("flyTo", { lon: f.lon, lat: f.lat, widthKm: 420 });
+              store.closeWindow();
+            }}
+          >
+            ◎ Ver no mapa
+          </button>
         </div>
         <RangePicker store={store} />
       </header>

@@ -631,29 +631,39 @@ export function transferSlot(st: EconCore, id: number, to: number): number {
   return loot;
 }
 
-/** Cache the nearest point deposits within DEPOSIT_REACH_KM (founding; deposits are static). */
+/**
+ * Cache the point deposits within DEPOSIT_REACH_KM (founding; deposits are static): the nearest one of
+ * each good first (a town ringed by six clay pits must still see the salt pan 40 km away), then the
+ * nearest others, up to SLOT_DEPOSITS. Ties by deposit index (deterministic).
+ */
 export function cacheDeposits(st: EconCore, slot: number, lon: number, lat: number): void {
   const o = slot * SLOT_DEPOSITS;
   st.slotDeps.fill(-1, o, o + SLOT_DEPOSITS);
-  const dists = SCR_DIST;
-  let n = 0;
+  const cand = SCR_CAND;
+  cand.length = 0;
   for (let i = 0; i < st.deposits.length; i++) {
     const d = st.deposits[i];
     if (Math.abs(d.lat - lat) > 1) continue;
     const km = distKm(lon, lat, d.lon, d.lat);
     if (km > DEPOSIT_REACH_KM) continue;
-    if (n < SLOT_DEPOSITS) {
-      st.slotDeps[o + n] = i;
-      dists[n] = km;
-      n++;
-    } else {
-      let worst = 0;
-      for (let j = 1; j < SLOT_DEPOSITS; j++) if (dists[j] > dists[worst]) worst = j;
-      if (km < dists[worst]) {
-        st.slotDeps[o + worst] = i;
-        dists[worst] = km;
-      }
-    }
+    cand.push({ i, km, good: d.good });
+  }
+  cand.sort((a, b) => a.km - b.km || a.i - b.i);
+  const seen = new Set<number>();
+  let n = 0;
+  // pass 1: the nearest deposit of each good
+  for (const c of cand) {
+    if (n >= SLOT_DEPOSITS) break;
+    if (seen.has(c.good)) continue;
+    seen.add(c.good);
+    st.slotDeps[o + n++] = c.i;
+    c.good = -1; // taken
+  }
+  // pass 2: the nearest remaining
+  for (const c of cand) {
+    if (n >= SLOT_DEPOSITS) break;
+    if (c.good === -1) continue;
+    st.slotDeps[o + n++] = c.i;
   }
 }
 
@@ -667,7 +677,7 @@ export function buildingIndex(key: string): number {
 // Scratch (module-level, never reallocated)
 // ---------------------------------------------------------------------------------------------
 
-const SCR_DIST = new Float64Array(SLOT_DEPOSITS);
+const SCR_CAND: { i: number; km: number; good: number }[] = [];
 /** Prices of the current slot (filled once per cycle). */
 export const SCR_PRICE = new Float64Array(G);
 /** Monthly money upkeep of a crown building: share of its build cost per level. */

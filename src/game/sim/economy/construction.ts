@@ -532,6 +532,8 @@ export function createCoreParts(opts: {
   let deps: EconomyDeps | null = null;
   /** Old → new deposit index after loading a save with another deposit list (applied on next bind). */
   let pendingRemap: Int32Array | null = null;
+  /** Set by load(): re-pick each town's deposit list on the next bind (see bind). */
+  let recacheAll = false;
 
   const market: EconMarketPort = {
     price: (_slot, _f, g) => (realm ? realm.price[g] : coreTables().basePrice[g]),
@@ -651,6 +653,17 @@ export function createCoreParts(opts: {
     core.feira = h.feira;
     core.famine = h.famine;
     if (pendingRemap) remapDeposits(h, pendingRemap);
+    else if (recacheAll) {
+      // A save from before "nearest of each good first": re-pick every town's deposits under the
+      // current rule (deposits are static, so an uninterrupted game holds the very same lists).
+      const dp = deps ?? opts.getDeps();
+      for (let slot = 0; slot < h.n; slot++) {
+        const id = boundId[slot];
+        const st = id >= 0 && dp ? dp.settlement(id) : null;
+        if (st) cacheDeposits(core, slot, st.lon, st.lat);
+      }
+    }
+    recacheAll = false;
   }
 
   /** After loading a save whose deposit list differs: remap / relink every lot's deposit (no crash). */
@@ -833,6 +846,7 @@ export function createCoreParts(opts: {
         let same = d.length === nd;
         if (same && keys) for (let i = 0; i < nd && same; i++) if (keys[i] !== depKey(d[i])) same = false;
         pendingRemap = null;
+        recacheAll = true;
         if (nd === 0) {
           // Saved before the first bind (an early "Continuar"): stay unbound, exactly as saved —
           // the next bind fills the fresh reserves just as the uninterrupted game does.

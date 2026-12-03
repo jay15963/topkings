@@ -977,7 +977,8 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
     if (initialTarget && !ids.has(initialTarget)) ids.set(initialTarget, hud.polity(initialTarget)?.name ?? `Reino ${initialTarget}`);
     // M5: undiscovered realms never appear in lists (GDD §6c "Exploração e névoa").
     const m5 = attachM5(store.bus);
-    return [...ids.entries()].filter(([id]) => id === initialTarget || m5.knows(id));
+    // Bands (no town, no Feira) never trade by treaty: only settled realms are listed.
+    return [...ids.entries()].filter(([id]) => id === initialTarget || (m5.knows(id) && hud.polity(id)?.stage !== "band"));
   }, [s, hud, initialTarget, store.bus]);
   const [target, setTarget] = useState(initialTarget || (partners[0]?.[0] ?? 0));
   const [good, setGood] = useState(store.proposeGood >= 0 ? store.proposeGood : store.good);
@@ -987,6 +988,46 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
   const marketPrice = s.feiras[0]?.price[good] ?? GOODS_UI[good].basePrice;
   const [price, setPrice] = useState<number | null>(null);
   const p = price ?? Math.round(marketPrice * 100) / 100;
+  /** What a realm's Feiras do with a good last month: supply, demand, surplus (+) or shortage (−). */
+  const balanceOf = (pid: number, g: number) => {
+    let sup = 0;
+    let dem = 0;
+    const names: string[] = [];
+    for (const f of s.feiras) {
+      if (f.polityId !== pid) continue;
+      sup += f.supply[g];
+      dem += f.demand[g];
+      names.push(f.name);
+    }
+    return { sup, dem, net: sup - dem, names };
+  };
+  const goodName = GOODS_UI[good].name.toLowerCase();
+  const tName = partners.find(([id]) => id === target)?.[1] ?? "";
+  const tb = target ? balanceOf(target, good) : null;
+  const fit = !tb ? null : dir === "receive" ? tb.net > 0.05 : tb.net < -0.05;
+  const fitText = !tb
+    ? ""
+    : dir === "receive"
+      ? tb.net > 0.05
+        ? `${tName} tem ${goodName} de sobra: ~${fmtNum(tb.net, 1)}/mês (${tb.names.join(", ")}). Peça até isso.`
+        : tb.sup > 0.05
+          ? `${tName} produz ${fmtNum(tb.sup, 1)}/mês de ${goodName}, mas consome ${fmtNum(tb.dem, 1)}: quase nada sobra, devem recusar.`
+          : `${tName} não produz ${goodName}: não há o que importar deles.`
+      : tb.net < -0.05
+        ? `${tName} precisa de ${goodName}: falta ~${fmtNum(-tb.net, 1)}/mês nas feiras deles.`
+        : `${tName} não tem falta de ${goodName}: devem recusar a compra.`;
+  const flyToTarget = () => {
+    const pi = hud.polity(target);
+    if (!pi) return;
+    store.bus.emit("flyTo", { lon: pi.capitalLon, lat: pi.capitalLat, widthKm: 420 });
+    onDone();
+  };
+  if (partners.length === 0)
+    return (
+      <p className={styles.blockNote}>
+        <b>Nenhum reino para negociar.</b> Tratados comerciais só com reinos assentados que vocês já conhecem. Explore com unidades (Explorador) ou espere os bandos vizinhos se assentarem.
+      </p>
+    );
   return (
     <form
       className={styles.propose}
@@ -995,7 +1036,11 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
         void store.order({ kind: "proposeTreaty", polityId: s.polityId, targetId: target, terms: { good, qty, price: p, months, direction: dir } }, "letter").then((ok) => ok && onDone());
       }}
     >
-      <label>Reino<select value={target} onChange={(e) => setTarget(Number(e.target.value))}>{partners.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      <label>Reino<select value={target} onChange={(e) => setTarget(Number(e.target.value))}>{partners.map(([id, name]) => {
+        const b = balanceOf(id, good);
+        const tag = dir === "receive" ? (b.net > 0.05 ? ` · sobra ${fmtNum(b.net, 1)}` : " · sem sobra") : b.net < -0.05 ? ` · falta ${fmtNum(-b.net, 1)}` : " · sem falta";
+        return <option key={id} value={id}>{name}{tag}</option>;
+      })}</select></label>
       <label>Sentido
         <div className={styles.segmented}>
           <button type="button" aria-pressed={dir === "send"} onClick={() => setDir("send")}>Exportar</button>
@@ -1006,6 +1051,13 @@ export function ProposeForm({ store, s, onDone, initialTarget }: { store: EconSt
       <label>Qtd/mês<input type="number" min={1} max={500} value={qty} onChange={(e) => setQty(Math.max(1, Number(e.target.value)))} /></label>
       <label>Preço<input type="number" min={0.1} step={0.1} value={p} onChange={(e) => setPrice(Number(e.target.value))} /><small className={styles.muted}>Feira: {fmtNum(marketPrice, 2)}</small></label>
       <label>Meses<input type="number" min={6} max={120} value={months} onChange={(e) => setMonths(Number(e.target.value))} /></label>
+      {tb && (
+        <p className={styles.fitNote} data-ok={fit ? "true" : "false"}>
+          <GoodIcon good={good} size={18} />
+          <span>{fitText}</span>
+          <button type="button" className={styles.reachBtn} onClick={flyToTarget}>◎ Ver {tName} no mapa</button>
+        </p>
+      )}
       <div className={styles.proposeSum}>
         Valor: <b>{fmtMoney(qty * p)}</b>/mês · total {fmtMoney(qty * p * months)}
         <button type="submit" className={styles.goldBtn}>Enviar carta</button>

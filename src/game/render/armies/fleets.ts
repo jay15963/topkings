@@ -119,6 +119,8 @@ class Batch {
       a.setUsage(THREE.DynamicDrawUsage);
       this.geo.setAttribute(k, a);
     }
+    // three.js keeps the old (smaller) buffers bound in the cached VAO: drop it so the new ones bind.
+    if (this.cap > 0) this.geo.dispose();
     this.cap = cap;
   }
 
@@ -275,6 +277,16 @@ interface NavyUi {
   pick?: string;
   closedSea?: boolean;
   openSeaBlock?: boolean;
+}
+/** City card "Alcance" (ui-econ sets window.__topkingsReach): the ring the city reaches deposits within. */
+interface CityReach {
+  lon: number;
+  lat: number;
+  km: number;
+}
+function cityReach(): CityReach | null {
+  if (typeof window === "undefined") return null;
+  return (window as unknown as { __topkingsReach?: CityReach | null }).__topkingsReach ?? null;
 }
 function navyUi(): NavyUi | null {
   if (typeof window === "undefined") return null;
@@ -502,7 +514,7 @@ export class FleetLayer {
   }
 
   /** Marching dashes from (x0, z0) through the points, then a breathing ring at the end. */
-  private dashLine(f: FrameInfo, real: number, x0: number, z0: number, xs: readonly number[], zs: readonly number[], n: number, cr: number, cg: number, cb: number, alpha: number, widePx: number): void {
+  private dashLine(f: FrameInfo, real: number, x0: number, z0: number, xs: readonly number[], zs: readonly number[], n: number, cr: number, cg: number, cb: number, alpha: number, widePx: number, endRing = true): void {
     const kmpp = Math.max(1e-6, f.view.kmPerPixel);
     const gap = 15 * kmpp;
     const dashLen = 7 * kmpp;
@@ -530,10 +542,27 @@ export class FleetLayer {
       ax = bx;
       az = bz;
     }
+    if (!endRing) return;
     const o = this.dash.next();
     set4(this.dash.data.iA, o, ax, az, 0, 22 * kmpp);
     set4(this.dash.data.iB, o, cr, cg, cb, alpha);
     set4(this.dash.data.iC, o, 1, 0, 0, 0);
+  }
+
+  /** The city card's "Alcance" ring: a dashed gold circle of `km` around the city (64 legs). */
+  private reachX: number[] = new Array(65).fill(0);
+  private reachZ: number[] = new Array(65).fill(0);
+  private drawReach(f: FrameInfo, real: number, r: CityReach): void {
+    const N = 64;
+    const kmLat = 111.32;
+    const kmLon = kmLat * Math.max(0.05, Math.cos((r.lat * Math.PI) / 180));
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      project(r.lon + (Math.cos(a) * r.km) / kmLon, r.lat + (Math.sin(a) * r.km) / kmLat, this.xz);
+      this.reachX[i] = this.xz.x;
+      this.reachZ[i] = this.xz.z;
+    }
+    this.dashLine(f, real, this.reachX[0], this.reachZ[0], this.reachX.slice(1), this.reachZ.slice(1), N, 1.0, 0.9, 0.5, 1.0, 8.5, false);
   }
 
   /** The cursor on the sea plane (scene km), or false. */
@@ -585,6 +614,22 @@ export class FleetLayer {
       else for (const r of this.recs.values()) r.dying = true;
     }
     this.cursorNote();
+    const reach = cityReach();
+    if (this.recs.size === 0 && reach) {
+      // No fleets, but the city card asks for its reach ring: draw only that.
+      for (const k of SHIP_KINDS) {
+        this.ships[k].count = 0;
+        this.ships[k].commit();
+      }
+      this.wake.count = 0;
+      this.wake.commit();
+      this.dash.count = 0;
+      this.drawReach(f, real, reach);
+      this.dash.commit();
+      this.badgesEnd(f, real);
+      this.object.visible = true;
+      return true;
+    }
     if (this.recs.size === 0) {
       if (this.wake.count || this.dash.count) {
         for (const k of SHIP_KINDS) {
@@ -720,6 +765,7 @@ export class FleetLayer {
       const land = nav.pick === "disembark";
       this.dashLine(f, real, sr.x, sr.z, this.px, this.pz, 1, land ? 0.98 : 0.7, land ? 0.72 : 0.88, land ? 0.36 : 1.0, 0.9, 2.8);
     }
+    if (reach) this.drawReach(f, real, reach);
     this.dash.commit();
     if (ov) {
       ov.end("f", f.dt, real);
