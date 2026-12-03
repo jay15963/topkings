@@ -452,7 +452,11 @@ export class WorldRenderer {
     const feed = this.simFeed;
     const player = feed.playerPolity;
     const armies = feed.snapshot?.armies;
-    const isOwn = player && armies ? (id: number) => armies.some((a) => a.id === id && a.polityId === player) : undefined;
+    const fleets = feed.snapshot?.fleets;
+    // fleets pick as −fleetId (army and fleet ids share numbers): an own fleet is "own" too
+    const isOwn = player
+      ? (id: number) => (id < 0 ? !!fleets?.some((f) => f.id === -id && f.polityId === player) : !!armies?.some((a) => a.id === id && a.polityId === player))
+      : undefined;
     return this.picks.pick(
       this.rig.camera,
       this.canvas.getBoundingClientRect(),

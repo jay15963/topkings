@@ -130,7 +130,8 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
         window.clearTimeout(reclick);
         if (!store.player || hud.onboarding || hud.ended) return;
         const kmPerPx = widthKm / Math.max(1, window.innerWidth);
-        let id = unitId ?? 0;
+        // a negative id is a fleet (NavyHud owns it), never a host
+        let id = unitId && unitId > 0 ? unitId : 0;
         // Fake feed: the renderer has no picks for fake units; pick by distance on screen.
         if (!id && store.fake) {
           let best: ArmyInfo | null = null;

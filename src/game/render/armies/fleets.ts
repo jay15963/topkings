@@ -738,7 +738,7 @@ export class FleetLayer {
       // pick + badge + hover
       const ok = this.toScreen(f, r.x, 0.02, r.z, r);
       r.onScreen = ok;
-      if (ok && r.alpha > 0.3 && !r.dying) picks.add(r.id, r.x + W * Math.round((f.view.centerX - r.x) / W), 0.02, r.z);
+      if (ok && r.alpha > 0.3 && !r.dying) picks.add(-r.id, r.x + W * Math.round((f.view.centerX - r.x) / W), 0.02, r.z);
       if (ok && ov && !r.dying) {
         const showBadge = own || sel || footPx > 4.5;
         if (showBadge) {

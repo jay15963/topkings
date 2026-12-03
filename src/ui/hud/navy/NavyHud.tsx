@@ -104,9 +104,9 @@ export default function NavyHud({ bus }: { bus: Bus }) {
           });
           return;
         }
-        // A tap on a fleet marker (render-navy may send the fleet id as unitId when it is not an army).
-        const tapped = unitId ? navy.fleet(unitId) : undefined;
-        if (tapped && tapped.polityId === pid && !crown.army(unitId!)) {
+        // A tap on a fleet marker: render-navy registers fleets as −fleetId (army ids share numbers).
+        const tapped = unitId && unitId < 0 ? navy.fleet(-unitId) : undefined;
+        if (tapped && tapped.polityId === pid) {
           navy.select(tapped.id);
           return;
         }
