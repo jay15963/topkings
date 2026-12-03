@@ -679,7 +679,8 @@ export type OrderRejectReason =
   | "noShipyard"
   | "tooFar"
   | "noCapacity"
-  | "notCoastal";
+  | "notCoastal"
+  | "stageLow";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -719,6 +720,7 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   tooFar: "Longe demais: aproxime a hoste da frota (até 30 km).",
   noCapacity: "Não há lugar a bordo.",
   notCoastal: "É preciso estar na costa.",
+  stageLow: "A cidade ainda é pequena demais para essa obra: veja o porte exigido.",
 };
 
 export interface OrderResult {

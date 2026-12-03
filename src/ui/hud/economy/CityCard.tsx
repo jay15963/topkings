@@ -214,13 +214,17 @@ function BuildMenu({ store, c, lot, onDone }: { store: EconStore; c: CityEconVie
   const pid = store.player;
   const near = store.deposits.filter((d) => c.deposits.includes(d.id) && !d.exhausted);
   const depositFor = (b: BuildingDef) => (b.source?.type === "deposit" ? near.find((d) => (b.source as { goods: number[] }).goods.includes(d.good)) : undefined);
+  const stage = settlementOf(store.bus, c.settlementId).stage;
+  const small = (b: BuildingDef) => stage < b.minStage;
   const avail = (b: BuildingDef) => {
+    if (small(b)) return false;
     const src = b.source;
     if (!src) return true;
     if (src.type === "area") return (c.area[AREA_POTENTIAL[src.potential]] ?? 0) > 0.05;
     return !!depositFor(b);
   };
   const need = (b: BuildingDef) => {
+    if (small(b)) return `porte de ${(SETTLEMENT_STAGE_LABEL[b.minStage] ?? "cidade maior").toLowerCase()}`;
     const src = b.source;
     if (!src) return b.coastal ? "só no litoral" : "";
     if (src.type === "area") return `terra: ${AREA_LABEL[AREA_POTENTIAL[src.potential]].toLowerCase()}`;

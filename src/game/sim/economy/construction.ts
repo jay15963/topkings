@@ -151,8 +151,8 @@ export function startBuild(
   if (b < 0 || b >= BUILDINGS.length) return "invalid";
   const def = BUILDINGS[b];
   if (lot < 0 || lot >= lotsFor(s.stage) || (lot | 0) !== lot) return "noLot";
-  if (s.stage < def.minStage) return "noLot";
-  if (def.coastal && ctx.deps.grid.coastKm[s.cell] > 15) return "noLot";
+  if (s.stage < def.minStage) return "stageLow";
+  if (def.coastal && ctx.deps.grid.coastKm[s.cell] > 15) return "notCoastal";
   const ideas = ctx.deps.ideasMask(s.polity);
   if (methodsMask(b, ideas, ctx.silenced) === 0) return "methodLocked";
   const li = slot * L + lot;
@@ -833,7 +833,13 @@ export function createCoreParts(opts: {
         let same = d.length === nd;
         if (same && keys) for (let i = 0; i < nd && same; i++) if (keys[i] !== depKey(d[i])) same = false;
         pendingRemap = null;
-        if (same) {
+        if (nd === 0) {
+          // Saved before the first bind (an early "Continuar"): stay unbound, exactly as saved —
+          // the next bind fills the fresh reserves just as the uninterrupted game does.
+          core.depReserve = new Float64Array(0);
+          core.depLot = new Int32Array(0);
+          attachedDeposits = null;
+        } else if (same) {
           core.depReserve = savedRes;
           core.depLot = savedLot;
           attachedDeposits = d;

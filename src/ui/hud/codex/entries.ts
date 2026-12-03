@@ -806,7 +806,7 @@ const HAND: CodexEntry[] = [
     id: "estaleiro",
     title: "Estaleiro",
     category: "marinha",
-    summary: "Instituição de cidade costeira que permite construir Galés, Galés Grandes e Naus.",
+    summary: "Instituição de cidade costeira, a partir de Vila, que permite construir Galés, Galés Grandes e Naus.",
     body:
       "Uma **Instituição** construída num [[lotes|lote]] de cidade costeira. Sem ela a cidade só faz [[barco-remo|Barcos a Remo]] e [[barca-carga|Barcas de Carga]]; com ela, também [[gale|Galés]], [[gale-grande|Galés Grandes]] e [[nau-vela|Naus Mercantes]]. Cascos pedem [[bem-madeira|madeira]] e [[bem-piche|piche]].",
     aliases: ["estaleiros"],
