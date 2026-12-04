@@ -5,7 +5,7 @@
  * loyalty, instruction from schools, mobility between strata and migration inside a Feira.
  * Runs right after produceSlot for the same slot (reads SCR_PRICE / SCR_VACANCY). No allocation.
  */
-import { GOOD, GOOD_COUNT, STRATA_COUNT, type EconSettlementView } from "./types";
+import { GOOD, GOOD_COUNT, STRATA_COUNT, TAX_RELIEF_MUL, type EconSettlementView } from "./types";
 import { STRATA } from "./catalog";
 import { LABOR_SHARE, SCR_PRICE, SCR_TAXMUL, SCR_VACANCY, coreTables, ensureFeira, type EconCore, type EconCoreCtx } from "./production";
 
@@ -107,7 +107,8 @@ export function popsSlot(st: EconCore, slot: number, s: EconSettlementView, ctx:
     SCR_STRATUM_POP[k] = people;
     const kp = people / 1000;
     const income = st.income[so + k];
-    const tax = income * fiscal.headTaxRate(polity, k);
+    // GDD §6f Alívio de imposto: the town pays only TAX_RELIEF_MUL of its head tax.
+    const tax = income * fiscal.headTaxRate(polity, k) * (s.relief ? TAX_RELIEF_MUL : 1);
     if (income > 0) fiscal.noteBase?.(polity, "capitacao", k, income);
     if (tax > 0) fiscal.collect(polity, "capitacao", tax);
     const net = income - tax;
@@ -172,14 +173,17 @@ export function popsSlot(st: EconCore, slot: number, s: EconSettlementView, ctx:
     if (st.famine[slot] === 2) ctx.events.push({ type: "famine", polityId: polity, settlementId: s.id, day, lon: s.lon, lat: s.lat });
   } else st.famine[slot] = 0;
 
-  // --- Loyalty: SoL vs expectation, institutions, heavy head tax.
+  // --- Loyalty: SoL vs expectation, institutions, heavy head tax (filed by cause for the revolt
+  // tooltip, GDD §6f; a town under Alívio de imposto does not feel the heavy tax).
   let loy = (meanSol - meanExp) * 0.05 + st.lealdade[slot];
-  const ht = fiscal.headTaxRate(polity, 0);
-  if (ht >= 0.35) loy -= 0.3;
-  else if (ht >= 0.2) loy -= 0.1;
   if (loy < -1.5) loy = -1.5;
   else if (loy > 1) loy = 1;
-  if (loy !== 0) deps.addLoyalty(s.id, loy);
+  if (loy !== 0) deps.addLoyalty(s.id, loy, "sol");
+  if (!s.relief) {
+    const ht = fiscal.headTaxRate(polity, 0);
+    const pain = ht >= 0.35 ? -0.3 : ht >= 0.2 ? -0.1 : 0;
+    if (pain !== 0) deps.addLoyalty(s.id, pain, "tax");
+  }
 
   // --- Instruction (schools).
   const pts = st.instPts[slot];

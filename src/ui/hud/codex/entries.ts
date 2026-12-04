@@ -171,7 +171,7 @@ const HAND: CodexEntry[] = [
     title: "Modos de mapa",
     category: "tempo",
     body:
-      "Tecla M troca a leitura do mapa: Político, Culturas, Fé, [[recursos|Recursos]], [[feiras|Feiras]], [[teia-de-comercio|Teia]], Prosperidade e Instrução. Cada modo pinta a maquete com outra informação. A **Teia** mostra as ligações entre as feiras, os centros comerciais e as suas [[rotas-da-coroa|Rotas da Coroa]]; ela só aparece nesse modo.",
+      "Tecla M troca a leitura do mapa: Político, Culturas, Fé, [[recursos|Recursos]], [[feiras|Feiras]], [[teia-de-comercio|Teia]], Prosperidade, Instrução e [[mapa-revolta|Revolta]]. Cada modo pinta a maquete com outra informação. A **Teia** mostra as ligações entre as feiras, os centros comerciais e as suas [[rotas-da-coroa|Rotas da Coroa]]; ela só aparece nesse modo. A **Revolta** pinta o território de cada cidade de verde (calma) a vermelho (perto do levante).",
     aliases: ["modo de mapa", "mapa"],
   },
   {
@@ -281,14 +281,14 @@ const HAND: CodexEntry[] = [
     title: "Como nascem os povos",
     category: "mundo",
     body:
-      "Nove formas de nascer: êxodo de um bando superpovoado, união tribal, federação contra um hegemon, casamento e união pessoal, independência de colônia, guerra civil de sucessão, colapso em sucessoras, conquista da estepe e senhor da guerra. Mais os nascimentos mágicos (Revolta do Profeta, União por Mandato, Cisma, Crepúsculo de um Nume). E [[povos-que-chegam|povos novos chegam]] o tempo todo.",
+      "Dez formas de nascer: êxodo de um bando superpovoado, união tribal, [[levante]] (guerra de independência), federação contra um hegemon, casamento e união pessoal, independência concedida a colônias, guerra civil de sucessão, colapso em sucessoras, conquista da estepe e senhor da guerra. Mais os nascimentos mágicos (Revolta do Profeta, União por Mandato, Cisma, Crepúsculo de um Nume). E [[povos-que-chegam|povos novos chegam]] o tempo todo.",
   },
   {
     id: "povos-que-chegam",
     title: "Povos que chegam",
     category: "mundo",
     body:
-      "Durante toda a Era novos bandos surgem nas terras livres perto das fronteiras e procuram onde se assentar. Ou entram no seu reino pela borda, trazendo uma minoria cultural (e pressão por [[lealdade|separação]]), ou fundam um povo novo vizinho. No Ano 0 param de surgir.",
+      "Durante toda a Era novos bandos surgem nas terras livres perto das fronteiras e procuram onde se assentar. Ou entram no seu reino pela borda, trazendo uma minoria cultural (e pressão por [[lealdade|revolta]]), ou fundam um povo novo vizinho. No Ano 0 param de surgir.",
   },
   {
     id: "culturas",
@@ -319,7 +319,7 @@ const HAND: CodexEntry[] = [
     category: "mundo",
     summary: "Nome, bandeira e população sobre cada cidade; cor pela relação com você.",
     body:
-      "Sobre as cidades conhecidas aparece uma placa com a [[bandeiras|bandeira]], o nome e a população (uma coroa marca as capitais). Pergaminho: neutra. Filete dourado: sua. **Azul**: de um [[alianca|aliado]]. **Vermelha** e pulsando: de quem está em [[guerra]] com você. As placas têm tamanho fixo na tela e só aparecem em terra já revelada pela [[nevoa|névoa]].",
+      "Sobre as cidades conhecidas aparece uma placa com a [[bandeiras|bandeira]], o nome e a população (uma coroa marca as capitais). Pergaminho: neutra. Filete dourado: sua. **Azul**: de um [[alianca|aliado]]. **Vermelha** e pulsando: de quem está em [[guerra]] com você. As placas têm tamanho fixo na tela e só aparecem em terra já revelada pela [[nevoa|névoa]].\n\nUma **barra vermelha ⚔** marca a cidade em [[cerco]]. Um **ícone de tocha** marca a [[lealdade|revolta]]: **amarelo** a partir de 55% (risco), **vermelho pulsando** a partir de 75% (levante iminente) e uma **bandeira rebelde** escura na cidade já levantada. Passe o mouse no ícone para ver a % e os maiores motivos. No [[mapa-revolta|mapa Revolta]] toda placa mostra a sua %.",
     aliases: ["placa", "placas de cidade", "nameplates"],
   },
   {
@@ -439,10 +439,56 @@ const HAND: CodexEntry[] = [
     id: "lealdade",
     title: "Lealdade",
     category: "reino",
-    summary: "Por cidade: sobe com legitimidade, guarnição e estradas; cai com distância, cultura e impostos.",
+    summary: "Por cidade: a % de revolta é o inverso da lealdade; crítica por 5 anos, a cidade se levanta.",
     body:
-      "Cada assentamento tem lealdade. Sobe com a legitimidade do governante, guarnição e ligação por estrada; cai com a distância da capital, a diferença de cultura, a sobreextensão, o cansaço de guerra e os [[impostos]]. Abaixo de 25 por 5 anos a região pode se separar; antes disso o mapa mostra um brilho de inquietação.",
+      "Cada cidade tem lealdade e o seu inverso, a **% de revolta**. Sobe com a legitimidade do governante, uma [[exercito|hoste]] parada na cidade ([[guarnicao|guarnição]]), a ligação com a capital por rio, Veio ou [[rotas-da-coroa|Rota da Coroa]], o [[alivio-de-imposto|alívio de imposto]] e uma [[casa-do-governador|Casa do Governador]] a até ~200 km (a distância passa a contar dela); cai com a distância da capital além do alcance da coroa (o **orçamento da Corte** aumenta o alcance; no vermelho ele encolhe), a diferença de cultura, o reino grande demais, a terra fragmentada, o cansaço de guerra, o padrão de vida baixo e os [[impostos]].\n\nCom revolta acima de 75% por 5 anos a cidade [[levante|se levanta]], sem sorteio: nasce uma nação rebelde com uma hoste de 5% a 20% do povo e começa na hora uma **Guerra de Independência**. Cidades vizinhas com revolta alta, a até ~160 km e sem guarnição aderem (a mesma gente dos rebeldes adere mais fácil). Se as hostes rebeldes caem e a coroa retoma as cidades, o levante é esmagado e as cidades ficam calmas por 20 anos; se o levante resiste (paz assinada ou a coroa desiste após 5 anos), as cidades levantadas ficam independentes. Antes disso o mapa mostra um brilho de inquietação.",
     aliases: ["revolta", "secessão"],
+  },
+  {
+    id: "mapa-revolta",
+    title: "Mapa da Revolta",
+    category: "reino",
+    summary: "Modo de mapa: cada cidade pintada de verde (calma) a vermelho (perto do levante); ícones amarelo e vermelho nas placas.",
+    body:
+      "No modo de mapa **Revolta** (botão Mapa ou tecla M) o [[territorio-cidade|território]] de cada cidade é pintado pela sua % de [[lealdade|revolta]]: **verde** é tranquila (quanto mais verde, mais calma), **ocre** é risco e **vermelho** é levante perto (quanto mais vermelho, mais perto). Cidades a ponto de se levantar brilham como brasa; cidades **levantadas** (em Guerra de Independência) aparecem riscadas de carmim. Cada placa de cidade mostra a sua %, e uma legenda acima do botão Mapa conta as suas cidades em risco e leva à mais inquieta.\n\nEm qualquer modo, a placa da cidade ganha um **ícone de tocha**: **amarelo** a partir de 55% de revolta (risco) e **vermelho pulsando** a partir de 75% (levante iminente: 5 anos assim e a cidade se levanta). Passe o mouse no ícone para ver a % e os dois maiores motivos; abra a cidade para ver **todos os motivos com o peso de cada um**, ligar o **alívio de imposto** e ver guarnição, [[casa-do-governador|Casa do Governador]], Orçamento da Corte e ligação com a capital.\n\nVocê recebe um aviso quando uma cidade sua entra no amarelo e outro quando entra no vermelho, além dos avisos do levante (quem se levantou, quem aderiu e por quê, o tamanho da hoste rebelde), do levante esmagado (as cidades voltam) e da independência.",
+    aliases: ["modo revolta", "mapa de revolta", "mapa revolta"],
+    see: ["levante", "guarnicao", "alivio-de-imposto", "casa-do-governador"],
+  },
+  {
+    id: "casa-do-governador",
+    title: "Casa do Governador",
+    category: "reino",
+    summary: "Instituição de Vila ou maior: as cidades a até ~200 km contam a distância a partir dela, não só da capital.",
+    body:
+      "Uma **Instituição** (nos lotes da cidade, aba Instituição) para Vila ou maior, sem Ideia, de nível único: pedra 80, madeira 40, ferramentas 15 e 150 de obra; gasta um pouco de madeira por mês. Um governador fala pela coroa: a cidade e as vizinhas a até **~200 km** contam a distância de viagem a partir da Casa, quando ela fica mais perto que a capital. Como a distância além do alcance da coroa é o motivo mais comum de [[lealdade|revolta]], uma Casa bem colocada segura uma província inteira longe da capital. A IA também constrói Casas do Governador nas Vilas afastadas.",
+    aliases: ["governador", "casa do governador"],
+  },
+  {
+    id: "levante",
+    title: "Levante e Guerra de Independência",
+    category: "reino",
+    summary: "Cidade 5 anos com revolta acima de 75% se levanta: nação rebelde, hoste rebelde e guerra na hora; vizinhas aderem por motivo.",
+    body:
+      "Uma cidade que passa **5 anos** com [[lealdade|revolta]] acima de 75% (ícone vermelho na placa) **se levanta**. Não há sorteio: o aviso **Levante iminente** chega antes, com o tempo que falta. A capital nunca se levanta.\n\n**O levante:** nasce uma **nação rebelde** com a bandeira dela e uma **hoste rebelde** com **5% a 20% do povo** da cidade (mais gente quanto mais alta a revolta; uma [[guarnicao|guarnição]] na cidade a encolhe). Na hora começa uma **Guerra de Independência** contra o reino; ela ignora tréguas.\n\n**Adesão (por motivo):** cidades vizinhas do mesmo reino **aderem** quando têm revolta de 60% ou mais (50% se forem da mesma gente dos rebeldes), ficam a até **~160 km** de uma cidade levantada (a adesão se encadeia) e **não têm guarnição**. O aviso diz quem se levantou, quem aderiu e **por quê**, e o tamanho da hoste rebelde.\n\n**Fim:** se as hostes rebeldes são destruídas e a coroa **ocupa ou cerca** as cidades levantadas, o levante é **esmagado**: as cidades voltam ao reino e ficam **calmas por 20 anos**. Se o levante resiste (paz assinada, ou a coroa desiste depois de **5 anos** de guerra), ficam independentes **só as cidades levantadas** (a de origem e as que aderiram), com o território delas. Longe de você, sem hostes no mapa, a coroa tenta esmagar o levante uma vez por mês, com chance maior quanto mais gente tiver.\n\n**Como evitar:** [[guarnicao|guarnição]], [[casa-do-governador|Casa do Governador]], [[orcamento|orçamento da Corte]], [[alivio-de-imposto|alívio de imposto]] e [[rotas-da-coroa|Rotas da Coroa]] até a capital. Veja o [[mapa-revolta|mapa Revolta]].",
+    aliases: ["levante", "levantes", "guerra de independência", "independência", "rebeldes", "adesão", "nação rebelde"],
+  },
+  {
+    id: "guarnicao",
+    title: "Guarnição",
+    category: "reino",
+    summary: "Uma hoste sua parada na cidade baixa a revolta, impede a adesão a um levante e encolhe a hoste rebelde.",
+    body:
+      "Uma [[exercito|hoste]] de soldados sua **parada** a até ~22 km de uma cidade sua (sem rota, fora de batalha) é a **guarnição** dela. Ela baixa a [[lealdade|revolta]] (mais homens, mais efeito, até um teto), impede que a cidade **adira** a um [[levante]] e, se a própria cidade se levantar, deixa a hoste rebelde menor.\n\nA faixa **Revolta** do cartão da cidade mostra quantos homens guarnecem a cidade. A IA, em paz, manda uma hoste ociosa para a sua cidade mais inquieta.",
+    aliases: ["guarnição", "guarnicao", "guarnecer"],
+  },
+  {
+    id: "alivio-de-imposto",
+    title: "Alívio de imposto",
+    category: "reino",
+    summary: "Por cidade: paga 40% da capitação e do imposto de produção; menos receita, menos revolta.",
+    body:
+      "No cartão da cidade, na faixa **Revolta**, a chave **Alívio de imposto** vale só para aquela cidade: ela passa a pagar **40%** da capitação e do imposto sobre produção, perde o peso de imposto pesado e ganha calma na [[lealdade|revolta]]. É o remédio rápido para uma cidade no amarelo ou no vermelho, enquanto chegam a [[guarnicao|guarnição]] ou a [[casa-do-governador|Casa do Governador]]. Quando a cidade muda de dono, o alívio se desfaz.\n\nA IA liga o alívio numa cidade com revolta de 66% ou mais e desliga quando ela cai para 40%. Veja [[impostos]].",
+    aliases: ["alivio de imposto", "alívio", "isenção"],
   },
   {
     id: "autoridade",
@@ -535,7 +581,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Entradas e saídas do Tesouro, e o nível de gasto de cada setor do Estado.",
     body:
-      "Mostra todas as entradas e saídas do [[tesouro|Tesouro]] mês a mês. Desde a M5 tem **controles por setor** (0–100%, padrão 60%):\n\n**Exército** e **marinha**: o soldo e a manutenção custam de 0,4× (0%) a 1,4× (100%); abaixo de 30% → barra [[desgaste|vermelha]] (perdas lentas), abaixo de 50% → amarela, a partir de 50% → verde (o padrão de 60% já é verde). A marinha também multiplica a manutenção em madeira das [[frota|frotas]]. **Construção**: ritmo das obras. **Educação**: [[instrucao|Instrução]] e [[pesquisa]]. **Corte**: gastos da corte.",
+      "Mostra todas as entradas e saídas do [[tesouro|Tesouro]] mês a mês. Desde a M5 tem **controles por setor** (0–100%, padrão 60%):\n\n**Exército** e **marinha**: o soldo e a manutenção custam de 0,4× (0%) a 1,4× (100%); abaixo de 30% → barra [[desgaste|vermelha]] (perdas lentas), abaixo de 50% → amarela, a partir de 50% → verde (o padrão de 60% já é verde). A marinha também multiplica a manutenção em madeira das [[frota|frotas]]. **Construção**: ritmo das obras. **Educação**: [[instrucao|Instrução]] e [[pesquisa]]. **Corte**: gastos da corte e o **alcance da coroa**: no padrão (60%) o alcance é o normal; com 100% ele cresce 30%, com 0% encolhe 30%. Alcance maior quer dizer menos [[lealdade|revolta]] nas cidades longe da capital.",
     aliases: ["orçamento", "setores", "soldo"],
   },
   {
@@ -544,7 +590,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Por cabeça, sobre comércio, sobre produção, e uma alíquota por bem (−500% a +500%).",
     body:
-      "Três impostos gerais: **por cabeça** (por [[camadas|camada]]), **sobre comércio** e **sobre produção**. E uma **alíquota por bem**, de −500% a +500%: positiva funciona como imposto sobre a venda; negativa é um **incentivo** pago ao produtor (cortado se o [[tesouro|Tesouro]] estiver no vermelho). Impostos altos derrubam a [[lealdade]].",
+      "Três impostos gerais: **por cabeça** (por [[camadas|camada]]), **sobre comércio** e **sobre produção**. E uma **alíquota por bem**, de −500% a +500%: positiva funciona como imposto sobre a venda; negativa é um **incentivo** pago ao produtor (cortado se o [[tesouro|Tesouro]] estiver no vermelho). Impostos altos derrubam a [[lealdade]] (a capitação pesada aparece como motivo de revolta em cada cidade).\n\n**Alívio de imposto:** no cartão da cidade, na faixa **Revolta**, uma chave liga o alívio só para aquela cidade: ela paga **40%** da capitação e do imposto de produção e a revolta cai. Menos receita, menos revolta. A capital não precisa. A IA liga o alívio quando uma cidade passa de 66% de revolta e desliga abaixo de 40%.",
     aliases: ["imposto", "alíquota", "incentivo"],
   },
   {
@@ -571,7 +617,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Depósitos naturais (minas, florestas, pastos) que a Extração aproveita; algumas minas se esgotam.",
     body:
-      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **60 km** da cidade **e dentro do seu território**: jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Mostrar alcance no mapa** desenha o anel de 60 km, que fica no mapa até você apertar **✕ Fechar** no topo da tela (ou Esc). Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome. Fazenda, Pastagem, Lenhadores e as outras extrações de campo não usam jazida: dependem da [[terra-ao-redor]].",
+      "Uma obra de jazida (mina, salina, haras…) só usa jazidas a até **100 km** da cidade (a sua área de segurança) **e em terra do seu reino** (ocupada na guerra, a terra serve ao ocupante): jazida em terra de ninguém ou na terra de outro povo não vale (se a fronteira recuar, a mina para de render). Cada jazida serve a uma obra só. No cartão da cidade, **Jazidas** lista as próximas com a distância e o motivo de cada uma estar livre ou não, e **Ver área** mostra no mapa o **território da cidade** (lavado de dourado, com contorno), o **círculo de 100 km** da área de segurança e um anel dourado pulsando em cada jazida que é dela; tudo fica no mapa até você apertar **✕ Fechar** no topo da tela (ou Esc). Veja [[territorio-cidade|Território da cidade]]. Jazidas nascem da Terra real (bioma, relevo, rios, costa, latitude) e da [[seed]]: cobre e ferro nas cordilheiras, **estanho raríssimo**, cavalos na estepe, sal, incenso. Algumas só aparecem com Ideias; minas se esgotam. Uma construção de **Extração** precisa de uma jazida no raio da cidade. Passe o mouse num depósito do mapa para ver o nome. Fazenda, Pastagem, Lenhadores e as outras extrações de campo não usam jazida: dependem da [[terra-ao-redor]].",
     aliases: ["jazida", "jazidas", "depósito", "depósitos", "recurso"],
   },
   {
@@ -580,8 +626,17 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Quanto da terra em volta da cidade serve a cada Extração de campo, em %; 0% recusa a obra.",
     body:
-      "Cada cidade lê a terra num raio em volta dela (cerca de **30 km × √(estágio + 1)**: maior quando a cidade cresce) e ganha sete potenciais: **Campos** (Fazenda, Linhal), **Pasto** (Pastagem), **Pomar** (Pomar), **Pesca** (Pesqueiro; 100% com costa a até 15 km, senão pelo tamanho dos rios), **Mata** (Lenhadores: floresta inteira, pântano meio, bosque e cerrado nas terras úmidas, e um pouco de **mata ciliar** — palmeiras, acácias, sicômoros — nos grandes rios), **Rocha** (Pedreira: morros e montanhas; **rocha do deserto** — calcário, arenito, hamada; **escarpas e vales encaixados**, como os penhascos do Nilo; pedras de campo em quase toda parte, menos no pântano) e **Barro** (Barreiro: margens de rio e pântano, um pouco nas planícies úmidas).\n\nA terra segue a Terra real: o **Nilo** tem pedra boa e pouca madeira (o Egito importava cedro), a **Mesopotâmia** e os deltas têm barro de sobra e pouca pedra (por isso tijolos), mares de areia não têm mata nenhuma.\n\nNo cartão da cidade cada potencial aparece como um chip com o **%**. Um chip **riscado com —** é **0%**: aquela obra é **recusada** ali. Com mais de 0%, o **nível máximo** da obra é o % ÷ 20 arredondado para cima (12% → nível 1; 45% → nível 3; 81% ou mais → nível 5) e a produção sai multiplicada por **% × 1,5** para Campos, Pasto, Pomar e Pesca (12% rende ×0,18; 100% rende ×1,5). Para **Mata, Rocha e Barro** é **0,5 + %** (12% rende ×0,62; 100% rende ×1,5): terra pobre dá **poucos níveis**, não níveis inúteis. Passe o mouse no chip para ver as obras, o nível e o rendimento.\n\nAntes de fundar, o [[colono]] mostra os mesmos chips para o lugar onde está: passe o mouse em **Colonizar** (ou abra o painel da unidade) e veja a terra, o mar e as [[recursos|jazidas]] a até 60 km que a nova Aldeia teria. Mova a hoste e a prévia muda.",
+      "Cada cidade lê a terra num raio em volta dela (cerca de **30 km × √(estágio + 1)**: maior quando a cidade cresce) e ganha sete potenciais: **Campos** (Fazenda, Linhal), **Pasto** (Pastagem), **Pomar** (Pomar), **Pesca** (Pesqueiro; 100% com costa a até 15 km, senão pelo tamanho dos rios), **Mata** (Lenhadores: floresta inteira, pântano meio, bosque e cerrado nas terras úmidas, e um pouco de **mata ciliar** — palmeiras, acácias, sicômoros — nos grandes rios), **Rocha** (Pedreira: morros e montanhas; **rocha do deserto** — calcário, arenito, hamada; **escarpas e vales encaixados**, como os penhascos do Nilo; pedras de campo em quase toda parte, menos no pântano) e **Barro** (Barreiro: margens de rio e pântano, um pouco nas planícies úmidas).\n\nA terra segue a Terra real: o **Nilo** tem pedra boa e pouca madeira (o Egito importava cedro), a **Mesopotâmia** e os deltas têm barro de sobra e pouca pedra (por isso tijolos), mares de areia não têm mata nenhuma.\n\nNo cartão da cidade cada potencial aparece como um chip com o **%**. Um chip **riscado com —** é **0%**: aquela obra é **recusada** ali. Com mais de 0%, o **nível máximo** da obra é o % ÷ 20 arredondado para cima (12% → nível 1; 45% → nível 3; 81% ou mais → nível 5) e a produção sai multiplicada por **% × 1,5** para Campos, Pasto, Pomar e Pesca (12% rende ×0,18; 100% rende ×1,5). Para **Mata, Rocha e Barro** é **0,5 + %** (12% rende ×0,62; 100% rende ×1,5): terra pobre dá **poucos níveis**, não níveis inúteis. Passe o mouse no chip para ver as obras, o nível e o rendimento.\n\nAntes de fundar, o [[colono]] mostra os mesmos chips para o lugar onde está: passe o mouse em **Colonizar** (ou abra o painel da unidade) e veja a terra, o mar e as [[recursos|jazidas]] a até 100 km que a nova Aldeia teria. Mova a hoste e a prévia muda.\n\nA terra ao redor diz **o que** a cidade pode explorar; o [[territorio-cidade|território da cidade]] diz **de quem** é a terra e as jazidas.",
     aliases: ["terra", "potencial", "potenciais", "campos", "pasto", "mata", "rocha", "barro", "pesca"],
+  },
+  {
+    id: "territorio-cidade",
+    title: "Território da cidade",
+    category: "economia",
+    summary: "Cada cidade tem a sua terra, que cresce com a população; o reino é a soma delas. Área de segurança de 100 km.",
+    body:
+      "Toda cidade de um povo assentado (tribo ou acima) tem o **seu território**: as células do reino que são dela. A **borda do reino é a soma dos territórios** das suas cidades; não existe terra do reino sem cidade. Bandos continuam com bordas errantes.\n\n**Crescimento:** o território cresce sobre **terra livre** conforme a **população** da cidade (o raio sobe com a raiz da população). Uma aldeia recém-fundada, com mil pessoas, tem quase só a própria célula; uma Vila de 5 mil, algumas dezenas de km; uma grande cidade, centenas. Em paz ele **nunca toma terra de outro reino**; entre duas cidades suas, a terra fica com a mais próxima.\n\n**Área de segurança de 100 km:** cada cidade tem um raio de 100 km. Toda [[recursos|jazida]] dentro dele **e em terra do seu reino** é dessa cidade; jazida em terra de outro reino nunca é usada.\n\n**Fundar:** nenhuma cidade nova (sua ou da IA) nasce a **menos de 100 km** de outra, nem a menos de ~10 km de uma jazida. Fundar dentro do território de uma cidade sua **divide** a terra: as células mais próximas da nova passam para ela, **menos** as que estão a até 100 km de uma cidade que já existe (a área de segurança protege a terra e as jazidas dela). Em terra de outro reino não se funda.\n\n**No mapa:** no cartão da cidade, **Ver área** mostra o território (dourado, com contorno), o círculo de 100 km e as jazidas que são dela; **✕ Fechar** (ou Esc) apaga. Com um [[colono]] selecionado aparecem os círculos vermelhos onde não se pode fundar e a prévia da divisão. No mapa **Reinos**, de perto, uma linha pontilhada fina separa as terras das suas cidades.\n\n**Guerra:** só se conquistam cidades. Quando uma cidade cai no cerco, ela é ocupada com todo o seu território; a posse definitiva vem na paz com **Ceder o ocupado**.",
+    aliases: ["território da cidade", "territorio da cidade", "área de segurança", "ver área"],
   },
   {
     id: "lotes",
@@ -668,7 +723,7 @@ const HAND: CodexEntry[] = [
     category: "economia",
     summary: "Rotas internas entre as suas feiras: um bem, uma quantidade por mês, de uma feira para outra; frete pago pelo Tesouro.",
     body:
-      "Na aba **Rotas** do [[livro-de-contas|Livro de Contas]] você cria rotas entre as **suas próprias feiras**: escolha o bem, a feira de origem (a lista mostra a sobra de cada uma), o destino e a quantidade por mês (vem sugerida pela sobra). A rota segue o caminho mais barato da [[teia-de-comercio|teia]], não paga [[pedagio|pedágio]] e roda uma vez por mês. Até **12 rotas**.\n\n**Só a sobra viaja:** a origem guarda um mês do próprio uso; o resto pode sair. O [[frete]] sai do [[tesouro|Tesouro]] todo mês (linha **Fretes** do [[orcamento|Orçamento]]): barato perto, caro longe. A prévia mostra o frete antes de criar.\n\n**Por que uma rota para:** **Sem sobra na origem**, **Sem caminho pela teia** (guerra ou ligação perdida), **Tesouro sem dinheiro para o frete**, **Guerra no caminho** ou **Feira desfeita**. A rota volta sozinha quando o motivo some (menos Feira desfeita), e a Crônica avisa quando ela para e quando volta. Você pode **pausar**, **retomar**, mudar a quantidade ou cancelar.\n\nPrecisa de **duas feiras ou mais**: veja em [[feiras]] como uma cidade vira sede de feira. A IA também cria rotas quando uma feira dela tem falta de um bem que outra tem de sobra. No modo de mapa Teia as rotas aparecem em lápis-lazúli com um fio de ouro; paradas ficam esmaecidas.",
+      "Na aba **Rotas** do [[livro-de-contas|Livro de Contas]] você cria rotas entre as **suas próprias feiras**: escolha o bem, a feira de origem (a lista mostra a sobra de cada uma), o destino e a quantidade por mês (vem sugerida pela sobra). A rota segue o caminho mais barato da [[teia-de-comercio|teia]], não paga [[pedagio|pedágio]] e roda uma vez por mês. Até **12 rotas**.\n\n**Só a sobra viaja:** a origem guarda um mês do próprio uso; o resto pode sair. O [[frete]] sai do [[tesouro|Tesouro]] todo mês (linha **Fretes** do [[orcamento|Orçamento]]): barato perto, caro longe. A prévia mostra o frete antes de criar.\n\n**Por que uma rota para:** **Sem sobra na origem**, **Sem caminho pela teia** (guerra ou ligação perdida), **Tesouro sem dinheiro para o frete**, **Guerra no caminho** ou **Feira desfeita**. A rota volta sozinha quando o motivo some (menos Feira desfeita), e a Crônica avisa quando ela para e quando volta. Você pode **pausar**, **retomar**, mudar a quantidade ou cancelar.\n\nPrecisa de **duas feiras ou mais**: veja em [[feiras]] como uma cidade vira sede de feira. A IA também cria rotas quando uma feira dela tem falta de um bem que outra tem de sobra. No modo de mapa Teia as rotas aparecem em lápis-lazúli com um fio de ouro; paradas ficam esmaecidas.\n\n**Ligação com a capital:** uma Rota da Coroa ativa entre a feira de uma cidade e a feira da capital conta como **ligação** (igual a rio ou Veio) e baixa a [[lealdade|revolta]] dessa cidade.",
     aliases: ["rota da coroa", "rotas", "rota interna", "rotas internas"],
   },
   {
@@ -749,7 +804,7 @@ const HAND: CodexEntry[] = [
     title: "Cercos",
     category: "guerra",
     body:
-      "Para tomar uma cidade, cerque-a: as muralhas têm resistência e a guarnição tem comida. A cidade cai por fome, assalto ou surtida fracassada. O prodígio Tremor derruba muralhas.\n\nUma cidade cercada mostra na placa uma **barra vermelha ⚔** com o quanto falta para cair; passe o mouse para ver a muralha, a guarnição e os dias de comida. O cartão do cerco abre quando você clica na hoste que cerca ou em **Ver o cerco** no aviso.\n\n**Conquista:** a cidade que cai fica **ocupada** durante a guerra. Na paz, os termos **Ceder o ocupado** passam para você as cidades **e as terras** que suas hostes ocupam; a paz branca devolve tudo.",
+      "Para tomar uma cidade, cerque-a: as muralhas têm resistência e a guarnição tem comida. A cidade cai por fome, assalto ou surtida fracassada. O prodígio Tremor derruba muralhas.\n\nUma cidade cercada mostra na placa uma **barra vermelha ⚔** com o quanto falta para cair; passe o mouse para ver a muralha, a guarnição e os dias de comida. O cartão do cerco abre quando você clica na hoste que cerca ou em **Ver o cerco** no aviso.\n\n**Conquista: só cidades.** Hostes não tomam terra sozinhas: marchar por um reino não muda nenhuma célula de dono. Quando uma cidade cai, ela fica **ocupada na hora com todo o seu [[territorio-cidade|território]]** (você já usa a terra e as [[recursos|jazidas]] dela). Uma hoste do dono parada sobre a cidade ocupada, sem inimigo por perto, a **liberta**. Na paz, os termos **Ceder o ocupado** passam para você as cidades ocupadas com o território de cada uma; a paz branca devolve tudo.",
     aliases: ["cercos", "muralhas"],
   },
   {
@@ -832,9 +887,9 @@ const HAND: CodexEntry[] = [
     id: "colono",
     title: "Colono",
     category: "unidades",
-    summary: "Tira gente da cidade, come muita comida até fundar uma aldeia com Colonizar.",
+    summary: "Tira gente da cidade, come muita comida até fundar uma aldeia com Colonizar; mostra no mapa onde se pode fundar.",
     body:
-      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está; uma ordem de **Mover** só leva a coluna até lá, e ela **espera** você apertar Colonizar. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). **Antes de fundar**, passe o mouse em **Colonizar** (ou abra o painel da unidade): ele mostra a [[terra-ao-redor]] que a nova Aldeia teria ali, em % por tipo (Campos, Pasto, Mata…; 0% riscado recusa a obra), e as jazidas conhecidas a até 60 km. Se o lugar não serve (água, perto demais de outra cidade, terra alheia), a ordem é recusada com o motivo. Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
+      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está; uma ordem de **Mover** só leva a coluna até lá, e ela **espera** você apertar Colonizar. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). **Antes de fundar**, passe o mouse em **Colonizar** (ou abra o painel da unidade): ele mostra a [[terra-ao-redor]] que a nova Aldeia teria ali, em % por tipo (Campos, Pasto, Mata…; 0% riscado recusa a obra), e as jazidas conhecidas a até 100 km. A aldeia nasce no ponto exato onde o colono está. Se o lugar não serve (água, a menos de 100 km de outra cidade, a menos de ~10 km de uma jazida, terra de outro reino), a ordem é recusada com o motivo.\n\n**Com o colono selecionado**, o mapa mostra: um **círculo dourado de 100 km** em volta dele (a área de segurança que a cidade teria; fica **vermelho** quando ali não se pode fundar), **círculos vermelhos de 100 km** em volta de todas as cidades, de qualquer reino (dentro deles não se funda) e a **prévia do território**: as células que a cidade nova ganharia em dourado e, contornadas em vermelho, as suas cidades que perderiam terra. O quadro **Prévia da fundação** diz quem perde terra e se alguma perde jazida (anel vermelho no mapa). Passe o mouse pelo mapa e a dica ao lado do cursor diz se ali se pode fundar e, se não, por quê. Veja [[territorio-cidade|Território da cidade]]. Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
     aliases: ["colonizar", "colonos", "colonização"],
   },
   {
@@ -842,7 +897,7 @@ const HAND: CodexEntry[] = [
     title: "Explorador",
     category: "unidades",
     body:
-      "Rápido e de olhar longo: revela o [[nevoa|mar de nuvens]] cerca de 3× mais longe que as outras unidades. Também sofre [[desgaste]]: longe das suas cidades perde homens, e esse é o limite natural de até onde chega a pé. Num [[barco-remo|Barco a Remo]] ele explora a costa.\n\n**Explorar sozinhos:** o botão **Explorar** na barra da unidade deixa os batedores escolherem o próximo destino por conta própria, preferindo terra livre e povos que você ainda não conhece. Quando ficam desfalcados (menos da metade dos homens) voltam para casa e param. Toque de novo para retomar o comando. Os reinos e chefias da IA também mandam exploradores de tempos em tempos.",
+      "Rápido e de olhar longo: revela o [[nevoa|mar de nuvens]] cerca de 3× mais longe que as outras unidades. Também sofre [[desgaste]]: longe das suas cidades perde homens, e esse é o limite natural de até onde chega a pé. Num [[barco-remo|Barco a Remo]] ele explora a costa.\n\n**Explorar sozinhos:** o botão **Explorar** na barra da unidade deixa os batedores escolherem o próximo destino por conta própria, preferindo terra livre e povos que você ainda não conhece. Quando ficam desfalcados (abaixo de 60% dos homens) dão meia-volta no caminho, voltam para casa e param. Toque de novo para retomar o comando. Os reinos e chefias da IA também mandam exploradores de tempos em tempos.",
     aliases: ["exploradores", "exploração"],
   },
   {
@@ -869,7 +924,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Não se entra em território alheio sem fronteiras abertas, aliança ou guerra.",
     body:
-      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. Se o destino é livre mas o caminho cruza um reino fechado, a rota **contorna** esse reino por fora; se não houver volta, a ordem é recusada com o aviso **fronteira fechada no caminho**. No mar vale a [[zona-maritima|zona marítima]].\n\n**Bordas fixas:** terra de um povo assentado (tribo, chefia, reino) **não volta a ser de ninguém** e um vizinho só toma células dele **em guerra**; em paz, cada povo só cresce sobre terra livre. Só os bandos errantes têm bordas que vêm e vão.",
+      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. Se o destino é livre mas o caminho cruza um reino fechado, a rota **contorna** esse reino por fora; se não houver volta, a ordem é recusada com o aviso **fronteira fechada no caminho**. No mar vale a [[zona-maritima|zona marítima]].\n\n**Bordas fixas:** a terra de um povo assentado (tribo, chefia, reino) é a soma dos [[territorio-cidade|territórios das suas cidades]]: **não volta a ser de ninguém** e **nunca passa a outro reino por influência**, nem em guerra. Ela só muda de dono junto com uma cidade (conquistada no [[cerco]], cedida na paz, levantada num [[levante]]). Em paz, cada cidade só cresce sobre terra livre. Só os bandos errantes têm bordas que vêm e vão.",
     aliases: ["fronteira fechada", "território"],
   },
 

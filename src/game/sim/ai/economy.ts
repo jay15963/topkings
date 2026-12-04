@@ -265,6 +265,8 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
         break;
       }
     pick.length = 0;
+    // GDD §6f: a far, restless Vila with no Casa do Governador in reach gets one before anything else.
+    if (town.stage >= 2 && !has("casaGovernador") && deps.governorWanted?.(sid)) want("casaGovernador");
     // Basics first (GDD §6c 2026-12-03): wood and stone, then the stone-tool forge they feed (tools gate
     // every level after the first), then clay, where the land allows (refusals fall to the next one).
     for (const key of BASICS) if (!has(key)) want(key);

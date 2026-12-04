@@ -374,6 +374,34 @@ async function run(o: RunOpts): Promise<RunResult> {
       const intents = sim.crown.ai.intents();
       if (extinctLine) console.log(`   lineage extinct: ${extinctLine}`);
       console.log(`   AI: ${intents.size} war intents now · orders logged ${sim.crown.orderLog().length}`);
+      const rs = (cs as { risings?: { risings: number; crushed: number; won: number; hosts: number } }).risings;
+      if (rs) console.log(`   §6f levantes: ${rs.risings} (wars of independence) · rebel hosts ${rs.hosts} · crushed ${rs.crushed} · won ${rs.won}`);
+      const ws = (sim.war as unknown as { engine?: { stats(): { scouts: number; scoutOrdered: number; scoutGone: number; scoutHome: number; scoutLost: number } } }).engine?.stats();
+      const wp = (sim.war as unknown as { engine?: { prof: { kindWork: number[]; kindPlans: number[]; queuePeak: number; planWork: number; detours: number; detourFails: number; detourWork: number } } }).engine?.prof;
+      if (wp) console.log(`   AI plan queue: work hosts/colonists/scouts ${wp.kindWork.map((w) => Math.round(w / 1000) + "k").join("/")} · plans ${wp.kindPlans.join("/")} · queue peak ${wp.queuePeak} · player detours ${wp.detours} (${wp.detourFails} failed, ${Math.round(wp.detourWork / 1000)}k work)`);
+      if (ws) console.log(`   AI exploradores: ${ws.scouts} in the field now · ${ws.scoutOrdered} ordered · ${ws.scoutGone} gone (${ws.scoutHome} back home, ${ws.scoutLost} lost to attrition, ${ws.scoutGone - ws.scoutHome - ws.scoutLost} other)`);
+      if (process.env.TK_REVOLT_DIAG) {
+        // Mean revolt breakdown of the critical towns (GDD §6f balance diagnostics).
+        const eng = (sim.society as unknown as { engine: { setl: { id: number; alive: boolean; mobile: boolean; lowMonths: number; loyalty: number }[]; revoltView(id: number, day: number): { factors: { key: string; pts: number }[]; isCapital: boolean } | null } }).engine;
+        const acc = new Map<string, number>();
+        let n = 0;
+        let all = 0;
+        const hist = [0, 0, 0, 0, 0];
+        for (const st of eng.setl) {
+          if (!st.alive || st.mobile) continue;
+          const v = eng.revoltView(st.id, sim.day);
+          if (!v || v.isCapital) continue;
+          all++;
+          hist[Math.min(4, Math.floor((100 - st.loyalty) / 20))]++;
+          if (st.lowMonths < 12) continue;
+          n++;
+          for (const f of v.factors) acc.set(f.key, (acc.get(f.key) ?? 0) + f.pts);
+        }
+        const t0 = performance.now();
+        for (let k = 0; k < 20; k++) (eng as unknown as { writeRevolt(d: number): unknown }).writeRevolt(sim.day);
+        console.log(`   revolt layer write: ${((performance.now() - t0) / 20).toFixed(3)} ms`);
+        console.log(`   revolt diag: ${all} towns, revolt hist 0-20-40-60-80: ${hist.join("/")} · critical ${n}: ` + [...acc].map(([k, v]) => `${k} ${(v / Math.max(1, n)).toFixed(1)}`).join(" · "));
+      }
     }
     if (dyn) {
       const b2t = cs.bandToTribeDay >= 0 ? (cs.bandToTribeDay - dyn.foundedDay) / 365 : -1;

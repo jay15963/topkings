@@ -698,7 +698,13 @@ export function ArmyUnits({ bus, store, army: a }: Props & { army: ArmyInfo }) {
           </button>
         ))}
         {colono && (
-          <button type="button" className={styles.actBtn} data-gold onClick={() => void send({ kind: "colonize", armyId: a.id, unitId: colono.id }, "colonists")}>
+          <button
+            type="button"
+            className={styles.actBtn}
+            data-gold={a.foundHere && !a.foundHere.ok ? undefined : true}
+            title={a.foundHere && !a.foundHere.ok ? `Não se pode fundar aqui: ${a.foundHere.text}` : "Fundar uma aldeia exatamente onde a hoste está"}
+            onClick={() => void send({ kind: "colonize", armyId: a.id, unitId: colono.id }, "colonists")}
+          >
             Colonizar aqui {colono.coastal === undefined ? "" : colono.coastal ? "· com mar" : "· sem mar"}
           </button>
         )}

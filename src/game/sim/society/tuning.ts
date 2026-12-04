@@ -107,7 +107,7 @@ export function eraFactor(yearAS: number): number {
   return 0.32 + 0.78 * (t < 0 ? 0 : t > 1 ? 1 : t) + (yearAS < 1000 ? 0.0002 * (1000 - yearAS) : 0);
 }
 /** Rural people per owned cell per unit fertility (part of polity pop, not of settlements). */
-export const RURAL_PEOPLE = 3500;
+export const RURAL_PEOPLE = 14000;
 /** Settlement stage thresholds with downgrade hysteresis. */
 export const STAGE_DOWN_FACTOR = 0.8;
 
@@ -120,7 +120,7 @@ export const FOUND_POP = 220;
 export const FOUND_SHARE = 0.12;
 export const FOUND_MIN_SOURCE_POP = 1200;
 /** Distance of a daughter village from its mother, km. */
-export const FOUND_KM: readonly [number, number] = [70, 140];
+export const FOUND_KM: readonly [number, number] = [105, 175];
 /** Population at which a settlement buds at the base rate. */
 export const FOUND_POP_REF = 3000;
 export const FOUND_MIN_FERT = 0.14;
@@ -162,7 +162,7 @@ export const KINGDOM_LEGITIMACY = 45;
 // ---- Loyalty (GDD §4 "Lealdade") ----
 export const LOYALTY_LOW = 25;
 export const LOYALTY_LOW_MONTHS = 60;
-export const LOYALTY_EQ_BASE = 60;
+export const LOYALTY_EQ_BASE = 75; // 60 → 75 (2026-12-04): a calm town sits near 25–35% revolt, not ~48% (green = calm)
 export const LOYALTY_EQ_GAIN = 12;
 export const LOYALTY_RATE = 0.05;
 export const CULTURE_LOYALTY_WEIGHT = 2;
@@ -182,6 +182,45 @@ export const STAGE_MIN_YEARS = 25;
 export const UNREST_REANNOUNCE_YEARS = 40;
 /** Months of low loyalty before the prenúncio (fermenting) is announced. */
 export const UNREST_NOTICE_MONTHS = 24;
+// ---- Revolta (GDD §6f): per-city revolt %, the deterministic uprising and the administration tools ----
+/** Revolt % (= 100 − loyalty) of the yellow "risco" plate icon / of the red "levante iminente" one. */
+export const REVOLT_RISK = 55;
+export const REVOLT_CRIT = 100 - LOYALTY_LOW;
+/** Months a town stays critical (loyalty < LOYALTY_LOW, lowMonths) before it rises. */
+export const RISE_MONTHS = 60;
+/** Neighbours join a rising at this revolt % or more (same culture as the rebels: JOIN_REVOLT_KIN). */
+export const JOIN_REVOLT = 60;
+export const JOIN_REVOLT_KIN = 50;
+/** …within this many km of a risen town, and with no own garrison standing in them. */
+export const JOIN_KM = 160;
+/** Rebel host: this share of the risen towns' people (5 % at the critical line → 20 % at full revolt). */
+export const RISING_HOST_MIN = 0.05;
+export const RISING_HOST_MAX = 0.2;
+export const RISING_HOST_MIN_MEN = 150;
+export const RISING_HOST_MAX_MEN = 24000;
+/** A failed rising leaves its towns calm (loyalty ≥ CALM_LOYALTY, no critical months) this long. */
+export const CALM_YEARS = 20;
+export const CALM_LOYALTY = 65;
+/** Abstract (far) war of independence: monthly chance base of the crown crushing the rising. */
+export const RISING_CRUSH_CHANCE = 0.035;
+/** Orçamento da Corte → crown reach multiplier: level 0 (red) … BUDGET_DEFAULT (1.0) … 1 (generous). */
+export const COURT_REACH_MIN = 0.7;
+export const COURT_REACH_MAX = 1.3;
+/** Casa do Governador: towns within this many km measure their distance from it. */
+export const GOVERNOR_KM = 200;
+/** Garrison: own soldier host standing (no route, no battle) within this many km of the town. */
+export const GARRISON_KM = 22;
+/** Garrison term (loyalty equation units): + GARRISON_BASE + men/1000 × GARRISON_PER_1000, capped. */
+export const GARRISON_BASE = 0.4;
+export const GARRISON_PER_1000 = 0.4;
+export const GARRISON_MAX = 2;
+/** Alívio de imposto: loyalty equation bonus (× LOYALTY_EQ_GAIN points); the tax share is economy/types TAX_RELIEF_MUL. */
+export const RELIEF_LOYALTY = 1;
+/** AI: relief on at this revolt %, off again at or below RELIEF_AI_OFF. */
+export const RELIEF_AI_ON = 66;
+export const RELIEF_AI_OFF = 40;
+/** Crown route linking the town's Feira to the capital's: counts as a river/Veio link. */
+export const ROUTE_LINK_LOYALTY = 1;
 /** Founding stops at capacity × this. */
 export const FOUND_CAPACITY_SLACK = 1.15;
 

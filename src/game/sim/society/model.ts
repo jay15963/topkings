@@ -54,6 +54,18 @@ export interface Settlement {
   alive: boolean;
   /** Lineage of the polity that founded it (Legado "Memória"). */
   foundLineage: number;
+  // ---- GDD §6f Revolta (optional: absent in saves from before it) ----
+  /** Day until which the town stays calm after a crushed rising (loyalty floor, no critical months). */
+  calmUntil?: number;
+  /** Alívio de imposto ordered by its crown (cleared when the town changes hands). */
+  relief?: boolean;
+  /**
+   * Loyalty pushes by cause (view breakdown only): [0..2] this month's sums of standard of living +
+   * institutions, taxes, everything else (faith, events, sieges…); [3..5] their smoothed monthly values.
+   */
+  push?: number[];
+  /** Rising (levante) the town took part in, while it is unresolved (0 = none). */
+  rising?: number;
 }
 
 export interface Polity {
@@ -124,6 +136,8 @@ export interface Polity {
   events: number[];
   daughters: number[];
   info: PolityInfo;
+  /** GDD §6f: the rising (levante) this rebel realm was born of (0/absent = none). */
+  risingOf?: number;
 }
 
 export interface Culture {

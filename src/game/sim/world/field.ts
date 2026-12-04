@@ -86,8 +86,16 @@ export interface InfluenceFieldImpl extends InfluenceField {
    * no one for lack of support (settled peoples; bands keep the old decay as they roam);
    * `mayFlip(owner, challenger)` false → a stronger neighbour cannot take the cell (only at war).
    * Unset = the old fully dynamic field (selftests).
+   * City territories (GDD §6f): `mayClaim(polity)` false → that polity never takes unowned land by
+   * influence (settled peoples grow only through their cities' territories, assigned by the society).
    */
-  setBorderRules(sticky: ((owner: PolityId) => boolean) | null, mayFlip: ((owner: PolityId, challenger: PolityId) => boolean) | null): void;
+  setBorderRules(
+    sticky: ((owner: PolityId) => boolean) | null,
+    mayFlip: ((owner: PolityId, challenger: PolityId) => boolean) | null,
+    mayClaim?: ((polity: PolityId) => boolean) | null,
+  ): void;
+  /** Cells become unowned at once (a city's territory released). Journaled like any owner change. */
+  unassign(cells: ArrayLike<number>, count: number): void;
   /** Optional override of a polity's authority reach in travel days (else inferred from its emitters). */
   setReach(polity: PolityId, days: number): void;
   /** Cells processed in the last step (perf/diagnostics). */
@@ -167,6 +175,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
   const T_flipRatio = T.flipRatio;
   let stickyFn: ((owner: PolityId) => boolean) | null = null;
   let mayFlipFn: ((owner: PolityId, challenger: PolityId) => boolean) | null = null;
+  let mayClaimFn: ((polity: PolityId) => boolean) | null = null;
   const T_flipTicks = T.flipTicks;
   const T_flipTicksCore = T.flipTicksCore;
   const T_flipTicksFrontier = T.flipTicksFrontier;
@@ -300,10 +309,13 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
   const ownMark = new Uint8Array(N);
   let ownList = new Int32Array(4096);
   let ownCount = 0;
+  /** View helper: bumps on every owner change (and on load); never read by the sim. */
+  let ownerRev = 0;
 
   const setOwner = (c: number, p: number, bits: number) => {
     const from = owner[c];
     if (from === p) return;
+    ownerRev++;
     if (!ownMark[c]) {
       ownMark[c] = 1;
       if (ownCount === ownList.length) ownList = growI32(ownList);
@@ -710,10 +722,10 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       // Unowned: infl holds the claim progress of challenger `chal` (it sets the front speed:
       // ~(cost + claimMin) / grow ticks per cell — plains 1–2 years, mountains 15–20).
       nBonus = 0;
-      if (ep && ep === bestOtherId) {
+      if (ep && ep === bestOtherId && (!mayClaimFn || mayClaimFn(ep))) {
         nOwner = ep;
         nInfl = emitPow[c];
-      } else if (bestOtherId && bestOther >= T_claimMin) {
+      } else if (bestOtherId && bestOther >= T_claimMin && (!mayClaimFn || mayClaimFn(bestOtherId))) {
         const prog = (chal[c] === bestOtherId ? nInfl : 0) + grow[c];
         if (prog >= kc + T_claimMin) {
           nOwner = bestOtherId;
@@ -834,6 +846,21 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       chalCnt[cell] = 0;
       refreshFlags(cell, false);
       activateAround(cell);
+    }
+  };
+
+  const unassign = (cells: ArrayLike<number>, count: number) => {
+    for (let i = 0; i < count; i++) {
+      const c = cells[i];
+      if (c < 0 || c >= N || !owner[c]) continue;
+      setOwner(c, 0, FIELD_FLAG.flipped | FIELD_FLAG.transfer);
+      infl[c] = 0;
+      bonus[c] = 0;
+      ctrl[c] = 0;
+      chal[c] = 0;
+      chalCnt[c] = 0;
+      refreshFlags(c, false);
+      activateAround(c);
     }
   };
 
@@ -1160,6 +1187,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       for (let i = 0; i < k; i++) {
         const c = cells[i];
         owner[c] = o[i];
+        ownerRev++;
         infl[c] = fi[i];
         bonus[c] = fb[i];
         ctrl[c] = o[i] ? fi[i] + fb[i] : 0;
@@ -1297,10 +1325,12 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       polCount = 0;
       return sink;
     },
-    setBorderRules: (st, mf) => {
+    setBorderRules: (st, mf, mc) => {
       stickyFn = st;
       mayFlipFn = mf;
+      mayClaimFn = mc ?? null;
     },
+    unassign,
     setReach: (p, days) => {
       if (p > 0 && p <= MAX_POLITY_ID) polReach[p] = days > 0 ? days : 0;
     },
@@ -1321,6 +1351,7 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
     checksum,
     checksumRange,
     writeTexture,
+    ownerRev: () => ownerRev,
     drainOwnerChanges: (fn) => {
       const n = ownCount;
       ownCount = 0;

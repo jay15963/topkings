@@ -535,6 +535,8 @@ export class NavyAi {
         if (b?.settlementAt(c)) continue;
         const fe = grid.fertility[c];
         if (fe <= bestF) continue;
+        // GDD §6f: 100 km from every town and off the resource nodes.
+        if (b?.checkFound && !b.checkFound(p.id, cellLon(c), cellLat(c)).ok) continue;
         if (!this.overseas(port.lon, port.lat, cellLon(c), cellLat(c))) continue;
         bestF = fe;
         best = c;

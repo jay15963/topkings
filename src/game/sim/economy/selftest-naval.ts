@@ -25,7 +25,7 @@ console.log("selftest-naval");
 // ---- catalog
 const est = buildingByKey("estaleiro");
 check(!!est && est.kind === "instituicao" && est.coastal === true && est.idea === "barcoRemo", "Estaleiro: Instituição costeira, exige Barco a Remo");
-check(!!est && est.id === BUILDINGS.length - 1 && BUILDINGS.findIndex((b) => b.key === "porto") === est.id - 2, `Estaleiro anexado no fim (id ${est?.id}): ids antigos não mudam`);
+check(!!est && est.id === 32 && BUILDINGS.findIndex((b) => b.key === "porto") === est.id - 2, `Estaleiro anexado no fim (id ${est?.id}): ids antigos não mudam`);
 const remo = 1 << bit("barcoRemo");
 const gale = remo | (1 << bit("gale"));
 const vela = gale | (1 << bit("vela"));

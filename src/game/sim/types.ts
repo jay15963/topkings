@@ -811,8 +811,9 @@ export const FIELD_FLAG = {
 /** Map modes (GDD §2 keyboard M; HUD toggle). */
 // M4 (render-econ): + recursos / feiras / prosperidade / instrucao (render/economy)
 // M5 Teia (docs/M5-TEIA-SPEC.md §11): + teia (the web of Feiras, tolls and Rotas da Coroa)
-export type MapMode = "reinos" | "culturas" | "lume" | "fe" | "recursos" | "feiras" | "teia" | "prosperidade" | "instrucao";
-export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe", "recursos", "feiras", "teia", "prosperidade", "instrucao"];
+// GDD §6f: + revolta (every city territory painted green → red by its revolt %, render/territory)
+export type MapMode = "reinos" | "culturas" | "lume" | "fe" | "recursos" | "feiras" | "teia" | "prosperidade" | "instrucao" | "revolta";
+export const MAP_MODES: readonly MapMode[] = ["reinos", "culturas", "lume", "fe", "recursos", "feiras", "teia", "prosperidade", "instrucao", "revolta"];
 export const MAP_MODE_LABEL: Record<MapMode, string> = {
   reinos: "Reinos",
   culturas: "Culturas",
@@ -823,6 +824,7 @@ export const MAP_MODE_LABEL: Record<MapMode, string> = {
   teia: "Teia",
   prosperidade: "Prosperidade",
   instrucao: "Instrução",
+  revolta: "Revolta",
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -950,6 +952,23 @@ export interface SimSnapshot {
   peaceOffers?: PeaceOffer[];
   /** Occupier polity per cell, Uint16 SIM_W×SIM_H (transferred, pooled) — null = unchanged. */
   occupation?: Uint16Array | null;
+  /**
+   * GDD §6f city territories: the town (settlement id) owning each cell, Int32 SIM_W×SIM_H (0 = no
+   * town: unowned, band or stale) — null/absent = unchanged since the previous send. Sent when a
+   * territory changed, at most every CITY_LAYER_MIN_DAYS sim days (the first snapshot always).
+   */
+  cityTerritory?: Int32Array | null;
+  /** Cells per town (parallel arrays, ascending id), sent with cityTerritory. */
+  cityTerritoryCells?: { ids: number[]; cells: number[] } | null;
+  /** Revision of the city layer that was sent (changes with every territory change). */
+  cityTerritoryRev?: number;
+  /**
+   * GDD §6f Revolta: every settled town's revolt %, REVOLT_FLAG bits and critical months (plate icons,
+   * "Revolta" map mode). Null/absent = unchanged since the previous send (keep the last one); sent
+   * after each monthly pass, a rising or a relief order (at most every REVOLT_LAYER_MIN_DAYS, the first
+   * snapshot always). Structured-cloned, never pooled.
+   */
+  cityRevolt?: import("./society/revolt").CityRevoltBlock | null;
   /** The player's realm economy (null before a dynasty). */
   realm?: RealmEconomy | null;
   /** The player's dynasty (null = M1 spectator mode / not chosen). */
@@ -1011,7 +1030,16 @@ export type SimQuery =
   /** Economy of any realm (civ card). */
   | { kind: "realm"; id: PolityId }
   /** Every player order so far (replay export, dev). */
-  | { kind: "orderLog" };
+  | { kind: "orderLog" }
+  /**
+   * GDD §6f, view only: what founding a town of `polityId` at exactly (lon, lat) with `pop` people
+   * (default 1 000) would do — allowed + reason, its cells, own towns losing cells / nodes.
+   */
+  | { kind: "foundPreview"; polityId: PolityId; lon: number; lat: number; pop?: number }
+  /** GDD §6f, view only ("Ver área"): a town's cells, safety radius and the nodes that serve it. */
+  | { kind: "cityArea"; settlementId: SettlementId }
+  /** GDD §6f: the open city's revolt % with every cause and its weight (view only). */
+  | { kind: "revolt"; settlementId: SettlementId };
 
 /** What is at a map point (tap → civ card / follow a band). */
 export interface SimHit {
@@ -1067,7 +1095,10 @@ export type SimQueryResult =
   | { kind: "timelapse"; frames: import("@/ui/hud/silence/timelapse").TimelapseFrame[] }
   | { kind: "route"; plan: RoutePlan }
   | { kind: "realm"; economy: RealmEconomy | null }
-  | { kind: "orderLog"; log: OrderRecord[] };
+  | { kind: "orderLog"; log: OrderRecord[] }
+  | { kind: "foundPreview"; preview: import("./society/territory").FoundPreview | null }
+  | { kind: "cityArea"; area: import("./society/territory").CityAreaView | null }
+  | { kind: "revolt"; view: import("./society/revolt").RevoltView | null };
 
 // =============================================================================================
 // Worker-internal contracts: sim-world ↔ sim-society (docs/M1-SPEC.md §2.6). Same TS in the
@@ -1143,6 +1174,10 @@ export interface InfluenceField {
   assign(cells: ArrayLike<number>, count: number, polity: PolityId, ctrl?: number): void;
   /** Polity died: its cells become unowned (ctrl decays naturally). */
   release(polity: PolityId): void;
+  /** GDD §6f: these cells become unowned at once (a city's territory released; journaled as flips). */
+  unassign?(cells: ArrayLike<number>, count: number): void;
+  /** View helper: a counter that changes whenever any cell's owner changes (caches of owner scans). */
+  ownerRev?(): number;
   /**
    * Cells of `polity` reachable from `seed` within `maxDays` of travel (the "bacia" of a settlement).
    * Writes into outCells, returns the count.
@@ -1166,6 +1201,18 @@ export interface InfluenceField {
    * it in the next texture write (instead of waiting for the 1/8 rolling stripe). Optional until sim-crown adds it.
    */
   touch?(cell: number): void;
+}
+
+/** GDD §6f: the society's city-territory accessors used by the snapshot writer and queries. */
+export interface SocietyTerritoryApi {
+  /** Bumps whenever any town's cells change (snapshot resend key). */
+  rev(): number;
+  /** Clean copy of the town-per-cell plane into `out` (SIM_CELLS) + cells per town (ascending id). */
+  writeLayer(out: Int32Array): { ids: number[]; cells: number[] };
+  foundPreview(polity: PolityId, lon: number, lat: number, pop: number): import("./society/territory").FoundPreview;
+  /** The founding rules only (cheap): allowed + reason. */
+  check(polity: PolityId, lon: number, lat: number): import("./society/territory").FoundCheck;
+  cityArea(id: SettlementId): import("./society/territory").CityAreaView | null;
 }
 
 /** What sim-world gives sim-society. */
@@ -1202,6 +1249,14 @@ export interface SocietyApi {
   checksum(h: number): number;
   /** True once the Silêncio day has been processed. */
   readonly ended: boolean;
+  /** GDD §6f city territories (absent in stub societies). View-side accessors; never mutate. */
+  readonly territory?: SocietyTerritoryApi;
+  /** GDD §6f Revolta: snapshot layer and the tooltip query. */
+  readonly revolt?: {
+    rev(): number;
+    write(day: number): import("./society/revolt").CityRevoltBlock;
+    view(id: SettlementId, day: number): import("./society/revolt").RevoltView | null;
+  };
 
   // ---- read side (snapshot writer, queries, fog) ----
   polities(): PolityInfo[];

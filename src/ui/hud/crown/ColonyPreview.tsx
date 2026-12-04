@@ -3,7 +3,7 @@
 /**
  * Colonizar preview (GDD §6c): before founding, the land the new Aldeia would get where the colono
  * stands — the same "Terra ao redor" chips as the city card (from ArmyInfo.areaHere, computed in the
- * worker for the player's colonist hosts only), sea access and the known deposits within 60 km.
+ * worker for the player's colonist hosts only), sea access and the known deposits within DEPOSIT_REACH_KM (100 km, GDD §6f).
  */
 import type { Bus } from "@/game/core/bus";
 import type { ArmyInfo } from "@/game/sim/types";
@@ -12,6 +12,7 @@ import AreaChips from "../economy/AreaChips";
 import GoodIcon from "../economy/GoodIcon";
 import { attachEcon } from "../economy/econStore";
 import { GOODS_UI } from "../economy/meta";
+import { getFoundOverlay } from "@/game/render/territory/store";
 import styles from "../economy/Economy.module.css";
 
 function kmBetween(lon1: number, lat1: number, lon2: number, lat2: number): number {
@@ -33,16 +34,30 @@ function depositsAround(bus: Bus, lon: number, lat: number): { id: number; good:
   return out.sort((a, b) => a.km - b.km);
 }
 
+/** " X perde N células (e a jazida de Y)." from the territory preview of this colonist, if any. */
+function lossText(armyId: number): string {
+  const f = getFoundOverlay();
+  if (!f || f.armyId !== armyId || !f.losers.length) return "";
+  const n = f.losers.length;
+  const lost = f.nodes.filter((x) => x.tone === "lost").length;
+  return ` ${n === 1 ? "Uma cidade sua perde" : `${n} cidades suas perdem`} terra${lost ? ` e ${lost === 1 ? "uma jazida" : `${lost} jazidas`}` : ""} (veja a prévia no mapa).`;
+}
+
 export default function ColonyPreview({ bus, army: a, coastal }: { bus: Bus; army: ArmyInfo; coastal?: boolean }) {
   const deps = depositsAround(bus, a.lon, a.lat);
   return (
     <div className={styles.colonyPreview}>
+      {a.foundHere && !a.foundHere.ok ? (
+        <span className={styles.colonyRefuse}>✕ Não se pode fundar aqui: {a.foundHere.text}</span>
+      ) : a.foundHere ? (
+        <span className={styles.colonyOk}>◈ Pode fundar aqui.{lossText(a.id)}</span>
+      ) : null}
       <span className={styles.colonyHead}>Terra ao redor da nova Aldeia</span>
       {a.areaHere ? <AreaChips values={a.areaHere} compact /> : <small className={styles.muted}>Calculando a terra daqui…</small>}
       <small className={styles.muted}>
         {coastal === undefined ? "" : coastal ? "Com mar: poderá ter Porto. " : "Sem mar. "}
         {deps.length
-          ? `Jazidas conhecidas até ${DEPOSIT_REACH_KM} km (só valem dentro do seu território):`
+          ? `Jazidas conhecidas até ${DEPOSIT_REACH_KM} km (só valem em terra do seu reino):`
           : `Nenhuma jazida conhecida até ${DEPOSIT_REACH_KM} km.`}
       </small>
       {deps.length > 0 && (

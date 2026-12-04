@@ -550,10 +550,17 @@ const SOCIETY_SKIP = new Set([
   "arrFront",
   "arrPick",
   "arrPickK",
+  "terr",
+  "terrFix",
+  "revoltHooks",
+  "govSeats",
+  "termScratch",
+  "garrMonth",
+  "revoltTop",
 ]);
 
 /** Large SIM_CELLS planes: written raw and read into the existing arrays. */
-const SOCIETY_PLANES = new Set(["cultureField", "occ", "polCulture", "polFrag"]);
+const SOCIETY_PLANES = new Set(["cultureField", "occ", "polCulture", "polFrag", "cityOf"]);
 
 export const SOCIETY_CODEC_VERSION = 2;
 

@@ -40,6 +40,46 @@
   filter: brightness(1.12);
   transform: translateY(-1px);
 }
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: rgba(241, 227, 198, 0.78);
+  white-space: nowrap;
+}
+.legend i {
+  display: inline-block;
+  margin-left: 6px;
+}
+.swTerr {
+  width: 14px;
+  height: 10px;
+  border-radius: 3px;
+  background: rgba(255, 204, 97, 0.38);
+  border: 1.5px solid #e9b65a;
+}
+.swRing {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.6px dashed #f4d27a;
+  animation: spin 6s linear infinite;
+}
+.swNode {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.6px solid #ffd77f;
+  box-shadow: 0 0 6px rgba(255, 215, 127, 0.8);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@media (max-width: 760px) {
+  .legend { display: none; }
+}
 @keyframes chipIn {
   from { opacity: 0; transform: translate(-50%, -6px); }
   to { opacity: 1; transform: translate(-50%, 0); }

@@ -10,6 +10,8 @@
 import type { ChronicleEvent, PolityId, PolityStage, SettlementId, SettlementView, SocietyBridge, TransferFx } from "../types";
 import type { SocietyEngine } from "./engine";
 import type { Polity, Settlement } from "./model";
+import type { NodeProbe } from "./territory";
+import type { RevoltHooks, RevoltView, RisingRec } from "./revolt";
 
 /** Basin of a transferred settlement: cells of the old owner within this many travel days. */
 const TRANSFER_BASIN_DAYS = 3;
@@ -54,6 +56,23 @@ export interface WarBridge extends SocietyBridge {
   promoteToTribe(polity: PolityId, day: number): boolean;
   /** M5 Passada B (create-civ): apply "Criar civilização" names, hue and flag to the player's realm. */
   applyCustomCiv(polity: PolityId, civ: Parameters<SocietyEngine["applyCustomCiv"]>[1]): boolean;
+  /** GDD §6f: resource nodes for the founding rules (installed by the economy wiring). */
+  setNodeProbe(probe: NodeProbe | null): void;
+  // ---- GDD §6f Revolta ----
+  /** Merge the administration inputs of the revolt equation (economy, war). */
+  setRevoltHooks(h: Partial<RevoltHooks>): void;
+  /** Alívio de imposto of a town of `polity` (false = not its town). */
+  setTaxRelief(id: SettlementId, polity: PolityId, on: boolean): boolean;
+  /** AI economy: the town wants a Casa do Governador. */
+  governorWanted(id: SettlementId): boolean;
+  /** Risings waiting for their war of independence (empties the queue; fixed order). */
+  drainRisings(): number[];
+  rising(id: number): Readonly<RisingRec> | null;
+  risingAtWar(id: number, warId: number): void;
+  /** Far (abstract) war of independence: the monthly roll of the crown crushing it. */
+  risingRoll(id: number, day: number): boolean;
+  risingResolve(id: number, outcome: "won" | "crushed", day: number): void;
+  revoltView(id: SettlementId, day: number): RevoltView | null;
 }
 
 export function createSocietyBridge(e: SocietyEngine): WarBridge {
@@ -95,10 +114,24 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
       e.transferSettlementTo(id, to, day, withBasin, TRANSFER_BASIN_DAYS, scratch);
     },
     addPop: (id, delta) => e.addSettlementPop(id, delta),
-    addLoyalty: (id, delta) => e.addSettlementLoyalty(id, delta),
+    addLoyalty: (id, delta, cause) => e.addSettlementLoyalty(id, delta, cause),
     addLegitimacy: (polity, delta) => e.addPolityLegitimacy(polity, delta),
     spendLume: (polity, amount) => e.spendPolityLume(polity, amount),
     foundSettlement: (polity, cell, pop, day) => e.foundSettlementAt(polity, cell, pop, day),
+    foundCity: (polity, lon, lat, pop, day, nudge) => e.foundCityAt(polity, lon, lat, pop, day, !!nudge),
+    checkFound: (polity, lon, lat) => e.checkFound(polity, lon, lat),
+    cityAt: (cell) => e.cityAt(cell),
+    territoryCells: (id) => e.territoryCells(id),
+    setNodeProbe: (probe) => e.setNodeProbe(probe),
+    setRevoltHooks: (h) => e.setRevoltHooks(h),
+    setTaxRelief: (id, polity, on) => e.setTaxRelief(id, polity, on),
+    governorWanted: (id) => e.governorWanted(id),
+    drainRisings: () => e.drainRisings(),
+    rising: (id) => e.risingRec(id),
+    risingAtWar: (id, warId) => e.risingAtWar(id, warId),
+    risingRoll: (id, day) => e.risingRoll(id, day),
+    risingResolve: (id, outcome, day) => e.risingResolve(id, outcome, day),
+    revoltView: (id, day) => e.revoltView(id, day),
     setCampTarget: (id, lon, lat) => e.setCampTarget(id, lon, lat),
     setPlayerControlled: (polity, on) => e.setPlayerControlled(polity, on),
     // M5 Passada B (create-civ): custom realm name / people / colour / flag at the ceremony.

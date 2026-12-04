@@ -4,7 +4,9 @@
  * glued to the map canvas that carries the UI symbols drawn ON the map in screen px (they never scale
  * with the zoom, like the strength plates):
  *  - city nameplates: flag + name + population (parchment; red at war with the player, blue for allies,
- *    a gold filet on the player's own cities, a small crown on capitals);
+ *    a gold filet on the player's own cities, a small crown on capitals), the siege bar and the GDD §6f
+ *    revolt medallion (yellow risk, red pulsing imminent rising, rebel banner when risen; % chip in the
+ *    Revolta map mode);
  *  - army badges: the realm flag beside the host, a small attrition bar (red loses men, yellow holds,
  *    green heals the wounded), a pulsing reason medallion when attriting (hover: the reason), and the
  *    land / sea medallion over colonists (will the village reach the sea?);
@@ -35,6 +37,17 @@ export interface CityPlate {
   size: 0 | 1 | 2;
   /** Under siege: 0..1 toward the fall, with the tooltip text; absent when not besieged. */
   siege?: { p: number; text: string };
+  /** GDD §6f revolt medallion (risk / imminent / risen) or, in the Revolta map mode, the % chip. */
+  revolt?: PlateRevolt;
+}
+
+/** A plate's revolt mark: tier, revolt % and the tooltip lines (joined with " | "). */
+export interface PlateRevolt {
+  tier: "calm" | "warn" | "crit" | "risen";
+  pct: number;
+  text: string;
+  /** Show the % chip (Revolta map mode). */
+  chip: boolean;
 }
 
 export interface ArmyBadge {
@@ -97,6 +110,25 @@ const CSS = `
  font-size:11px;line-height:15px;font-weight:700;letter-spacing:.02em}
 .tkmo-city.s1{font-size:12px;line-height:16px}.tkmo-city.s2{font-size:13.5px;line-height:18px;padding:2px 8px 2px 4px}
 .tkmo-siege{display:flex;align-items:center;gap:3px;margin-left:2px}.tkmo-siege::before{content:"⚔";font-size:11px;color:#ffd9c9;text-shadow:0 1px 2px rgba(0,0,0,.8)}.tkmo-siege .tkmo-bar{width:34px;height:6px}
+.tkmo-rv{position:relative;pointer-events:auto;cursor:help;flex:none;display:grid;place-items:center;width:15px;height:15px;margin:0 -2px 0 1px;border-radius:50%;
+ box-shadow:0 0 0 1px rgba(40,20,6,.85),0 1px 3px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.45)}
+.tkmo-rv svg{width:10px;height:10px;filter:none}
+.tkmo-rv.warn{background:radial-gradient(circle at 35% 30%,#fff0a8,#e0a21c 62%,#9a6508)}
+.tkmo-rv.crit{background:radial-gradient(circle at 35% 30%,#ffb08e,#d2301c 60%,#7a0f08);animation:tkmo-rvp 1.25s ease-in-out infinite}
+.tkmo-rv.crit::after{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid rgba(255,90,50,.75);animation:tkmo-rvr 1.25s ease-out infinite;pointer-events:none}
+.tkmo-rv.risen{border-radius:3px 3px 8px 8px;background:linear-gradient(#5a1410,#2a0605);box-shadow:0 0 0 1px #ffb36a,0 1px 3px rgba(0,0,0,.6);animation:tkmo-flag 2.2s ease-in-out infinite;transform-origin:50% 100%}
+.tkmo-rv.calm{background:radial-gradient(circle at 35% 30%,#d9f5b8,#4f9a3a 62%,#25581c)}
+@keyframes tkmo-rvp{0%,100%{transform:scale(1);filter:brightness(1)}50%{transform:scale(1.16);filter:brightness(1.25)}}
+@keyframes tkmo-rvr{0%{transform:scale(.8);opacity:.9}100%{transform:scale(1.9);opacity:0}}
+@keyframes tkmo-flag{0%,100%{transform:skewY(0)}50%{transform:skewY(-6deg)}}
+.tkmo-rv .tt{display:none;position:absolute;bottom:19px;left:50%;transform:translateX(-50%);background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:6px;
+ padding:4px 9px 5px;font-size:11px;line-height:14.5px;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.4);font-weight:600;text-align:left;z-index:2}
+.tkmo-rv .tt b{display:block;font-size:12.5px;font-weight:800}
+.tkmo-rv .tt b.warn{color:#8a5f08}.tkmo-rv .tt b.crit,.tkmo-rv .tt b.risen{color:#a3241a}.tkmo-rv .tt b.calm{color:#2f6f25}
+.tkmo-rv .tt small{display:block;font-size:10px;font-style:italic;opacity:.7;margin-top:2px}
+.tkmo-rv:hover{animation:none}.tkmo-rv:hover .tt{display:block}
+.tkmo-pct{flex:none;margin:0 -3px 0 3px;padding:0 5px;border-radius:7px;font-size:.8em;line-height:1.35;font-weight:800;font-variant-numeric:tabular-nums;color:#fff;
+ text-shadow:0 1px 1px rgba(0,0,0,.45);box-shadow:inset 0 0 0 1px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.35);animation:tkmo-pop .4s cubic-bezier(.2,1.5,.4,1) both}
 .tkmo-city .p{font-weight:600;font-size:.82em;opacity:.78;font-variant-numeric:tabular-nums}
 .tkmo-city .p::before{content:"";display:inline-block;width:1px;height:.9em;margin:0 5px -1px 1px;background:currentColor;opacity:.4}
 .tkmo-city .cr{color:#b8862a;font-size:.9em;margin-right:-1px;text-shadow:0 1px 0 rgba(255,255,255,.5)}
@@ -199,6 +231,53 @@ function Glyph({ d, fill = "#fff" }: { d: string; fill?: string }): ReactElement
   );
 }
 
+/** Revolt % → chip colour (deep green calm … ochre risk … crimson imminent), as the Revolta map. */
+function revoltChip(pct: number): string {
+  const t = Math.max(0, Math.min(1, pct / 100));
+  const stops: [number, number, number, number][] = [
+    [0, 38, 112, 52],
+    [0.4, 112, 150, 58],
+    [0.55, 196, 150, 30],
+    [0.75, 206, 78, 32],
+    [1, 132, 16, 12],
+  ];
+  let i = 0;
+  while (i < stops.length - 2 && t > stops[i + 1][0]) i++;
+  const a = stops[i];
+  const b = stops[i + 1];
+  const k = Math.max(0, Math.min(1, (t - a[0]) / (b[0] - a[0])));
+  const c = (j: 1 | 2 | 3) => Math.round(a[j] + (b[j] - a[j]) * k);
+  return `linear-gradient(rgb(${c(1) + 22},${c(2) + 22},${c(3) + 14}),rgb(${c(1)},${c(2)},${c(3)}))`;
+}
+
+const REVOLT_TITLE: Record<PlateRevolt["tier"], string> = { calm: "Tranquila", warn: "Risco de levante", crit: "Levante iminente", risen: "Cidade levantada" };
+
+/** The plate's revolt medallion: a torch (risk / imminent) or the rebel banner (risen), with its tooltip. */
+function RevoltMark({ r }: { r: PlateRevolt }): ReactElement {
+  const lines = r.text.split(" | ");
+  return (
+    <span className={`tkmo-rv ${r.tier}`}>
+      {r.tier === "risen" ? (
+        <Glyph d="M4 2h1.6v12H4z M5.6 2.6 13 4.4 10.6 6.8 13 9.4 5.6 9.4z" fill="#ffb36a" />
+      ) : (
+        <Glyph d="M6.6 8h2.8l-.6 6.4H7.2z M8 7.4C5.4 6.4 5.8 3.8 7.6 1.6c0 1.6 1.2 1.8 1.6.6 1.8 1.6 1.6 4.2-1.2 5.2z" fill={r.tier === "warn" ? "#4a2a04" : "#fff4dc"} />
+      )}
+      <span className="tt">
+        <b className={r.tier}>
+          {REVOLT_TITLE[r.tier]}
+          {r.pct > 0 ? ` · ${r.pct}% de revolta` : ""}
+        </b>
+        {lines.map((l, i) => (
+          <span key={i} style={{ display: "block" }}>
+            {l}
+          </span>
+        ))}
+        <small>Abra a cidade para ver todos os motivos</small>
+      </span>
+    </span>
+  );
+}
+
 const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement {
   const fs = it.size === 2 ? 16 : it.size === 1 ? 14 : 12;
   return (
@@ -207,6 +286,12 @@ const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement
       {it.capital && <span className="cr">♛</span>}
       <span>{it.name}</span>
       <span className="p">{it.pop}</span>
+      {it.revolt && it.revolt.tier !== "calm" && <RevoltMark r={it.revolt} />}
+      {it.revolt?.chip && (
+        <span className="tkmo-pct" style={{ background: revoltChip(it.revolt.pct) }} title={it.revolt.tier === "calm" ? `${it.revolt.pct}% de revolta: ${it.revolt.text}` : undefined}>
+          {it.revolt.pct}%
+        </span>
+      )}
       {it.siege && (
         <div className="tkmo-hint tkmo-siege">
           <div className="tkmo-bar red">
@@ -305,7 +390,7 @@ const Holder = memo(
 );
 
 function sigOf(it: OverlayItem): string {
-  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}|${it.siege ? `${Math.round(it.siege.p * 50)}${it.siege.text}` : ""}`;
+  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}|${it.siege ? `${Math.round(it.siege.p * 50)}${it.siege.text}` : ""}|${it.revolt ? `${it.revolt.tier}${it.revolt.pct}${it.revolt.chip ? 1 : 0}${it.revolt.text}` : ""}`;
   if (it.kind === "fleet") return `f|${it.tier}|${Math.round(it.fill * 20)}|${it.supply}|${it.supplyText}|${it.ships}|${it.rel}|${flagSig(it.flag)}`;
   return `${it.tier}|${Math.round(it.fill * 20)}|${it.colony}|${it.rel}|${it.reasons.map((r) => r.icon + r.text).join(",")}|${flagSig(it.flag)}`;
 }

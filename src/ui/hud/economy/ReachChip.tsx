@@ -2,51 +2,51 @@
 
 import { useEffect, useState } from "react";
 import type { Bus } from "@/game/core/bus";
+import { getCityArea, onTerritoryOverlay, setCityArea, type CityAreaFocus } from "@/game/render/territory/store";
 import styles from "./ReachChip.module.css";
 
-/** The city "Alcance" ring (fleet layer draws window.__topkingsReach). It stays until closed here. */
-export type CityReach = { lon: number; lat: number; km: number; name?: string };
-type ReachWin = { __topkingsReach?: CityReach | null };
-const listeners = new Set<() => void>();
-
-export function setReach(r: CityReach | null): void {
-  (window as unknown as ReachWin).__topkingsReach = r;
-  listeners.forEach((f) => f());
-}
-function getReach(): CityReach | null {
-  return (window as unknown as ReachWin).__topkingsReach ?? null;
-}
-
-/** HUD pill shown while the deposit reach ring is on the map: "✕ Fechar alcance" (or Esc). */
+/**
+ * HUD pill shown while a city's "Ver área" is on the map (GDD §6f): the town's territory and its
+ * 100 km safety circle (drawn by the territory layer). "✕ Fechar" or Esc closes it.
+ */
 export function ReachChip({ bus }: { bus: Bus }) {
-  const [reach, setR] = useState<CityReach | null>(null);
+  const [area, setA] = useState<CityAreaFocus | null>(null);
   useEffect(() => {
-    const f = () => setR(getReach());
-    listeners.add(f);
+    const f = () => setA(getCityArea());
     f();
-    return () => void listeners.delete(f);
+    return onTerritoryOverlay(f);
   }, []);
   useEffect(() => {
-    if (!reach) return;
+    if (!area) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || document.querySelector('[role="dialog"]:not([data-nopause])')) return;
-      setReach(null);
+      setCityArea(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [reach]);
-  if (!reach) return null;
+  }, [area]);
+  if (!area) return null;
   const close = () => {
-    setReach(null);
+    setCityArea(null);
     bus.emit("sfx", { name: "close" });
   };
+  const n = area.nodes.length;
   return (
-    <div className={styles.chip}>
+    <div className={styles.chip} role="status">
       <span className={styles.ring} aria-hidden>◎</span>
       <span className={styles.label}>
-        Alcance de {reach.km} km{reach.name ? ` · ${reach.name}` : ""}
+        Área de <b>{area.name}</b>
       </span>
-      <button type="button" className={styles.close} onClick={close} title="Fechar o anel de alcance (Esc)">
+      <span className={styles.legend} aria-hidden>
+        <i className={styles.swTerr} /> território
+        <i className={styles.swRing} /> {area.km} km
+        {n > 0 && (
+          <>
+            <i className={styles.swNode} /> {n} {n === 1 ? "jazida" : "jazidas"}
+          </>
+        )}
+      </span>
+      <button type="button" className={styles.close} onClick={close} title="Fechar a área (Esc)">
         ✕ Fechar
       </button>
     </div>

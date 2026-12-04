@@ -41,6 +41,7 @@ import { MarchReach } from "./reach";
 import { isDevScenarioOrder, runDevScenario, type DevScenarioOrder } from "./devScenario";
 import { Divine } from "./divine";
 import { Realms, type RealmStats } from "./realm";
+import { Risings } from "./rising";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
 import { deathHazard } from "./dynasty";
 import type { KnownIntent } from "../lume/types";
@@ -158,6 +159,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   const div = new Divine(sh);
   let lumeMod: CrownLumeView | null = null;
   const realms = new Realms(sh, dip);
+  /** GDD §6f: wars of independence of the society's risings (crown/rising.ts). */
+  const risings = new Risings(sh, dip);
   /** One M1 conquest roll (abstract wars; allocated once, called from crown.daily). */
   const abstractRoll = (a: PolityId, d: PolityId, dd: number): boolean => ctx.bridge?.abstractConquest?.(a, d, dd) ?? false;
   dyn.onCrowned = (p, day) => {
@@ -287,7 +290,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     diploOnWar(w);
   };
   // M3: rebels and league allies go to war without the Autoridade charge (still capped worldwide).
-  realms.declare = (att, def, day, rebel) => {
+  const declareRebel = (att: PolityId, def: PolityId, day: number, rebel?: boolean): WarRec | null => {
     if (!sh.isAlive(att) || !sh.isAlive(def) || dip.atWar(att, def) || dip.wars.length >= MAX_WARS_WORLD + 4) return null;
     const p0 = playerPolity();
     // Truces hold for leagues too; a pretender's rising is the only war that ignores them.
@@ -296,8 +299,14 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     sh.dirtyPolities();
     return w;
   };
-  dip.onWarEnded = (_w, cause) => {
+  realms.declare = declareRebel;
+  dip.onWarEnded = (w, cause) => {
     stats.peaces[cause] = (stats.peaces[cause] ?? 0) + 1;
+    if (w.rising) risings.ended(w, cause);
+  };
+  risings.declare = declareRebel;
+  risings.submit = (order, day) => {
+    applyAi(order, day, false);
   };
 
   // ---------------------------------------------------------------------------------------------
@@ -724,6 +733,17 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         sh.dirtyPolities();
         return OK;
       }
+      case "setTaxRelief": {
+        // GDD §6f: per-town tax relief (state on the society's settlement; the economy reads it).
+        const b = ctx.bridge as import("../society/bridge").WarBridge | null;
+        if (!b || typeof b.setTaxRelief !== "function") return rej("notImplemented");
+        const s = b.settlement(order.settlementId);
+        if (!s) return rej("invalid");
+        if (s.polityId !== order.polityId) return rej("notYours");
+        if (b.capitalOf(order.polityId) === order.settlementId || typeof order.on !== "boolean") return rej("invalid");
+        if (!b.setTaxRelief(order.settlementId, order.polityId, order.on)) return rej("invalid");
+        return OK;
+      }
       case "declareWar":
         return declareWar(order.polityId, order.targetId, day, byPlayer, order);
       case "proclaimDivine": {
@@ -1148,6 +1168,11 @@ export function createCrown(ctx: CrownContext): CrownImpl {
         const p = playerPolity();
         if (reach.due(p)) reach.refresh(p, day);
       }
+      // GDD §6f: risings → wars of independence, and their end (after the month's scores).
+      if (warsEnabled()) {
+        risings.monthly(day, playerPolity());
+        risings.aiGarrison(day, monthOf(day), host.armiesToday(day), realmDelegated ? 0 : playerPolity());
+      }
       lodUpgrade(day);
       ai.monthly(day);
       // M3 realm depth: the yearly scans run one phase a month (crown/realm.ts), letters expire monthly.
@@ -1324,7 +1349,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
       if (viewEnded.length) viewEnded = [];
       return out;
     },
-    stats: () => ({ ...stats, realm: realms.stats }),
+    stats: () => ({ ...stats, realm: realms.stats, risings: risings.stats }),
     reach,
     divine: div,
     knownIntents,

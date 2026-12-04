@@ -6,6 +6,7 @@
  * except through the contracts in src/game/core.
  */
 import { ReachChip } from "./hud/economy/ReachChip";
+import FoundPreview from "./hud/crown/FoundPreview";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bus } from "@/game/core/bus";
 import { AudioEngine } from "@/game/audio/AudioEngine";
@@ -23,6 +24,7 @@ import { formatYear } from "@/game/time/calendar";
 import { installModalPause } from "./hud/modalPause";
 import TapChooser, { routeTap } from "./hud/TapChooser";
 import { attachCrown } from "@/ui/hud/crown/crownStore";
+import { attachRevolt } from "@/ui/hud/revoltStore";
 import { Autosaver, keepAsPrevious, readSave, SAVE_CHRONICLE_MAX, type SaveRecord, type SaveSlot, type SaveSummary, type SaveView } from "@/game/save/autosave";
 import { NOTICE_CATEGORIES } from "@/game/time/TimeController";
 import { BASE_PATH } from "@/game/core/paths";
@@ -328,6 +330,8 @@ export default function GameRoot() {
     const follow = { lineage: 0, capitals: [] as { lon: number; lat: number }[] };
     const followCtx: FollowContext = follow;
     const sfxGate = new SfxGate();
+    // GDD §6f: attached before the first snapshot so no settlement-name delta is missed.
+    const revoltStore = attachRevolt(bus);
     const revealMeter = new RevealMeter();
     let silenceT = -1;
     // M2a: player realm (0 = M1 spectator mode), war intensity for the music, battle in progress.
@@ -442,6 +446,8 @@ export default function GameRoot() {
           }
           if (cv.fighting !== crown.fighting) time.setSpeedCap(cv.fighting ? 1 : null);
           crown = cv;
+          // GDD §6f: a town of the player's realm entered the yellow / red revolt tier.
+          for (const rn of revoltStore.crossings(cv.player)) time.report(rn);
           if (s.dynasty) choiceMade.current = true;
           // A resumed game (the follow is view state, not saved): follow the dynasty's realm again so
           // the onboarding stays closed and the fog / civ card / notices route to the player's lineage.
@@ -869,6 +875,7 @@ export default function GameRoot() {
           <Astrolabe bus={bus} time={time} />
           <MapModeToggle bus={bus} />
           <ReachChip bus={bus} />
+          <FoundPreview bus={bus} />
           <Chronicle bus={bus} time={time} sim={sim} />
           <CivCard bus={bus} sim={sim} />
           <TapChooser bus={bus} />

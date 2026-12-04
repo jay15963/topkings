@@ -47,6 +47,7 @@ import {
   type TreatyTerms,
   type TaxView,
   type TreatyView,
+  TAX_RELIEF_MUL,
 } from "./types";
 import type { EconBaseline } from "./baseline";
 import { BASE_PRICE as CATALOG_BASE_PRICE, BUILDINGS, buildingByKey, costAt, ideaBit, START_FERRAMENTAS, START_MADEIRA, START_PEDRA } from "./catalog";
@@ -364,6 +365,8 @@ export interface EconomyDepsExt extends EconomyDeps {
   startTreasury?: number;
   /** A band's mobile camp (null for settled peoples): bands trade by treaty in kind (GDD §6c 2026-12-02). */
   campOf?(polity: PolityId): { pop: number; lon: number; lat: number } | null;
+  /** GDD §6f: the town wants a Casa do Governador (society: far Vila+ with no seat in reach). AI only. */
+  governorWanted?(id: SettlementId): boolean;
 }
 
 /** Hook econ-core installs to replace the baseline settlement month (same slot arrays). */
@@ -1038,7 +1041,7 @@ export function createEconomy(parts: EconParts = {}) {
       st.wage[i] = WAGE_FLOOR[c] * (3.05 * r.price[GOOD.grao] + 0.1 * r.price[GOOD.sal] + 0.1 * r.price[GOOD.tecidos]);
       // Head tax on the money income of the stratum (subsistence in kind is not taxed for camponeses).
       const income = (s.pop * st.strataShare[i] / 1000) * st.wage[i] * (c === 0 ? 0.35 : 1);
-      const tax = income * HEAD_TAX[r.stratumTax[c]];
+      const tax = income * HEAD_TAX[r.stratumTax[c]] * (s.relief ? TAX_RELIEF_MUL : 1);
       r.headCur += tax;
       st.savings[i] += (income - tax) * (c === 0 ? 0.02 : c === 1 ? 0.1 : 0.2);
     }
@@ -1068,12 +1071,12 @@ export function createEconomy(parts: EconParts = {}) {
         r.subsCur += (sold * -tg) / 100;
         r.subsWantCur += (sold * -tg) / 100;
       }
-      r.prodTaxCur += sold * 0.2 * (r.prodTax / 100);
+      r.prodTaxCur += sold * 0.2 * (r.prodTax / 100) * (s.relief ? TAX_RELIEF_MUL : 1);
     }
     // SoL effects (§4): loyalty toward expected, hunger losses, famine.
     const meanSol = st.sol[slot * 3] * shC + st.sol[slot * 3 + 1] * shA + st.sol[slot * 3 + 2] * shL;
     const exp = EXPECTED_SOL[0] * shC + EXPECTED_SOL[1] * shA + EXPECTED_SOL[2] * shL;
-    d.addLoyalty(s.id, Math.max(-1.5, Math.min(1, (meanSol - exp) * 0.05)) * lodMul);
+    d.addLoyalty(s.id, Math.max(-1.5, Math.min(1, (meanSol - exp) * 0.05)) * lodMul, "sol");
     if (sat < 0.6) d.addPop(s.id, -Math.min(0.3, (0.6 - sat) * 0.01 * lodMul) * s.pop);
     // (Growth bonus from SoL: pops.ts — each addPop re-aggregates the realm, so the baseline only hurts.)
     if (sat < 0.4) {
@@ -2645,6 +2648,33 @@ export function createEconomy(parts: EconParts = {}) {
       const r = realms.get(st.pol[slot]);
       if (!r || r.tier !== 0 || !baseHook || !deps) return false;
       return couldHold(id, b);
+    },
+    /**
+     * GDD §6f: a finished Casa do Governador stands in the town (lots only: far aggregated realms have
+     * none, their towns count from the capital as before). O(MAX_LOTS).
+     */
+    governorSeat(id: SettlementId): boolean {
+      const b = buildingIdOf("casaGovernador");
+      const slot = b < 0 ? -1 : slotFor(id);
+      if (slot < 0) return false;
+      const lo = slot * MAX_LOTS;
+      for (let l = 0; l < MAX_LOTS; l++) if (st.lotBuilding[lo + l] === b && st.lotLevel[lo + l] > 0) return true;
+      return false;
+    },
+    /**
+     * GDD §6f: an active Rota da Coroa links the town's Feira and the capital's Feira (either way): it
+     * counts as a river/Veio link in the revolt equation.
+     */
+    routeLinked(id: SettlementId): boolean {
+      const slot = slotFor(id);
+      if (slot < 0 || !deps) return false;
+      const p = st.pol[slot];
+      const cs = capitalSlot(p);
+      if (cs < 0 || cs === slot) return false;
+      const f = st.feira[slot];
+      const cf = st.feira[cs];
+      if (!(f > 0) || !(cf > 0) || f === cf) return false;
+      return routes.linksSeats(p, net.seatOf(f), net.seatOf(cf));
     },
     /**
      * Charges goods to a realm (ship construction, naval upkeep in madeira…): first from `settlementId`'s

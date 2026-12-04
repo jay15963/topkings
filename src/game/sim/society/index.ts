@@ -32,6 +32,18 @@ export function createSociety(world: SimWorldApi): SocietyApi & { engine: Societ
     get ended() {
       return e.ended;
     },
+    territory: {
+      rev: () => e.terrN,
+      writeLayer: (out) => e.writeCityLayer(out),
+      foundPreview: (polity, lon, lat, pop) => e.foundPreview(polity, lon, lat, pop),
+      check: (polity, lon, lat) => e.checkFound(polity, lon, lat),
+      cityArea: (id) => e.cityArea(id),
+    },
+    revolt: {
+      rev: () => e.revoltRev,
+      write: (day) => e.writeRevolt(day),
+      view: (id, day) => e.revoltView(id, day),
+    },
     polities: () => e.polities(),
     writeSettlements: (into) => e.writeSettlements(into, emptySettlements),
     settlementNamesSince: (seq) => e.settlementNamesSince(seq),

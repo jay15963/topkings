@@ -7,6 +7,7 @@
  * Deterministic: seeded xoshiro128** streams only (core/names createRng/mixSeed), fixed iteration
  * order (id order), dmath instead of transcendental Math, no Date / wall time.
  */
+import { CITY_MIN_KM, CityTerritory, type CityAreaView, type FoundCheck, type FoundPreview, type NodeProbe } from "./territory";
 import { createRng, isAcceptableName, mixSeed, nascenteName, rascunhoName, regionLanguage, RASCUNHO_LABEL, type Rng } from "../../core/names";
 import type { NoticeCategory, NascenteType } from "../../core/types";
 import {
@@ -62,6 +63,7 @@ import { applyChanges, createRootLanguage, ethnicForms, personName, rootSeedFor,
 import type { Culture, LineageStats, NascenteRec, Nume, Polity, Settlement } from "./model";
 import { acceptableRoot, colonyRoot, composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName, vb, withArticle, yearPhrase, type ComposedName, type NameStyle } from "./naming";
 import * as T from "./tuning";
+import { PUSH, REVOLT_FLAG, REVOLT_LABEL, REVOLT_TERM, REVOLT_TERMS, type CityRevoltBlock, type PushCause, type RevoltFactor, type RevoltHooks, type RevoltView, type RisingRec } from "./revolt";
 
 const DAYS_PER_YEAR = 365;
 /** travel(): cells one capital Dijkstra may visit before giving up (far towns fall back to distance). */
@@ -163,6 +165,16 @@ export class SocietyEngine {
   // ---- grids ----
   readonly cultureField = new Uint16Array(SIM_CELLS);
   private readonly occ = new Int32Array(SIM_CELLS);
+  /** GDD §6f: town owning each cell (settlement id; valid only while owner = that town's polity). */
+  readonly cityOf = new Int32Array(SIM_CELLS);
+  /** City-cell changes so far (snapshot revision of cityOf; folded into the checksum). */
+  terrN = 0;
+  /** cityOf has been built for this game (false on saves from before city territories). */
+  terrBuilt = false;
+  /** Territory logic over cityOf (not saved: stateless apart from scratch). */
+  private readonly terr: CityTerritory;
+  /** Flipped cells to reconcile with cityOf after the field journal is drained (scratch). */
+  private terrFix: number[] = [];
   private readonly blocked = new Uint8Array(SIM_CELLS);
   private readonly food3 = new Float32Array(SIM_CELLS);
   private readonly nearNascente = new Int16Array(SIM_CELLS);
@@ -199,6 +211,25 @@ export class SocietyEngine {
   warTerms: ((polity: number, settlement: number, cell: number) => number) | null = null;
   /** City focus capacity multiplier (Crescer ×1.1), installed by the war module. */
   capFocus: ((settlement: number) => number) | null = null;
+  // ---- GDD §6f Revolta ----
+  /** Risings (levantes), creation order; resolved ones are pruned after RISING_KEEP_YEARS. */
+  risings: RisingRec[] = [];
+  nextRising = 1;
+  /** Rising ids waiting for the crown to declare their war of independence (drainRisings). */
+  risingQueue: number[] = [];
+  /** Revolt view revision: bumps on every monthly pass, rising and relief change (snapshot resend key). */
+  revoltRev = 0;
+  /** AI economy: towns that want a Casa do Governador (far Vila+, no seat within GOVERNOR_KM). */
+  govWant = new Set<number>();
+  /** Administration inputs (economy, war), merged by setRevoltHooks; never saved. */
+  revoltHooks: RevoltHooks = {};
+  /** Governor seats per polity this month (scratch rebuilt at the start of every monthly pass). */
+  private govSeats = new Map<number, Settlement[]>();
+  private readonly termScratch = new Float64Array(REVOLT_TERMS);
+  /** Garrison men per town at the last equation pass (view flags only; never read by the sim). */
+  private garrMonth = new Map<number, number>();
+  /** Two biggest revolt causes per town at the last equation pass, as REVOLT_TOP codes (a | b << 8; view only). */
+  private revoltTop = new Map<number, number>();
   /** Harness counters (not part of the contract). */
   readonly arrivalStats = { spawned: 0, inside: 0, outside: 0, far: 0, insideInterior: 0 };
 
@@ -206,6 +237,18 @@ export class SocietyEngine {
     this.world = world;
     this.base = mixSeed(world.seedText, world.seed, "society");
     this.loreSeed = world.seed || mixSeed(world.seedText);
+    this.terr = new CityTerritory({
+      grid: world.grid,
+      field: world.field,
+      cityOf: this.cityOf,
+      occ: this.occ,
+      blocked: this.blocked,
+      settlement: (id) => this.liveSettlement(id),
+      polity: (id) => this.livePolity(id),
+      changed: (n) => {
+        this.terrN += n;
+      },
+    });
   }
 
   // =============================================================================================
@@ -929,6 +972,10 @@ export class SocietyEngine {
       grewYear: 99999,
       alive: true,
       foundLineage: p.lineage,
+      calmUntil: 0,
+      relief: false,
+      push: [0, 0, 0, 0, 0, 0],
+      rising: 0,
     };
     s.stage = this.stageForPop(pop, 0);
     if (mobile) s.stage = 0;
@@ -953,6 +1000,12 @@ export class SocietyEngine {
   }
 
   private moveSettlement(s: Settlement, to: Polity): void {
+    // GDD §6f: a town changes hands with its whole territory (only towns are conquered).
+    if (!s.mobile && this.terrBuilt && to.id !== s.polity) {
+      const cells = this.terr.cellsOwnedBy(s, s.polity);
+      if (!cells.includes(s.cell) && this.world.field.owner[s.cell] === s.polity) cells.push(s.cell);
+      if (cells.length) this.world.field.assign(cells, cells.length, to.id, 35);
+    }
     const from = this.pol.get(s.polity);
     if (from) {
       const i = from.settlements.indexOf(s);
@@ -962,6 +1015,7 @@ export class SocietyEngine {
     s.polity = to.id;
     s.loyalty = Math.max(s.loyalty, 60);
     s.lowMonths = 0;
+    s.relief = false;
     // Keep id order inside the polity list.
     let k = to.settlements.length;
     while (k > 0 && to.settlements[k - 1].id > s.id) k--;
@@ -976,6 +1030,8 @@ export class SocietyEngine {
   }
 
   private killSettlement(s: Settlement): void {
+    // GDD §6f: its cells go to the nearest own town in reach, or back to no one.
+    const cells = !s.mobile && this.terrBuilt ? this.terr.cellsOf(s.id) : null;
     s.alive = false;
     if (this.occ[s.cell] === s.id) this.occ[s.cell] = 0;
     const p = this.pol.get(s.polity);
@@ -984,6 +1040,7 @@ export class SocietyEngine {
       if (i >= 0) p.settlements.splice(i, 1);
       if (p.capital === s) p.capital = this.largest(p.settlements);
     }
+    if (cells && cells.length) this.terr.fixOrphans(cells);
   }
 
   private killPolity(p: Polity, day: number): void {
@@ -1227,9 +1284,15 @@ export class SocietyEngine {
     void day;
     const field = this.world.field;
     const absorbed: [Polity, Polity][] = [];
+    const moves: [Settlement, Polity][] = [];
+    const fix = this.terrFix;
+    const cityOf = this.cityOf;
     field.drainFlips((cell, from, to) => {
       void from;
       if (to && !this.cultureField[cell]) this.cultureField[cell] = this.polCulture[to];
+      // GDD §6f: an owner change the territory did not make (whole-realm transfers, a released realm,
+      // band roaming) is reconciled with cityOf after the drain.
+      if (cityOf[cell] || to) fix.push(cell);
       const sid = this.occ[cell];
       if (!sid || !to) return;
       const s = this.setlById.get(sid);
@@ -1245,9 +1308,27 @@ export class SocietyEngine {
         }
         return;
       }
+      // Deferred: moving a town re-assigns its territory, which must not write the journal being drained.
+      moves.push([s, winner]);
+    });
+    for (const [s, winner] of moves) {
+      if (!s.alive || winner.died || s.polity === winner.id) continue;
       this.moveSettlement(s, winner);
       this.emitDirty = true;
-    });
+    }
+    if (fix.length) {
+      if (this.terrBuilt) {
+        // Cells now owned by a settled realm or still carrying a town entry; band-only flips are dropped cheaply.
+        const keep: number[] = [];
+        const owner = field.owner;
+        for (const c of fix) {
+          const o = owner[c];
+          if (cityOf[c] || (o && this.livePolity(o)?.stage !== "band")) keep.push(c);
+        }
+        if (keep.length) this.terr.fixOrphans(keep);
+      }
+      fix.length = 0;
+    }
     if (absorbed.length) this.emitDirty = true;
     for (const [owner, winner] of absorbed) {
       if (owner.died || winner.died) continue;
@@ -1286,59 +1367,58 @@ export class SocietyEngine {
   monthly(day: number): void {
     if (this.ended || day >= SILENCE_DAY) return;
     this.travelMonth(day);
+    this.territoryMonth(day);
+    this.govMonth();
     const g = this.world.grid;
     let anyLow = false;
+    this.revoltTop.clear();
     for (const p of this.alive) {
       if (p.died || !p.capital) continue;
-      const reach = this.reachOf(p);
-      const frag = this.polFrag[p.id];
+      const reach0 = this.reachOf(p);
+      const reach1 = reach0 * this.courtMul(p.id);
       const capLinked = g.river[p.capital.cell] >= 3 || g.veio[p.capital.cell] > 40;
+      const ai = !this.playerCtl.has(p.id);
       let unrest = 0;
       for (const s of p.settlements) {
+        // Loyalty pushes since the last pass → smoothed per cause (tooltip breakdown only).
+        const pu = s.push ?? (s.push = [0, 0, 0, 0, 0, 0]);
+        for (let k = 0; k < 3; k++) {
+          pu[3 + k] = pu[3 + k] * 0.6 + pu[k] * 0.4;
+          pu[k] = 0;
+        }
         if (s === p.capital || p.settlements.length < 2) {
           s.loyalty = Math.min(100, s.loyalty + 2);
           s.lowMonths = 0;
           continue;
         }
-        const linked = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40) ? 1 : 0;
-        // Fragmented lands (Old World cluster): far provinces of one crown drift toward their own.
-        let span = 0;
-        // Poleis: a town on a rugged peninsula / island coast of the dense cluster answers to its own
-        // valley first; beyond POLIS_KM from the capital it drifts toward a city-state of its own.
-        const polis = this.rugged[s.cell] * this.density[s.cell];
-        if (frag > 0.05 || polis > T.POLIS_MIN) {
-          // Distance to the capital, cached per capital (both fixed unless a camp roams).
-          if (s.capKmOf !== p.capital.id || s.mobile || p.capital.mobile) {
-            s.capKm = kmBetween(s.lon, s.lat, p.capital.lon, p.capital.lat);
-            s.capKmOf = p.capital.id;
-          }
-          span = T.FRAG_SPAN_LOYALTY * frag * Math.max(0, s.capKm / T.FRAG_SPAN_KM - 1);
-          if (polis > T.POLIS_MIN) {
-            const far = Math.min(2, Math.max(0, s.capKm / T.POLIS_KM - 1));
-            const pull = Math.min(1, polis / T.POLIS_FULL);
-            // Rugged both ends (island, cape or range between them): the valley answers to itself.
-            const split = this.rugged[p.capital.cell] > 0.35 && this.rugged[s.cell] > 0.35 ? T.POLIS_SPLIT_LOYALTY : 0;
-            span += (T.POLIS_LOYALTY + split) * pull * far;
-          }
-        }
-        const d =
-          0.04 * p.legitimacy -
-          1.5 * Math.max(0, s.days / reach - 1) -
-          0.8 * T.CULTURE_LOYALTY_WEIGHT * this.cultDist(s.culture, p.culture) -
-          0.5 * p.overext -
-          span +
-          linked +
-          (this.warTerms ? this.warTerms(p.id, s.id, s.cell) : 0);
+        const d = this.revoltTerms(p, s, reach0, reach1, capLinked, this.termScratch);
+        this.noteRevoltTop(s);
         const eq = T.LOYALTY_EQ_BASE + T.LOYALTY_EQ_GAIN * (d - 1.5);
         s.loyalty = clamp(s.loyalty + (eq - s.loyalty) * T.LOYALTY_RATE, 0, 100);
-        if (s.loyalty < T.LOYALTY_LOW) {
+        if ((s.calmUntil ?? 0) > day) {
+          // A crushed rising leaves the town quiet for a while (GDD §6f "revolta baixa por um tempo").
+          s.loyalty = Math.max(s.loyalty, T.CALM_LOYALTY);
+          s.lowMonths = 0;
+        } else if (s.loyalty < T.LOYALTY_LOW) {
           s.lowMonths++;
           anyLow = true;
         } else s.lowMonths = Math.max(0, s.lowMonths - 2);
         unrest += Math.max(0, (45 - s.loyalty) / 45);
+        if (ai && !s.mobile) {
+          // AI administration (GDD §6f "a IA usa as mesmas ferramentas"): tax relief on a red town,
+          // off again once it calmed down; a Casa do Governador wanted in far Vilas with no seat near.
+          const rv = 100 - s.loyalty;
+          if (!s.relief && rv >= T.RELIEF_AI_ON) s.relief = true;
+          else if (s.relief && rv <= T.RELIEF_AI_OFF) s.relief = false;
+          if (s.stage >= 2 && s.days > reach1 * 0.75 && this.govDays(p, s) < 0) this.govWant.add(s.id);
+          else this.govWant.delete(s.id);
+        }
       }
       p.unrest = p.settlements.length ? unrest / p.settlements.length : 0;
     }
+    if (this.govWant.size) for (const id of this.govWant) if (!this.setlById.get(id)?.alive) this.govWant.delete(id);
+    this.risingsMonth(day);
+    this.revoltRev++;
     if (anyLow || this.unrestCells.length) this.unrestDirty = true;
     this.lumeMonth(day);
     this.arrivalsMonth(day);
@@ -1348,6 +1428,592 @@ export class SocietyEngine {
       this.emitDirty = true;
       this.refreshAlive();
     }
+  }
+
+  // =============================================================================================
+  // Revolta (GDD §6f): the per-city equation, administration tools and the deterministic rising
+  // =============================================================================================
+
+  /** Orçamento da Corte → crown reach multiplier (BUDGET_DEFAULT 0.6 = × 1; red shrinks, generous grows). */
+  private courtMul(polity: number): number {
+    const f = this.revoltHooks.courtLevel;
+    if (!f) return 1;
+    const lv = clamp(f(polity), 0, 1);
+    return lv >= 0.6 ? 1 + ((lv - 0.6) / 0.4) * (T.COURT_REACH_MAX - 1) : 1 - ((0.6 - lv) / 0.6) * (1 - T.COURT_REACH_MIN);
+  }
+
+  /** Governor seats (finished Casa do Governador, not the capital) of every realm, for this month. */
+  private govMonth(): void {
+    this.govSeats.clear();
+    const f = this.revoltHooks.governorSeat;
+    if (!f) return;
+    for (const p of this.alive) {
+      if (p.died || !p.capital || p.settlements.length < 2) continue;
+      let list: Settlement[] | null = null;
+      for (const s of p.settlements) {
+        if (s === p.capital || s.mobile || s.stage < 2 || !f(s.id)) continue;
+        (list ??= []).push(s);
+      }
+      if (list) this.govSeats.set(p.id, list);
+    }
+  }
+
+  /** Travel days from the nearest own Casa do Governador within GOVERNOR_KM (−1 = none in reach). */
+  private govDays(p: Polity, s: Settlement): number {
+    const list = this.govSeats.get(p.id);
+    if (!list) return -1;
+    let best = -1;
+    for (const g of list) {
+      if (g.polity !== p.id || !g.alive) continue;
+      const km = g === s ? 0 : kmBetween(s.lon, s.lat, g.lon, g.lat);
+      if (km > T.GOVERNOR_KM) continue;
+      const d = (km / 15) * 1.15;
+      if (best < 0 || d < best) best = d;
+    }
+    return best;
+  }
+
+  /** Nearest governor seat of s within GOVERNOR_KM (view). */
+  private govSeatOf(p: Polity, s: Settlement): Settlement | null {
+    const list = this.govSeats.get(p.id);
+    if (!list) return null;
+    let best: Settlement | null = null;
+    let bk = Infinity;
+    for (const g of list) {
+      if (g.polity !== p.id || !g.alive) continue;
+      const km = g === s ? 0 : kmBetween(s.lon, s.lat, g.lon, g.lat);
+      if (km <= T.GOVERNOR_KM && km < bk) {
+        bk = km;
+        best = g;
+      }
+    }
+    return best;
+  }
+
+  /** Men of the polity's own hosts standing in the town (0 without a war module / player). */
+  private garrisonOf(polity: number, s: Settlement): number {
+    const f = this.revoltHooks.garrison;
+    return f ? f(polity, s.lon, s.lat) : 0;
+  }
+
+  /**
+   * The loyalty equation of a non-capital town (GDD §4 "Lealdade" + §6f administration): returns d
+   * (LOYALTY_EQ_BASE + LOYALTY_EQ_GAIN × (d − 1.5) is the equilibrium); `out` gets every term.
+   */
+  private revoltTerms(p: Polity, s: Settlement, reach0: number, reach1: number, capLinked: boolean, out: Float64Array | null): number {
+    const g = this.world.grid;
+    const cap = p.capital!;
+    const dc = s.days;
+    const gd = this.govDays(p, s);
+    const days = gd >= 0 ? Math.min(dc, gd) : dc;
+    const dist0 = -1.5 * Math.max(0, dc / reach0 - 1);
+    const dist1 = -1.5 * Math.max(0, dc / reach1 - 1);
+    const dist2 = -1.5 * Math.max(0, days / reach1 - 1);
+    const frag = this.polFrag[p.id];
+    // Fragmented lands (Old World cluster): far provinces of one crown drift toward their own.
+    let span = 0;
+    // Poleis: a town on a rugged peninsula / island coast of the dense cluster answers to its own
+    // valley first; beyond POLIS_KM from the capital it drifts toward a city-state of its own.
+    const polis = this.rugged[s.cell] * this.density[s.cell];
+    if (frag > 0.05 || polis > T.POLIS_MIN) {
+      // Distance to the capital, cached per capital (both fixed unless a camp roams).
+      if (s.capKmOf !== cap.id || s.mobile || cap.mobile) {
+        s.capKm = kmBetween(s.lon, s.lat, cap.lon, cap.lat);
+        s.capKmOf = cap.id;
+      }
+      span = T.FRAG_SPAN_LOYALTY * frag * Math.max(0, s.capKm / T.FRAG_SPAN_KM - 1);
+      if (polis > T.POLIS_MIN) {
+        const far = Math.min(2, Math.max(0, s.capKm / T.POLIS_KM - 1));
+        const pull = Math.min(1, polis / T.POLIS_FULL);
+        // Rugged both ends (island, cape or range between them): the valley answers to itself.
+        const split = this.rugged[cap.cell] > 0.35 && this.rugged[s.cell] > 0.35 ? T.POLIS_SPLIT_LOYALTY : 0;
+        span += (T.POLIS_LOYALTY + split) * pull * far;
+      }
+    }
+    const river = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40);
+    const linked = river || (this.revoltHooks.routeLinked ? this.revoltHooks.routeLinked(s.id) : false) ? T.ROUTE_LINK_LOYALTY : 0;
+    const culture = -0.8 * T.CULTURE_LOYALTY_WEIGHT * this.cultDist(s.culture, p.culture);
+    const legit = 0.04 * p.legitimacy;
+    const over = -0.5 * p.overext;
+    const war = this.warTerms ? this.warTerms(p.id, s.id, s.cell) : 0;
+    const men = this.garrisonOf(p.id, s);
+    if (men > 0) this.garrMonth.set(s.id, men);
+    else this.garrMonth.delete(s.id);
+    const gar = men >= 100 ? Math.min(T.GARRISON_MAX, T.GARRISON_BASE + (men / 1000) * T.GARRISON_PER_1000) : 0;
+    const relief = s.relief ? T.RELIEF_LOYALTY : 0;
+    if (out) {
+      out[REVOLT_TERM.distance] = dist0;
+      out[REVOLT_TERM.court] = dist1 - dist0;
+      out[REVOLT_TERM.governor] = dist2 - dist1;
+      out[REVOLT_TERM.culture] = culture;
+      out[REVOLT_TERM.legitimacy] = legit;
+      out[REVOLT_TERM.overext] = over;
+      out[REVOLT_TERM.frag] = -span;
+      out[REVOLT_TERM.link] = linked;
+      out[REVOLT_TERM.war] = war;
+      out[REVOLT_TERM.garrison] = gar;
+      out[REVOLT_TERM.relief] = relief;
+    }
+    return dist2 + culture + legit + over - span + linked + war + gar + relief;
+  }
+
+  /**
+   * View only: the two biggest causes raising a town's revolt (plate tooltip), from the terms the
+   * equation pass just wrote into termScratch and the smoothed pushes. Never read by the sim.
+   */
+  private noteRevoltTop(s: Settlement): void {
+    const tv = this.termScratch;
+    const G = T.LOYALTY_EQ_GAIN;
+    let a = 255;
+    let av = 1.5;
+    let b = 255;
+    let bv = 1.5;
+    const consider = (code: number, pts: number) => {
+      if (pts > av) {
+        b = a;
+        bv = av;
+        a = code;
+        av = pts;
+      } else if (pts > bv) {
+        b = code;
+        bv = pts;
+      }
+    };
+    for (let k = 0; k < REVOLT_TERMS; k++) consider(k, -tv[k] * G);
+    const pu = s.push;
+    if (pu) for (let k = 0; k < 3; k++) consider(REVOLT_TERMS + k, -pu[3 + k] / T.LOYALTY_RATE);
+    if (a === 255) this.revoltTop.delete(s.id);
+    else this.revoltTop.set(s.id, a | (b << 8));
+  }
+
+  /** Revolt % of a live town (0 for a capital or a lone camp: never rises). */
+  private revoltOf(s: Settlement): number {
+    return Math.round(clamp(100 - s.loyalty, 0, 100));
+  }
+
+  /**
+   * GDD §6f "Levante": a town critical for RISE_MONTHS rises (no roll), at most one rising per crown a
+   * month. Fixed order (alive list, then the most months critical, the most people, the lowest id).
+   */
+  private risingsMonth(day: number): void {
+    let list: Polity[] | null = null;
+    for (const m of this.alive) {
+      if (m.died || !m.capital || m.stage === "band" || m.settlements.length < 2) continue;
+      for (const s of m.settlements)
+        if (s !== m.capital && !s.mobile && s.lowMonths >= T.RISE_MONTHS) {
+          (list ??= []).push(m);
+          break;
+        }
+    }
+    if (!list) return;
+    for (const m of list) {
+      if (m.died || !m.capital || m.settlements.length < 2) continue;
+      if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
+      let origin: Settlement | null = null;
+      for (const s of m.settlements) {
+        if (s === m.capital || s.mobile || s.lowMonths < T.RISE_MONTHS || (s.calmUntil ?? 0) > day) continue;
+        if (!origin || s.lowMonths > origin.lowMonths || (s.lowMonths === origin.lowMonths && (s.pop > origin.pop || (s.pop === origin.pop && s.id < origin.id)))) origin = s;
+      }
+      if (!origin) continue;
+      // No room for another realm: the town keeps simmering (months keep counting) until there is.
+      if (this.alive.length >= T.MAX_ALIVE || this.roomLeft(origin.cell) <= 0) continue;
+      this.rise(m, origin, day);
+    }
+  }
+
+  private rise(m: Polity, origin: Settlement, day: number): void {
+    const year = yearOf(day);
+    const rebelCult = origin.culture || m.culture;
+    const grp: Settlement[] = [origin];
+    const why: string[] = [];
+    const from: Settlement[] = [origin];
+    const kmOf: number[] = [0];
+    // Neighbours join by reason (GDD §6f): high revolt, close to a risen town, no own garrison; kin of
+    // the rebels join at a lower revolt. Flood from every town that rose, in id order.
+    for (let k = 0; k < grp.length; k++) {
+      const a = grp[k];
+      for (const s of m.settlements) {
+        if (s === m.capital || s.mobile || grp.includes(s) || (s.calmUntil ?? 0) > day) continue;
+        const rv = this.revoltOf(s);
+        const kin = s.culture === rebelCult;
+        if (rv < (kin ? T.JOIN_REVOLT_KIN : T.JOIN_REVOLT)) continue;
+        const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
+        if (km > T.JOIN_KM) continue;
+        if (this.garrisonOf(m.id, s) > 0) continue;
+        if (grp.length + 1 >= m.settlements.length) break; // the crown keeps at least its capital
+        grp.push(s);
+        from.push(a);
+        kmOf.push(km);
+      }
+    }
+    const mn = this.nm(m);
+    const causes = this.risingCauses(m, origin);
+    why.push(this.causeText(causes));
+    for (let i = 1; i < grp.length; i++) {
+      const s = grp[i];
+      const parts = [`revolta de ${this.revoltOf(s)}%`, `a ${Math.round(kmOf[i])} km de ${from[i].name}`, "sem guarnição"];
+      if (s.culture === rebelCult) parts.push("a mesma gente dos rebeldes");
+      why.push(parts.join(", "));
+    }
+    // Rebel host: 5–20 % of each risen town's people by the strength of its revolt; a garrison in the
+    // town that rose first shrinks it.
+    const draws: number[] = [];
+    let men = 0;
+    for (const s of grp) {
+      const rv = this.revoltOf(s);
+      const f = T.RISING_HOST_MIN + (T.RISING_HOST_MAX - T.RISING_HOST_MIN) * clamp((rv - T.REVOLT_CRIT) / (100 - T.REVOLT_CRIT), 0, 1);
+      let n = s.pop * f;
+      if (s === origin) n /= 1 + this.garrisonOf(m.id, s) / 1000;
+      n = Math.floor(Math.min(n, 0.3 * s.pop));
+      if (n <= 0) continue;
+      draws.push(s.id, n);
+      men += n;
+    }
+    if (men > T.RISING_HOST_MAX_MEN) {
+      const k = T.RISING_HOST_MAX_MEN / men;
+      men = 0;
+      for (let i = 1; i < draws.length; i += 2) {
+        draws[i] = Math.floor(draws[i] * k);
+        men += draws[i];
+      }
+    }
+    if (men < T.RISING_HOST_MIN_MEN) men = Math.min(T.RISING_HOST_MIN_MEN, Math.floor(0.3 * origin.pop));
+    // The rebel realm (same identity machinery as the old secession: name, flag, culture, Nume).
+    const rng = this.rngFor("rising", m.id, origin.id, day);
+    const cult = this.cultureById.get(rebelCult) ?? this.cultureById.get(m.culture)!;
+    const rebel = this.createPolity({
+      rng,
+      day,
+      parent: m,
+      culture: cult.id,
+      stage: grp.length >= T.CHIEFDOM_SETTLEMENTS ? "chiefdom" : "tribe",
+      birth: "secession",
+      style: "free",
+      root: origin.name,
+      colorBase: m.color,
+      hue: [24, 44],
+      flag: rebelFlag(rng, m.flag, this.envAt(origin.cell), year > T.TOTEMIC_UNTIL_YEAR_AS),
+      near: { lon: origin.lon, lat: origin.lat },
+      nume: cult.id !== m.culture ? 0 : m.nume,
+    });
+    const id = this.nextRising++;
+    for (const s of grp) {
+      this.moveSettlement(s, rebel);
+      s.loyalty = 70;
+      s.lowMonths = 0;
+      s.rising = id;
+    }
+    rebel.capital = origin;
+    rebel.risingOf = id;
+    m.legitimacy = Math.max(0, m.legitimacy - 4);
+    m.cohesion = Math.max(0, m.cohesion - 6);
+    m.unrestAnnounced = false;
+    this.aggregate(rebel);
+    this.aggregate(m);
+    if (m.nume && cult.id !== m.culture && cult.parentId === m.culture) this.numeFollows(rebel, m.nume, cult, day, year);
+    const wars = this.warsEnabled;
+    const rec: RisingRec = { id, rebel: rebel.id, parent: m.id, day, origin: origin.id, towns: grp.map((s) => s.id), why, men, draws, state: wars ? 0 : 2, warId: 0 };
+    this.risings.push(rec);
+    if (wars) this.risingQueue.push(id);
+    const leader = personName(cult.lang, `rebel:${rebel.id}`);
+    const rn = this.nm(rebel);
+    const mine = this.playerCtl.has(m.id);
+    const imp: 2 | 3 = mine || POLITY_STAGE_INDEX[m.stage] >= 3 ? 3 : 2;
+    const joined = grp.slice(1).map((s, i) => `${s.name} (${why[i + 1]})`);
+    const ev = this.emit(
+      day,
+      "secession",
+      imp,
+      "revolt",
+      [rebel, m],
+      { lon: origin.lon, lat: origin.lat, name: origin.name },
+      causes,
+      fitTitle(`Levante em ${origin.name}`, "Um levante"),
+      `${yearPhrase(year)}, ${origin.name}, ${why[0]}, levantou-se sob ${leader} contra ${withArticle(mn)} e proclamou ${withArticle(rn)}.` +
+        (joined.length ? ` ${joined.length > 1 ? "Aderiram" : "Aderiu"} ${joinPt(joined)}.` : " Nenhuma cidade vizinha aderiu.") +
+        (wars ? ` Começa a Guerra de Independência${men > 0 ? `: a hoste rebelde reúne ${popPt(men)} homens` : ""}.` : ""),
+    );
+    this.pendingTransfers.push({
+      kind: "crack",
+      day,
+      polityId: rebel.id,
+      fromIds: [m.id],
+      lon: origin.lon,
+      lat: origin.lat,
+      radiusKm: Math.round(40 + 30 * Math.sqrt(grp.length)),
+      eventId: ev.id,
+    });
+    m.secessionsWeathered++;
+    this.lin(m.lineage).secessionsWeathered++;
+    this.emitDirty = true;
+  }
+
+  /** Why a town rose (Chronicle causes), from its equation terms. */
+  private risingCauses(m: Polity, s: Settlement): ChronicleCause[] {
+    const causes: ChronicleCause[] = [];
+    const reach = this.reachOf(m) * this.courtMul(m.id);
+    if (s.days > reach) causes.push({ kind: "distance", text: `a ${Math.round(s.days)} dias de viagem da capital`, weight: 0.4 + Math.min(0.6, s.days / reach / 4) });
+    if (this.cultDist(s.culture, m.culture) >= 0.4) causes.push({ kind: "culture", text: "de outra fala e outros costumes", weight: 0.75 });
+    if (m.overext > 0.1) causes.push({ kind: "overextension", text: `cansada do tributo de ${m.root}`, weight: 0.5 + Math.min(0.4, m.overext) });
+    if (m.legitimacy < 40) causes.push({ kind: "legitimacy", text: `descrente da coroa de ${m.root}`, weight: 0.6 });
+    const pu = s.push;
+    if (pu && pu[3 + PUSH.tax] < -0.05) causes.push({ kind: "tribute", text: "sufocada pelos impostos", weight: 0.55 });
+    if (pu && pu[3 + PUSH.sol] < -0.2) causes.push({ kind: "tribute", text: "na fome e na miséria", weight: 0.6 });
+    if (!causes.length) causes.push({ kind: "tribute", text: `cansada do tributo de ${m.root}`, weight: 0.5 });
+    return causes;
+  }
+
+  /** Crown: rising ids waiting for their war of independence (fixed order; empties the queue). */
+  drainRisings(): number[] {
+    if (!this.risingQueue.length) return [];
+    const out = this.risingQueue;
+    this.risingQueue = [];
+    return out;
+  }
+
+  risingRec(id: number): Readonly<RisingRec> | null {
+    for (const r of this.risings) if (r.id === id) return r;
+    return null;
+  }
+
+  /** The crown declared the war of independence (state 1). */
+  risingAtWar(id: number, warId: number): void {
+    const r = this.risings.find((x) => x.id === id);
+    if (!r) return;
+    r.state = 1;
+    r.warId = warId;
+  }
+
+  /**
+   * A far (abstract) war of independence: once a month the crown may crush the rising, more likely the
+   * more it outnumbers the rebels (no hosts: the M1-style roll).
+   */
+  risingRoll(id: number, day: number): boolean {
+    const r = this.risingRec(id);
+    const m = r ? this.livePolity(r.parent) : null;
+    const q = r ? this.livePolity(r.rebel) : null;
+    if (!r || !m || !q) return false;
+    const ratio = m.pop / Math.max(1, q.pop);
+    const pr = T.RISING_CRUSH_CHANCE * clamp(Math.sqrt(ratio) / 2, 0.25, 2.5) * clamp(m.cohesion / 60, 0.5, 1.5);
+    return this.rngFor("risingRoll", id, day).chance(pr);
+  }
+
+  /**
+   * End of a rising (GDD §6f "Fim do levante"). "crushed": every town of the rebel realm returns to the
+   * crown (calm for CALM_YEARS) and the rebel realm ends. "won": the risen towns stay independent.
+   */
+  risingResolve(id: number, outcome: "won" | "crushed", day: number): void {
+    const r = this.risings.find((x) => x.id === id);
+    if (!r || r.state >= 2) return;
+    const m = this.livePolity(r.parent);
+    const q = this.livePolity(r.rebel);
+    const year = yearOf(day);
+    for (const sid of r.towns) {
+      const s = this.liveSettlement(sid);
+      if (s && s.rising === id) s.rising = 0;
+    }
+    if (outcome === "crushed" && m && m.capital) {
+      r.state = 3;
+      const at = q && q.capital ? this.placeOf(q) : { lon: 0, lat: 0, name: "" };
+      if (q) for (const s of q.settlements.slice()) if (!s.mobile) this.moveSettlement(s, m);
+      const back: string[] = [];
+      for (const sid of r.towns) {
+        const s = this.liveSettlement(sid);
+        if (!s || s.polity !== m.id) continue;
+        s.calmUntil = day + T.CALM_YEARS * DAYS_PER_YEAR;
+        s.loyalty = Math.max(s.loyalty, T.CALM_LOYALTY);
+        s.lowMonths = 0;
+        back.push(s.name);
+      }
+      this.aggregate(m);
+      const mn = this.nm(m);
+      const rn = q ? deName(this.nm(q)) : "dos rebeldes";
+      if (q && !q.died && !q.settlements.length) this.polityEnds(q, day, m, at);
+      this.emit(
+        day,
+        "unrest",
+        this.playerCtl.has(m.id) ? 3 : 1,
+        "revolt",
+        q ? [m, q] : [m],
+        at.name ? at : this.placeOf(m),
+        [{ kind: "fate", text: "o levante foi esmagado", weight: 1 }],
+        fitTitle(`${short(m)} esmaga o levante`, "O levante é esmagado"),
+        `${yearPhrase(year)}, ${withArticle(mn)} esmagou o levante ${rn}${back.length ? `; ${joinPt(back.slice(0, 4))} ${back.length > 1 ? "voltaram" : "voltou"} à coroa` : ""}, e por anos ninguém ousará se levantar ali.`,
+      );
+      this.emitDirty = true;
+      this.refreshAlive();
+      return;
+    }
+    r.state = 2;
+    if (!q) return;
+    // GDD §6f: only the risen towns stay free; towns of the crown the rebels took in the war (a cede
+    // or capitulation in their favour) go back to the crown.
+    if (m && m.capital) {
+      let back = false;
+      for (const s of q.settlements.slice())
+        if (!s.mobile && !r.towns.includes(s.id)) {
+          this.moveSettlement(s, m);
+          back = true;
+        }
+      if (back) this.aggregate(m);
+      if (q.capital && !q.settlements.includes(q.capital)) q.capital = this.largest(q.settlements);
+      if (!q.settlements.length) {
+        this.polityEnds(q, day, m, this.placeOf(m));
+        this.refreshAlive();
+        return;
+      }
+      this.aggregate(q);
+    }
+    for (const s of q.settlements) {
+      s.loyalty = Math.max(s.loyalty, 70);
+      s.lowMonths = 0;
+    }
+    this.emit(
+      day,
+      "independence",
+      m && this.playerCtl.has(m.id) ? 3 : 2,
+      "revolt",
+      m ? [q, m] : [q],
+      this.placeOf(q),
+      [{ kind: "fate", text: "o levante resistiu", weight: 1 }],
+      fitTitle(`${short(q)} conquista a independência`, "Uma independência"),
+      `${yearPhrase(year)}, ${withArticle(this.nm(q))} resistiu à guerra${m ? ` contra ${withArticle(this.nm(m))}` : ""} e conquistou a independência` +
+        (q.settlements.length ? `: ${joinPt(q.settlements.filter((s) => !s.mobile).slice(0, 5).map((s) => s.name))} ${q.settlements.length > 1 ? "ficam livres" : "fica livre"}.` : "."),
+    );
+  }
+
+  /** Alívio de imposto of a town (order "setTaxRelief"; the AI sets it in the monthly pass). */
+  setTaxRelief(id: number, polity: number, on: boolean): boolean {
+    const s = this.liveSettlement(id);
+    if (!s || s.polity !== polity || s.mobile) return false;
+    s.relief = !!on;
+    this.revoltRev++;
+    return true;
+  }
+
+  /** Merge administration hooks (economy, war). */
+  setRevoltHooks(h: Partial<RevoltHooks>): void {
+    this.revoltHooks = { ...this.revoltHooks, ...h };
+  }
+
+  /** AI economy: the town wants a Casa do Governador. */
+  governorWanted(id: number): boolean {
+    return this.govWant.has(id);
+  }
+
+  /** Every settled town's revolt %, flags and critical months (snapshot layer; ascending id). */
+  writeRevolt(day: number): CityRevoltBlock {
+    // setl keeps creation (= id) order through compaction: no sort needed.
+    let n = 0;
+    for (const s of this.setl) if (s.alive && !s.mobile && this.pol.get(s.polity)?.stage !== "band") n++;
+    const out: CityRevoltBlock = { rev: this.revoltRev, ids: new Int32Array(n), revolt: new Uint8Array(n), flags: new Uint8Array(n), months: new Uint8Array(n), top: new Uint8Array(n * 2).fill(255) };
+    let i = 0;
+    for (const s of this.setl) {
+      if (!s.alive || s.mobile) continue;
+      const p = this.pol.get(s.polity);
+      if (!p || p.stage === "band") continue;
+      const cap = p.capital === s || p.settlements.length < 2;
+      const rv = cap ? 0 : this.revoltOf(s);
+      let f = 0;
+      if (cap) f |= REVOLT_FLAG.capital;
+      else if (rv >= T.REVOLT_CRIT) f |= REVOLT_FLAG.imminent;
+      else if (rv >= T.REVOLT_RISK) f |= REVOLT_FLAG.risk;
+      if (s.rising) f |= REVOLT_FLAG.risen;
+      if ((s.calmUntil ?? 0) > day) f |= REVOLT_FLAG.calm;
+      if (s.relief) f |= REVOLT_FLAG.relief;
+      if (s.stage >= 2) {
+        const seats = this.govSeats.get(p.id);
+        if (seats && seats.includes(s)) f |= REVOLT_FLAG.governor;
+      }
+      if (!cap && (this.garrMonth.get(s.id) ?? 0) >= 100) f |= REVOLT_FLAG.garrison;
+      out.ids[i] = s.id;
+      out.revolt[i] = rv;
+      out.flags[i] = f;
+      out.months[i] = Math.min(255, s.lowMonths);
+      if (!cap) {
+        const tp = this.revoltTop.get(s.id);
+        if (tp !== undefined) {
+          out.top![i * 2] = tp & 255;
+          out.top![i * 2 + 1] = (tp >> 8) & 255;
+        }
+      }
+      i++;
+    }
+    return out;
+  }
+
+  /** The revolt tooltip of one town (view only: never writes sim state). */
+  revoltView(id: number, day: number): RevoltView | null {
+    const s = this.liveSettlement(id);
+    const p = s ? this.livePolity(s.polity) : null;
+    if (!s || !p || !p.capital || s.mobile) return null;
+    const isCap = p.capital === s || p.settlements.length < 2;
+    const g = this.world.grid;
+    const reach0 = this.reachOf(p);
+    const cm = this.courtMul(p.id);
+    const reach1 = reach0 * cm;
+    const capLinked = g.river[p.capital.cell] >= 3 || g.veio[p.capital.cell] > 40;
+    const tv = this.termScratch;
+    tv.fill(0);
+    const capKm = s.capKm;
+    const capKmOf = s.capKmOf;
+    const d = isCap ? 0 : this.revoltTerms(p, s, reach0, reach1, capLinked, tv);
+    // revoltTerms may refresh the capital-distance cache: a view must not write sim state.
+    s.capKm = capKm;
+    s.capKmOf = capKmOf;
+    const G = T.LOYALTY_EQ_GAIN;
+    const factors: RevoltFactor[] = [];
+    const push = s.push ?? [0, 0, 0, 0, 0, 0];
+    let target = 0;
+    if (!isCap) {
+      // Base: the equation with every term at 0 (100 − (BASE − 1.5 × GAIN)).
+      factors.push({ key: "base", label: REVOLT_LABEL.base, pts: Math.round(100 - (T.LOYALTY_EQ_BASE - 1.5 * G)) });
+      const keys = Object.keys(REVOLT_TERM) as (keyof typeof REVOLT_TERM)[];
+      for (const k of keys) {
+        const v = tv[REVOLT_TERM[k]];
+        if (Math.abs(v) < 1e-3) continue;
+        const f: RevoltFactor = { key: k, label: REVOLT_LABEL[k], pts: Math.round(-v * G * 10) / 10 };
+        if (k === "distance") f.note = `${Math.round(s.days)} dias até a capital; alcance da coroa ${Math.round(reach0)} dias`;
+        else if (k === "court") f.note = `alcance × ${cm.toFixed(2)}`;
+        else if (k === "governor") f.note = `a ${Math.max(0, Math.round(this.govDays(p, s)))} dias da Casa do Governador`;
+        factors.push(f);
+      }
+      // One-off pushes, worth push / LOYALTY_RATE points at steady state.
+      const pk: PushCause[] = ["sol", "tax", "other"];
+      for (let k = 0; k < 3; k++) {
+        const v = push[3 + k] / T.LOYALTY_RATE;
+        if (Math.abs(v) < 0.5) continue;
+        factors.push({ key: pk[k], label: REVOLT_LABEL[pk[k]], pts: Math.round(-v * 10) / 10 });
+      }
+      const eq = T.LOYALTY_EQ_BASE + G * (d - 1.5) + (push[3] + push[4] + push[5]) / T.LOYALTY_RATE;
+      target = Math.round(clamp(100 - eq, 0, 100));
+      if ((s.calmUntil ?? 0) > day) target = Math.min(target, 100 - T.CALM_LOYALTY);
+    }
+    const gov = isCap ? null : this.govSeatOf(p, s);
+    const r = s.rising ? this.risingRec(s.rising) : null;
+    const rv = isCap ? 0 : this.revoltOf(s);
+    return {
+      settlementId: s.id,
+      polityId: p.id,
+      name: s.name,
+      revolt: rv,
+      target,
+      tier: s.rising ? "risen" : rv >= T.REVOLT_CRIT ? "imminent" : rv >= T.REVOLT_RISK ? "risk" : "calm",
+      months: s.lowMonths,
+      riseMonths: T.RISE_MONTHS,
+      isCapital: isCap,
+      factors,
+      days: Math.round(s.days * 10) / 10,
+      govDays: gov ? Math.round(this.govDays(p, s) * 10) / 10 : -1,
+      govName: gov ? gov.name : "",
+      reachDays: Math.round(reach1 * 10) / 10,
+      courtMul: Math.round(cm * 100) / 100,
+      garrisonMen: Math.round(this.garrisonOf(p.id, s)),
+      relief: !!s.relief,
+      calmUntil: (s.calmUntil ?? 0) > day ? s.calmUntil! : 0,
+      risingId: s.rising ?? 0,
+      rebelId: r ? r.rebel : 0,
+    };
   }
 
   private cultDist(a: number, b: number): number {
@@ -1522,7 +2188,8 @@ export class SocietyEngine {
     this.refreshAlive();
     this.birthsExodus(day, year, rng);
     this.birthsUnion(day, year, rng);
-    this.birthsSecession(day, year, rng);
+    this.birthsSecession(day, year);
+    this.pruneRisings(day);
     this.birthsCollapse(day, year, rng);
     this.birthsColony(day, year, rng);
     // arrivalsYear runs in month slot 4 (see monthly): its world scan stays off the year boundary.
@@ -1631,7 +2298,13 @@ export class SocietyEngine {
         }
         s.stage = ns;
         // Settle the band where the land is good (or when it is simply too many to keep moving).
-        if (s.mobile && !s.trek && day - s.founded >= T.BAND_SETTLE_MIN_YEARS * DAYS_PER_YEAR && ((s.pop >= T.BAND_SETTLE_POP && g.fertility[s.cell] >= T.BAND_SETTLE_FERT) || s.pop >= T.BAND_SETTLE_POP * 1.7)) {
+        if (
+          s.mobile &&
+          !s.trek &&
+          day - s.founded >= T.BAND_SETTLE_MIN_YEARS * DAYS_PER_YEAR &&
+          ((s.pop >= T.BAND_SETTLE_POP && g.fertility[s.cell] >= T.BAND_SETTLE_FERT) || s.pop >= T.BAND_SETTLE_POP * 1.7) &&
+          this.campMaySettle(s)
+        ) {
           s.mobile = false;
           this.setlRev++;
           this.mobileDirty = true;
@@ -1730,6 +2403,159 @@ export class SocietyEngine {
     }
   }
 
+  // =============================================================================================
+  // City territories (GDD §6f; society/territory.ts)
+  // =============================================================================================
+
+  /**
+   * Monthly: one stripe of 1/12 of the rows is checked for stale entries / orphan realm land, and a
+   * third of the towns (id % 3) grow to their radius (every town each quarter). The first call of a
+   * game without cityOf (new game or an old save) builds it whole.
+   */
+  private territoryMonth(day: number): void {
+    const m = MONTH_SLOT[day % DAYS_PER_YEAR];
+    if (!this.terrBuilt) {
+      this.buildTerritory();
+      return;
+    }
+    const y0 = Math.floor((m * SIM_H) / 12);
+    const y1 = Math.floor(((m + 1) * SIM_H) / 12);
+    this.terr.sweepRows(y0, y1);
+    const setl = this.setl;
+    for (let i = 0; i < setl.length; i++) {
+      const s = setl[i];
+      if (!s.alive || s.mobile || s.id % 3 !== m % 3) continue;
+      this.terr.grow(s);
+    }
+  }
+
+  /** Whole build (first month of a game, or a save from before city territories). */
+  private buildTerritory(): void {
+    this.terrBuilt = true;
+    this.terr.sweepRows(0, SIM_H);
+    // Bigger towns first (they claim the free land around them before the hamlets), then id order.
+    const list = this.setl.filter((s) => s.alive && !s.mobile).sort((a, b) => b.pop - a.pop || a.id - b.id);
+    for (const s of list) this.terr.grow(s);
+    this.terrN++;
+  }
+
+  /** A realm became settled (band → tribe): its roaming land is handed to its towns or released. */
+  private adoptTerritory(p: Polity): void {
+    if (!this.terrBuilt) return;
+    const cells: number[] = [];
+    this.collectCells(p, cells);
+    this.terr.fixOrphans(cells);
+    for (const s of p.settlements) if (s.alive && !s.mobile) this.terr.grow(s);
+  }
+
+  /**
+   * Snapshot copy of cityOf with stale entries cleared (`out`, SIM_CELLS), plus the cell count of
+   * every town (ascending id). View only: no sim state changes.
+   */
+  writeCityLayer(out: Int32Array): { ids: number[]; cells: number[] } {
+    const n = this.nextSettlement;
+    const pol = new Int32Array(n);
+    for (const s of this.setl) if (s.alive && !s.mobile && s.id < n) pol[s.id] = s.polity;
+    const cnt = new Int32Array(n);
+    const cityOf = this.cityOf;
+    const owner = this.world.field.owner;
+    // Towns only hold playable cells: scan those (about a third of the grid), zero the rest.
+    out.fill(0);
+    const play = this.playable;
+    for (let i = 0; i < play.length; i++) {
+      const c = play[i];
+      const id = cityOf[c];
+      if (id > 0 && id < n && pol[id] && pol[id] === owner[c]) {
+        out[c] = id;
+        cnt[id]++;
+      }
+    }
+    // A town standing on a non-playable cell (old placements) still shows its own cell.
+    for (const s of this.setl) {
+      const c = s.cell;
+      if (s.alive && !s.mobile && !out[c] && cityOf[c] === s.id && owner[c] === s.polity) {
+        out[c] = s.id;
+        cnt[s.id]++;
+      }
+    }
+    const ids: number[] = [];
+    const cells: number[] = [];
+    for (let i = 1; i < n; i++)
+      if (cnt[i]) {
+        ids.push(i);
+        cells.push(cnt[i]);
+      }
+    return { ids, cells };
+  }
+
+  /**
+   * GDD §6f: a roaming camp may become a town only on free, band or own land and 100 km from every
+   * other town (camps are exempt while they roam; the resource-node rule is for colonists).
+   */
+  private campMaySettle(s: Settlement): boolean {
+    const o = this.world.field.owner[s.cell];
+    if (o && o !== s.polity) {
+      const q = this.pol.get(o);
+      if (q && !q.died && q.stage !== "band") return false;
+    }
+    return !this.terr.nearestTown(s.lon, s.lat, 100, s.id);
+  }
+
+  /** The town owning a cell (0 = none). */
+  cityAt(cell: number): number {
+    return this.terr.cityAt(cell);
+  }
+
+  /** Cells of a town's territory. */
+  territoryCells(id: number, out?: number[]): number[] {
+    return this.terr.cellsOf(id, out);
+  }
+
+  /** Resource nodes (economy deposits) for the founding rules; installed by the economy wiring. */
+  setNodeProbe(probe: NodeProbe | null): void {
+    this.terr.nodes = probe;
+  }
+
+  /** May `polity` found a town at exactly (lon, lat)? (100 km from towns, ~10 km from nodes, own/free land.) */
+  checkFound(polity: number, lon: number, lat: number): FoundCheck {
+    return this.terr.check(polity, lon, lat);
+  }
+
+  /** View-only founding preview (worker query): cells it would own, towns that lose land/nodes. */
+  foundPreview(polity: number, lon: number, lat: number, pop: number): FoundPreview {
+    return this.terr.preview(polity, lon, lat, pop);
+  }
+
+  /** View-only area of a town ("Ver área"). */
+  cityArea(id: number): CityAreaView | null {
+    return this.terr.area(id);
+  }
+
+  /**
+   * Found a town of `polity` at exactly (lon, lat) (GDD §6f: no snapping). `nudge` (AI) tries fixed
+   * rings around the point when the point itself is refused. Returns the town id, 0 when refused.
+   */
+  foundCityAt(polity: number, lon: number, lat: number, pop: number, day: number, nudge = false): number {
+    const p = this.livePolity(polity);
+    if (!p) return 0;
+    let at: { lon: number; lat: number } | null = { lon, lat };
+    if (nudge) at = this.terr.nudge(polity, lon, lat);
+    else if (!this.terr.check(polity, lon, lat).ok) at = null;
+    if (!at) return 0;
+    const s = this.settleCity(p, at.lon, at.lat, Math.max(1, pop), day);
+    this.aggregate(p);
+    return s.id;
+  }
+
+  /** A fixed town is born (any founding path except band camps): its cell, split and first growth. */
+  private settleCity(p: Polity, lon: number, lat: number, pop: number, day: number): Settlement {
+    const cells = this.terrBuilt ? this.terr.plan(p.id, lon, lat, pop) : null;
+    const s = this.addSettlement(p, lon, lat, pop, day, false);
+    if (cells && p.stage !== "band") this.terr.settle(s, cells);
+    else this.world.field.assign([s.cell], 1, p.id, 30);
+    return s;
+  }
+
   private travelMonth(day: number): void {
     const slot = MONTH_SLOT[day % DAYS_PER_YEAR];
     if (slot <= 0) return;
@@ -1811,10 +2637,13 @@ export class SocietyEngine {
           const c = simCellOf(lon, lat);
           if (!g.playable[c] || this.blocked[c] || g.fertility[c] < T.FOUND_MIN_FERT || g.land[c] < 150) continue;
           if (owner[c] !== 0 && owner[c] !== p.id) continue;
-          if (!this.freeAround(c, 1)) continue;
+          // GDD §6f: 100 km from every town, off the resource nodes (nudged a little when on one).
+          const chk = this.terr.check(p.id, lon, lat);
+          const at = chk.ok ? { lon, lat } : chk.reason === "onNode" ? this.terr.nudge(p.id, lon, lat) : null;
+          if (!at) continue;
           const pop = Math.max(T.FOUND_POP, s.pop * T.FOUND_SHARE);
           s.pop -= pop;
-          this.addSettlement(p, lon, lat, pop, day, false);
+          this.settleCity(p, at.lon, at.lat, pop, day);
           total++;
           break;
         }
@@ -2066,9 +2895,11 @@ export class SocietyEngine {
   private changeStage(p: Polity, next: PolityStage, day: number, year: number): void {
     const before = this.nm(p);
     const up = POLITY_STAGE_INDEX[next] > POLITY_STAGE_INDEX[p.stage];
+    const wasBand = p.stage === "band";
     p.stage = next;
     p.stageDay = day;
     this.reached.add(next);
+    if (wasBand && next !== "band") this.adoptTerritory(p);
     const after = this.rename(p);
     const si = POLITY_STAGE_INDEX[next];
     const imp: 0 | 1 | 2 | 3 = up ? (si >= 4 ? 3 : si === 3 ? 2 : 1) : si >= 3 ? 2 : si === 2 ? 1 : 0;
@@ -2156,6 +2987,8 @@ export class SocietyEngine {
       const c = simCellOf(tl, tt);
       if (!g.playable[c] || this.blocked[c] || g.fertility[c] < minFert || g.land[c] < 160 || owner[c] !== 0) continue;
       if (!this.freeAround(c, 3)) continue;
+      // GDD §6f: 100 km from every town (camps exempt) and off the resource nodes.
+      if (this.terr.nearestTown(tl, tt, 100) || (this.terr.nodes && this.terr.nodes.near(tl, tt, 10) >= 0)) continue;
       if (!this.landPath(lon, lat, tl, tt, maxSeaKm)) continue;
       valid++;
       const score = g.fertility[c] + rng.next() * 0.15;
@@ -2393,7 +3226,11 @@ export class SocietyEngine {
     p.pop = urban + p.rural;
   }
 
-  private birthsSecession(day: number, year: number, rng: Rng): void {
+  /**
+   * Prenúncio of a rising (Chronicle "Fermenta a revolta"). GDD §6f: the old yearly secession roll is
+   * gone; towns critical for RISE_MONTHS rise in the monthly pass (risingsMonth), without any roll.
+   */
+  private birthsSecession(day: number, year: number): void {
     const list = this.alive.slice();
     for (const m of list) {
       if (m.died || !m.capital || m.settlements.length < 2) continue;
@@ -2418,46 +3255,6 @@ export class SocietyEngine {
           `${yearPhrase(year)}, em ${s0.name} e arredores murmura-se contra ${withArticle(this.nm(m))}; o povo já não paga o tributo de bom grado.`,
         );
       }
-      if (this.alive.length >= T.MAX_ALIVE || this.roomLeft(m.capital.cell) <= 0) continue;
-      if ((day - m.born) / DAYS_PER_YEAR < T.MIN_POLITY_YEARS) continue;
-      const ready = low.filter((s) => s.lowMonths >= T.LOYALTY_LOW_MONTHS);
-      if (!ready.length) continue;
-      // Flood-fill: restless settlements within reach of each other form one group. In polis land
-      // (rugged × dense) a rising takes only its own valley: city-states, not leagues.
-      const groups: Settlement[][] = [];
-      const seen = new Set<number>();
-      for (const s of ready) {
-        if (seen.has(s.id)) continue;
-        const grp = [s];
-        seen.add(s.id);
-        const reachKm = this.rugged[s.cell] * this.density[s.cell] > T.POLIS_MIN ? T.POLIS_GROUP_KM : T.SECESSION_GROUP_KM;
-        for (let k = 0; k < grp.length; k++) {
-          for (const o of ready) {
-            if (seen.has(o.id)) continue;
-            if (kmBetween(grp[k].lon, grp[k].lat, o.lon, o.lat) <= reachKm) {
-              seen.add(o.id);
-              grp.push(o);
-            }
-          }
-        }
-        groups.push(grp);
-      }
-      groups.sort((a, b) => b.reduce((s, x) => s + x.pop, 0) - a.reduce((s, x) => s + x.pop, 0));
-      const grp = groups[0];
-      // Restless neighbours (loyalty < 40, close to the group) join the rising (polis: its valley only).
-      const joinKm = this.rugged[grp[0].cell] * this.density[grp[0].cell] > T.POLIS_MIN ? T.POLIS_GROUP_KM : 160;
-      for (const s of m.settlements) {
-        if (s === m.capital || grp.includes(s) || s.loyalty >= 40) continue;
-        if (grp.some((x) => kmBetween(x.lon, x.lat, s.lon, s.lat) <= joinKm)) grp.push(s);
-      }
-      const gpop = grp.reduce((s, x) => s + x.pop, 0);
-      const room = clamp(this.roomLeft(grp[0].cell) / this.classRoom(grp[0].cell)[1], 0, 1);
-      const pr = Math.min(
-        0.6,
-        (gpop / Math.max(1, m.urban)) * (1 - m.cohesion / 100) * T.SECESSION_SCALE * (0.3 + room) * (1 + T.FRAG_SECESSION * this.polFrag[m.id]),
-      );
-      if (!rng.chance(pr)) continue;
-      this.secede(m, grp, day, year, rng);
     }
   }
 
@@ -2714,8 +3511,7 @@ export class SocietyEngine {
       colony.literate = m.literate;
       const pop = Math.min(T.COLONY_POP, src.pop * 0.25);
       src.pop -= pop;
-      const s = this.addSettlement(colony, site.lon, site.lat, pop, day, false, true);
-      this.world.field.assign([s.cell], 1, colony.id, 30);
+      const s = this.settleCity(colony, site.lon, site.lat, pop, day);
       this.aggregate(colony);
       const km = Math.round(kmBetween(src.lon, src.lat, site.lon, site.lat) / 10) * 10;
       const sea = !this.landPath(src.lon, src.lat, site.lon, site.lat, T.LAND_SEA_KM);
@@ -2947,6 +3743,33 @@ export class SocietyEngine {
         s.cell = edge;
         s.lon = simLonOf(edge);
         s.lat = simLatOf(edge);
+      }
+      // GDD §6f: no new town within CITY_MIN_KM of another (any realm). Arrivals that cannot raise a
+      // town of their own on the border join the nearest town of the host instead.
+      const tooNear = this.terrBuilt ? this.terr.nearestTown(s.lon, s.lat, CITY_MIN_KM, s.id) : null;
+      if (tooNear) {
+        const t = tooNear.s.polity === host.id ? tooNear.s : this.largest(host.settlements.filter((x) => x.alive && !x.mobile));
+        if (t) {
+          t.pop += s.pop;
+          this.killSettlement(s);
+          this.killPolity(p, day);
+          this.aggregate(host);
+          this.mobileDirty = true;
+          this.emitDirty = true;
+          this.arrivalStats.inside++;
+          this.emit(
+            day,
+            "arrivalSettled",
+            1,
+            "distant",
+            [host],
+            { lon: t.lon, lat: t.lat, name: t.name },
+            [{ kind: "culture", text: "gente de outra fala", weight: 0.8 }],
+            fitTitle(`${People} se juntam a ${t.name}`, `${People} se juntam a ${short(host)}`),
+            `${yearPhrase(year)}, ${people} chegam à fronteira ${deName(this.nm(host))} e, sem terra para erguer uma cidade própria, juntam-se a ${t.name}, com a sua fala e os seus deuses.`,
+          );
+          return;
+        }
       }
       const strip = edge >= 0 ? this.borderStrip(edge, host.id, T.ARRIVAL_STRIP_CELLS) : [];
       if (edge < 0 || !this.isEdgeOf(s.cell, host.id)) this.arrivalStats.insideInterior++;
@@ -3779,7 +4602,9 @@ export class SocietyEngine {
     if (!s || !winner || s.polity === to || s.mobile) return false;
     const from = this.pol.get(s.polity);
     let n = 0;
-    if (withBasin && from) n = this.world.field.basin(s.cell, from.id, basinDays, scratch);
+    // GDD §6f: with city territories the town carries its own cells (moveSettlement); the old travel
+    // basin only applies before cityOf exists (first month of a game).
+    if (withBasin && from && !this.terrBuilt) n = this.world.field.basin(s.cell, from.id, basinDays, scratch);
     const at = { lon: s.lon, lat: s.lat, name: s.name };
     this.moveSettlement(s, winner);
     if (n > 0) this.world.field.assign(scratch, n, to, 35);
@@ -3804,9 +4629,18 @@ export class SocietyEngine {
     if (p && !p.died) this.aggregate(p);
   }
 
-  addSettlementLoyalty(id: number, delta: number): void {
+  addSettlementLoyalty(id: number, delta: number, cause?: PushCause): void {
     const s = this.liveSettlement(id);
-    if (s) s.loyalty = clamp(s.loyalty + delta, 0, 100);
+    if (!s) return;
+    s.loyalty = clamp(s.loyalty + delta, 0, 100);
+    // Recorded by cause for the revolt tooltip (GDD §6f "motivos e o peso de cada um").
+    const pu = s.push ?? (s.push = [0, 0, 0, 0, 0, 0]);
+    pu[cause === "sol" ? PUSH.sol : cause === "tax" ? PUSH.tax : PUSH.other] += delta;
+  }
+
+  /** Resolved risings older than 30 years are forgotten (yearly). */
+  private pruneRisings(day: number): void {
+    if (this.risings.length && this.risings.some((r) => r.state >= 2 && day - r.day > 30 * DAYS_PER_YEAR)) this.risings = this.risings.filter((r) => r.state < 2 || day - r.day <= 30 * DAYS_PER_YEAR);
   }
 
   addPolityLegitimacy(id: number, delta: number): void {
@@ -3821,21 +4655,18 @@ export class SocietyEngine {
     return true;
   }
 
-  /** Colonists: an aldeia of `polity` at `cell` with M1 placement rules (0 if the land refuses it). */
-  /** A town of `polity` may be founded on `cell` (land, free of towns around, unclaimed or own, no Rascunho ward). */
+  /** A town of `polity` may be founded on the centre of `cell` (GDD §6f rules: territory.ts check()). */
   canFoundAt(polity: number, cell: number): boolean {
-    const g = this.world.grid;
-    if (!g.playable[cell] || this.blocked[cell] || g.land[cell] < 140 || !this.freeAround(cell, 1)) return false;
-    const owner = this.world.field.owner[cell];
-    return owner === 0 || owner === polity;
+    return this.terr.check(polity, simLonOf(cell), simLatOf(cell)).ok;
   }
 
+  /**
+   * Colonists without an exact point (dev scenarios, old callers): the centre of `cell`, else the
+   * nearest valid cell centre within 2 cells (fixed ring order: deterministic). GDD §6f rules apply.
+   */
   foundSettlementAt(polity: number, cell: number, pop: number, day: number): number {
     const p = this.livePolity(polity);
     if (!p) return 0;
-    // The column stands on its goal cell; when that exact cell cannot hold a town (beach, a
-    // neighbour's doorstep, a Rascunho's ward) it settles on the nearest valid cell within 2 cells
-    // (fixed ring order: deterministic). Only when none fits is the land truly closed.
     const x0 = cell % SIM_W;
     const y0 = (cell - x0) / SIM_W;
     let best = -1;
@@ -3855,8 +4686,7 @@ export class SocietyEngine {
     }
     if (best < 0) return 0;
     cell = best;
-    const s = this.addSettlement(p, simLonOf(cell), simLatOf(cell), Math.max(1, pop), day, false);
-    this.world.field.assign([s.cell], 1, p.id, 30);
+    const s = this.settleCity(p, simLonOf(cell), simLatOf(cell), Math.max(1, pop), day);
     this.aggregate(p);
     return s.id;
   }
@@ -3882,6 +4712,9 @@ export class SocietyEngine {
       }
       if (s === cap && s.pop < SETTLEMENT_STAGE_POP[1]) s.pop = SETTLEMENT_STAGE_POP[1];
       s.stage = Math.max(1, this.stageForPop(s.pop, 0)) as SettlementStage;
+      // The camp becomes a town plate: re-send its name (view-only delta) so a map that missed the
+      // first full name list still labels the new capital (bug: capital plate missing after "Nasce um povo").
+      this.nameLog.push({ id: s.id, name: s.name });
     }
     p.stage = "tribe";
     p.stageDay = day;
@@ -3890,6 +4723,7 @@ export class SocietyEngine {
     this.mobileDirty = true;
     this.emitDirty = true;
     this.classDirty = true;
+    this.adoptTerritory(p);
     this.aggregate(p);
     return true;
   }
@@ -3911,35 +4745,16 @@ export class SocietyEngine {
     if (!cap) return false;
     if (cap.pop < T.KINGDOM_TOWN_POP + 1000) cap.pop = T.KINGDOM_TOWN_POP + 1000;
     cap.stage = Math.max(2, this.stageForPop(cap.pop, 0)) as SettlementStage;
-    const x0 = cap.cell % SIM_W;
-    const y0 = (cap.cell - x0) / SIM_W;
-    const RING: readonly [number, number][] = [[3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [-2, -2], [2, -2], [-2, 2], [4, 1], [-4, -1], [1, 4], [-1, -4]];
+    // GDD §6f: the aldeias keep 100 km from every town (the capital included) and ~10 km from any
+    // node: fixed km rings and bearings (deterministic, no RNG); each point may nudge a little.
     let made = 0;
-    for (const [dx, dy] of RING) {
-      if (made >= villages) break;
-      const y = y0 + dy;
-      if (y < 1 || y >= SIM_H - 1) continue;
-      const c = y * SIM_W + ((x0 + dx + SIM_W) % SIM_W);
-      if (this.foundSettlementAt(polity, c, SETTLEMENT_STAGE_POP[1] + 200, day)) made++;
+    for (const km of [115, 140, 170, 210]) {
+      for (const deg of [0, 120, 240, 60, 180, 300, 30, 150, 270, 90, 210, 330]) {
+        if (made >= villages) break;
+        const [lon, lat] = offsetKm(cap.lon, cap.lat, km * dcosDeg(deg), km * dsinDeg(deg));
+        if (this.foundCityAt(polity, lon, lat, SETTLEMENT_STAGE_POP[1] + 200, day, true)) made++;
+      }
     }
-    // The realm's heartland: free land within 3 cells of each town.
-    const cells: number[] = [];
-    const g = this.world.grid;
-    const owner = this.world.field.owner;
-    for (const st of p.settlements) {
-      const sx = st.cell % SIM_W;
-      const sy = (st.cell - sx) / SIM_W;
-      for (let dy = -3; dy <= 3; dy++)
-        for (let dx = -3; dx <= 3; dx++) {
-          if (dx * dx + dy * dy > 10) continue;
-          const y = sy + dy;
-          if (y < 0 || y >= SIM_H) continue;
-          const c = y * SIM_W + ((sx + dx + SIM_W) % SIM_W);
-          if (!g.playable[c] || owner[c] || this.blocked[c]) continue;
-          cells.push(c);
-        }
-    }
-    if (cells.length) this.world.field.assign(cells, cells.length, p.id, 40);
     p.literate = true;
     if (p.legitimacy < T.KINGDOM_LEGITIMACY + 10) p.legitimacy = T.KINGDOM_LEGITIMACY + 10;
     p.stage = "kingdom";
@@ -3949,6 +4764,8 @@ export class SocietyEngine {
     this.rename(p);
     this.emitDirty = true;
     this.classDirty = true;
+    // The capital (now a Vila) takes its territory at once; the band's roaming land is reconciled.
+    this.adoptTerritory(p);
     this.aggregate(p);
     return true;
   }
@@ -4144,11 +4961,18 @@ export class SocietyEngine {
       h = fnv(h, s.cell);
       h = fnv(h, Math.round(s.pop));
       h = fnv(h, Math.round(s.loyalty * 8));
+      // GDD §6f Revolta (absent in old saves → 0): relief, calm, rising.
+      if (s.relief || s.calmUntil || s.rising) {
+        h = fnv(h, (s.relief ? 1 : 0) + (s.rising ?? 0) * 2);
+        h = fnv(h, s.calmUntil ?? 0);
+      }
     }
+    for (const r of this.risings) h = fnv(h, r.id * 8 + r.state + r.warId * 65536);
     for (const n of this.nasc) h = fnv(h, Math.round(n.live * 4096) + n.holder * 7);
     h = fnv(h, this.cultures.length);
     h = fnv(h, this.numes.length);
     h = fnv(h, this.nextEvent);
+    h = fnv(h, this.terrN | 0);
     return h >>> 0;
   }
 }

@@ -471,5 +471,11 @@ function fallbackResult(q: SimQuery): SimQueryResult {
       return { kind: "orderLog", log: [] };
     case "timelapse":
       return { kind: "timelapse", frames: [] };
+    case "foundPreview":
+      return { kind: "foundPreview", preview: null };
+    case "cityArea":
+      return { kind: "cityArea", area: null };
+    case "revolt":
+      return { kind: "revolt", view: null };
   }
 }

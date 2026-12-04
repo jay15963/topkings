@@ -2,6 +2,7 @@
 
 /**
  * City window (ui-windows M5: one window per city, replacing CityCard + the realm card's city rows).
+ * GDD §6f: a "Revolta" band (RevoltPanel) under the actions: revolt %, causes, Alívio de imposto.
  * Top band: stage and people, focus (Crescer / Construir / Recrutar), relicário, and "Construir
  * unidades" with every unit's cost (Riqueza, mão de obra, bens, tempo; colono: people taken and food
  * per month) and the city's build queue. Below, as in M4:
@@ -12,7 +13,7 @@
  * methods with the Idea that unlocks them. Side column: strata (pop, wage, employment, SoL),
  * instruction and the celeiro (stock with monthly balance).
  */
-import { setReach } from "./ReachChip";
+import { setCityArea, type AreaNode } from "@/game/render/territory/store";
 import { useMemo, useState } from "react";
 import { FOCUS_LABEL, SETTLEMENT_STAGE_LABEL, type SettlementFocus } from "@/game/sim/types";
 import { attachCrown, useCrownData, type CrownStore } from "../crown/crownStore";
@@ -31,6 +32,7 @@ import type { EconStore } from "./econStore";
 import { methodMarginUi, realmShort } from "./Windows";
 import styles from "./Economy.module.css";
 import ShipShop from "../navy/ShipShop";
+import RevoltPanel from "./RevoltPanel";
 import AreaChips, { AREA_LABEL } from "./AreaChips";
 import { CITY_FLY_WIDTH_KM } from "../fly";
 import { unitDef } from "@/game/sim/war/units";
@@ -73,6 +75,7 @@ export default function CityCard({ store }: { store: EconStore }) {
         <button type="button" className={styles.closeBtn} aria-label="Fechar" onClick={close}>✕</button>
       </header>
       <CityActions store={store} sid={c.settlementId} name={c.name} />
+      <RevoltPanel bus={store.bus} sid={c.settlementId} name={c.name} />
       <ShipShop bus={store.bus} c={c} />
       <div className={styles.cityBody}>
         <div>
@@ -550,11 +553,11 @@ export function depositsNear(store: EconStore, c: CityEconView): NearDeposit[] {
     const why = d.exhausted
       ? "esgotada"
       : km > DEPOSIT_REACH_KM
-        ? `fora do alcance (${Math.round(km)} km; alcance ${DEPOSIT_REACH_KM} km)`
+        ? `fora da área de segurança (${Math.round(km)} km; a área tem ${DEPOSIT_REACH_KM} km)`
         : outside
           ? owner
-            ? `em terra de ${realmShort(store, owner, me)}: só vale dentro do seu território`
-            : "fora do seu território: expanda a fronteira até ela"
+            ? `em terra de ${realmShort(store, owner, me)}: jazida de outro reino nunca é usada`
+            : "em terra livre: o território da cidade cresce com a população até ela"
           : mine
           ? d.exploited
             ? "em uso"
@@ -570,25 +573,49 @@ export function depositsNear(store: EconStore, c: CityEconView): NearDeposit[] {
 
 function Deposits({ store, c }: { store: EconStore; c: CityEconView }) {
   const near = depositsNear(store, c);
-  const show = () => {
+  // GDD §6f "Ver área": the town's territory (outline + gold wash) and its 100 km safety circle, with
+  // the nodes that serve it ringed in gold. The territory layer draws it; the pill closes it.
+  const show = async () => {
     const at = cityLonLat(store.bus, c.settlementId);
     if (!at) return;
-    setReach({ lon: at.lon, lat: at.lat, km: DEPOSIT_REACH_KM, name: c.name });
+    const crown = attachCrown(store.bus);
     store.bus.emit("sfx", { name: "open" });
-    store.bus.emit("flyTo", { lon: at.lon, lat: at.lat, widthKm: Math.max(CITY_FLY_WIDTH_KM, DEPOSIT_REACH_KM * 5) });
-    attachCrown(store.bus).say(`Anel de ${DEPOSIT_REACH_KM} km de ${c.name}: só jazidas dentro dele servem às obras da cidade`, "gold", 5200);
+    const r = await crown.query({ kind: "cityArea", settlementId: c.settlementId });
+    const view = r && r.kind === "cityArea" ? r.area : null;
+    const nodes: AreaNode[] = [];
+    if (view) {
+      for (const n of view.nodes) {
+        const d = store.deposits.find((x) => x.id === n.index);
+        if (d && nodes.length < 16) nodes.push({ lon: d.lon, lat: d.lat, good: n.good, tone: "mine" });
+      }
+    } else {
+      for (const d of near) {
+        const dv = store.deposits.find((x) => x.id === d.id);
+        if (d.usable && dv && nodes.length < 16) nodes.push({ lon: dv.lon, lat: dv.lat, good: d.good, tone: "mine" });
+      }
+    }
+    const km = view?.safeKm ?? DEPOSIT_REACH_KM;
+    setCityArea({ id: c.settlementId, polityId: view?.polityId ?? store.player, lon: at.lon, lat: at.lat, name: c.name, km, cells: view?.cells ?? [], nodes });
+    store.bus.emit("flyTo", { lon: at.lon, lat: at.lat, widthKm: Math.max(CITY_FLY_WIDTH_KM, km * 5, (view?.radiusKm ?? 0) * 5) });
+    crown.say(
+      `Área de ${c.name}: o território em dourado e o círculo de ${km} km de segurança.${nodes.length ? ` ${nodes.length === 1 ? "A jazida marcada é" : `As ${nodes.length} jazidas marcadas são`} da cidade.` : ""}`,
+      "gold",
+      5600,
+    );
     store.setCity(0);
   };
   return (
     <>
       <h3>
-        <Tip text={`Minas, salinas, pedreiras especiais e outras obras de jazida só usam jazidas a até ${DEPOSIT_REACH_KM} km da cidade. O anel mostra esse alcance no mapa.`}>
-          <span>Jazidas ({DEPOSIT_REACH_KM} km)</span>
+        <Tip text={`Minas, salinas, pedreiras especiais e outras obras de jazida usam as jazidas da cidade: as do seu território e as da sua área de segurança de ${DEPOSIT_REACH_KM} km, sempre em terra do seu reino. Jazida em terra de outro reino nunca é usada. "Ver área" mostra o território e o círculo no mapa. Veja [[recursos|jazidas]].`}>
+          <span>Jazidas (território + {DEPOSIT_REACH_KM} km)</span>
         </Tip>
       </h3>
-      <button type="button" className={styles.reachBtn} onClick={show}>
-        ◎ Mostrar alcance no mapa
-      </button>
+      <Tip text={`Mostra no mapa o território de ${c.name} (contorno dourado), o círculo de ${DEPOSIT_REACH_KM} km da área de segurança e as jazidas que são dela. Feche com ✕ ou Esc.`}>
+        <button type="button" className={styles.reachBtn} onClick={() => void show()}>
+          ◎ Ver área
+        </button>
+      </Tip>
       {near.length === 0 ? (
         <p className={styles.muted}>Nenhuma jazida conhecida até {DEPOSIT_REACH_KM * 2} km.</p>
       ) : (

@@ -27,7 +27,7 @@ import { CRACK_SECONDS, PoliticalPasses, SLOTS, SLOT_TAIL, STAMP_SECONDS, WET_SE
 
 // M3: the Fé mode (render/faith) washes over the "reinos" look
 // M4: the economy modes (render/economy) wash over the "reinos" look too
-const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2, fe: 0, recursos: 0, feiras: 0, teia: 0, prosperidade: 0, instrucao: 0 };
+const MODE_INDEX: Record<MapMode, number> = { reinos: 0, culturas: 1, lume: 2, fe: 0, recursos: 0, feiras: 0, teia: 0, prosperidade: 0, instrucao: 0, revolta: 0 };
 /** Minimum real time between two jump-flood rebuilds when only frontier ownership drifts (s). */
 const JFA_MIN_INTERVAL = 0.25;
 /** Minimum real time between two neighbour scans for the palette's contrast pass (s). */
@@ -320,9 +320,9 @@ class PoliticalLayer implements RenderLayer {
     if (Math.abs(this.vis - (this.hasData ? 1 : 0)) < 0.002) this.vis = this.hasData ? 1 : 0;
     // M3 Fé mode: the faith wash (render/faith) takes over; the realms fade to a faint underlay
     this.feW += ((sim.mapMode === "fe" ? 1 : 0) - this.feW) * (1 - Math.exp(-f.dt * 3.2));
-    // M4 Recursos / Feiras: the realms recede the same way everywhere (not only where the wash happens to
+    // M4 Recursos / Feiras (and GDD §6f Revolta): the realms recede the same way everywhere (not only where the wash happens to
     // cover them), so deposit icons, Feira fields and trade ribbons read over dense Europe as over the Nile
-    const econT = sim.mapMode === "recursos" ? 0.62 : sim.mapMode === "feiras" ? 0.5 : 0;
+    const econT = sim.mapMode === "recursos" ? 0.62 : sim.mapMode === "feiras" ? 0.5 : sim.mapMode === "revolta" ? 0.55 : 0;
     this.econW += (econT - this.econW) * (1 - Math.exp(-f.dt * 3.2));
     u.uPolitical.value = this.vis * (1 - 0.6 * this.feW) * (1 - this.econW);
     u.uMapMode.value += (mode - u.uMapMode.value) * (1 - Math.exp(-f.dt * 3.5));

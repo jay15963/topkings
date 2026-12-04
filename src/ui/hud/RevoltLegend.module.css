@@ -1,0 +1,183 @@
+/* GDD §6f Revolta legend: extends the Teia legend frame (TeiaLegend.module.css) with a warmer ember tint. */
+
+.legend {
+  width: 236px;
+  background: radial-gradient(ellipse at 25% 0%, rgba(92, 40, 26, 0.95) 0%, rgba(34, 18, 12, 0.95) 72%);
+}
+
+.ramp {
+  position: relative;
+  height: 12px;
+  margin: 6px 2px 0;
+  border-radius: 6px;
+  /* same stops as render/territory/shaders.ts revoltRamp */
+  background: linear-gradient(90deg, #1f6b30 0%, #5e9a3e 28%, #b9c25a 45%, #e3b52e 55%, #e07b26 66%, #cf3f1c 78%, #7d0f0a 100%);
+  box-shadow:
+    0 0 0 1px rgba(20, 8, 4, 0.9),
+    0 0 0 2px rgba(212, 169, 74, 0.55),
+    inset 0 1px 1px rgba(255, 255, 255, 0.35);
+  overflow: hidden;
+}
+
+.ramp::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 240, 200, 0.45) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: sheen 3.6s ease-in-out infinite;
+}
+
+.tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(25, 10, 4, 0.85);
+  box-shadow: 0 0 0 0.5px rgba(255, 230, 170, 0.6);
+  z-index: 1;
+}
+
+.scale {
+  position: relative;
+  height: 14px;
+  margin: 1px 2px 2px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(243, 230, 196, 0.78);
+}
+
+.scale span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
+
+.scale span:first-child {
+  left: 0;
+  transform: none;
+}
+
+.scale span:last-child {
+  transform: translateX(-100%);
+}
+
+.swatch {
+  flex: none;
+  width: 16px;
+  height: 12px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #1f6b30, #5e9a3e);
+  box-shadow: 0 0 0 1px rgba(20, 8, 4, 0.9);
+}
+
+.medal {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgba(40, 20, 6, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.medal[data-tier="warn"] {
+  background: radial-gradient(circle at 35% 30%, #fff0a8, #e0a21c 62%, #9a6508);
+}
+
+.medal[data-tier="crit"] {
+  background: radial-gradient(circle at 35% 30%, #ffb08e, #d2301c 60%, #7a0f08);
+  animation: pulse 1.25s ease-in-out infinite;
+}
+
+.medal[data-tier="risen"] {
+  border-radius: 3px 3px 8px 8px;
+  background: linear-gradient(#5a1410, #2a0605);
+  box-shadow: 0 0 0 1px #ffb36a;
+}
+
+.mine {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.mine b {
+  font-weight: 700;
+}
+
+.ok {
+  color: #a9e08c;
+}
+
+.warn {
+  color: #ffd66a;
+}
+
+.crit {
+  color: #ff9b7a;
+}
+
+.worst {
+  margin: 5px 0 0;
+  padding: 3px 8px;
+  min-height: 26px;
+  border: 0;
+  border-radius: 8px;
+  color: #2a1606;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  background: linear-gradient(#f6dfa0, #d4a94a);
+  box-shadow:
+    0 0 0 1px rgba(46, 31, 10, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 2px 6px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+
+.worst:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.worst:focus-visible {
+  outline: 2px solid #fff1c0;
+  outline-offset: 2px;
+}
+
+@keyframes sheen {
+  60%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    transform: scale(1.15);
+    filter: brightness(1.25);
+  }
+}
+
+@media (max-height: 430px) {
+  .legend {
+    width: 214px;
+  }
+  /* Phone landscape: keep the ramp, the count and the jump button; the key and the hint live in the Enciclopédia. */
+  .list,
+  .note {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ramp::after,
+  .medal[data-tier="crit"] {
+    animation: none;
+  }
+}

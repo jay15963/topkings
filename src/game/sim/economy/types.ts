@@ -184,8 +184,12 @@ export const AREA_POTENTIAL = {
 } as const;
 export type AreaPotentialKey = keyof typeof AREA_POTENTIAL;
 export const AREA_POTENTIAL_COUNT = 7;
-/** Max distance from a settlement to a deposit it may exploit, km. */
-export const DEPOSIT_REACH_KM = 60;
+/**
+ * Max distance from a settlement to a deposit it may exploit, km: the town's 100 km safety radius
+ * (GDD §6f). A deposit serves it only while its cell is the town's realm land (or, occupied, the
+ * occupier's): economy deps cellOwner.
+ */
+export const DEPOSIT_REACH_KM = 100;
 
 /** Non-good outputs of institutions (per level per month at full efficiency). */
 export interface InstitutionOutput {
@@ -195,6 +199,8 @@ export interface InstitutionOutput {
   fe?: number;
   /** Loyalty points per month to the settlement. */
   lealdade?: number;
+  /** GDD §6f Casa do Governador: the town is a seat of government (towns within ~200 km count their distance from it). */
+  governo?: number;
   /** Extra trade capacity (units/month) on routes touching the settlement. */
   comercio?: number;
   /** Storage: divides spoilage, raises the stock cap. */
@@ -460,7 +466,12 @@ export interface EconSettlementView {
   readonly polity: number;
   /** 0..4. */
   readonly stage: number;
+  /** GDD §6f Alívio de imposto (society settlement field; absent = off). */
+  readonly relief?: boolean;
 }
+
+/** GDD §6f: a town under Alívio de imposto pays this share of its head and production taxes. */
+export const TAX_RELIEF_MUL = 0.4;
 
 export interface EconomyDeps {
   seed: number;
@@ -477,7 +488,8 @@ export interface EconomyDeps {
   treasury(polity: PolityId): number;
   addTreasury(polity: PolityId, delta: number): void;
   addPop(id: SettlementId, delta: number): void;
-  addLoyalty(id: SettlementId, delta: number): void;
+  /** `cause` files the push under the revolt tooltip's causes (GDD §6f): "sol" (standard of living, institutions), "tax". */
+  addLoyalty(id: SettlementId, delta: number, cause?: "sol" | "tax"): void;
   /** Men under arms per realm (armies + garrisons), and the cavalry share 0..1. */
   armyMen(polity: PolityId): number;
   /** Saara Verde greenness 0..1 (eras). */

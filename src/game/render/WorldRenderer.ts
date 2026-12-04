@@ -423,6 +423,13 @@ export class WorldRenderer {
    * frame already consumed it; otherwise (two snapshots between frames) its one-shot data — transfers,
    * events, flipped/transfer field bits — is merged into the new one so no layer misses an animation.
    */
+  private lastCityTerritory: SimSnapshot["cityTerritory"] = null;
+  private lastCityTerritoryCells: SimSnapshot["cityTerritoryCells"] = null;
+  private lastCityRevolt: SimSnapshot["cityRevolt"] = null;
+  /** Every settlement name seen (view only) and the layer count when the full list was last sent. */
+  private allNames = new Map<number, string>();
+  private namesLayers = -1;
+
   pushSimSnapshot(s: SimSnapshot): void {
     // M2a §3.2: ArmyInfo.name is delta-only ("" = unchanged); fill it back before any layer/UI reads it.
     if (s.armies) this.fillArmyNames(s.armies);
@@ -434,6 +441,30 @@ export class WorldRenderer {
     if (prev && prev !== s) {
       if (!this.snapshotConsumed) mergeOneShots(prev, s);
       this.onSnapshotRelease?.(prev);
+    }
+    // GDD §6f city and revolt layers (structured-cloned, absent = unchanged): every snapshot carries the
+    // latest one, so a layer created after the first snapshot (layers load one by one) still gets them.
+    // Consumers compare by reference.
+    if (s.cityTerritory) {
+      this.lastCityTerritory = s.cityTerritory;
+      this.lastCityTerritoryCells = s.cityTerritoryCells ?? null;
+    } else if (this.lastCityTerritory) {
+      s.cityTerritory = this.lastCityTerritory;
+      s.cityTerritoryCells = this.lastCityTerritoryCells;
+    }
+    if (s.cityRevolt) this.lastCityRevolt = s.cityRevolt;
+    else if (this.lastCityRevolt) s.cityRevolt = this.lastCityRevolt;
+    // Settlement names are deltas after the first snapshot. Layers load one by one, so a layer created
+    // after the first (full) list never learned the names of towns that already existed (the player's
+    // camp that later became the capital lost its plate until a reload). Keep every name here and send
+    // the full list again on the first snapshot after a layer was added.
+    const sn = s.settlementNames;
+    if (sn) for (let i = 0; i < sn.length; i++) this.allNames.set(sn[i].id, sn[i].name);
+    if (this.layers.length !== this.namesLayers) {
+      this.namesLayers = this.layers.length;
+      const full: { id: number; name: string }[] = [];
+      for (const [id, name] of this.allNames) full.push({ id, name });
+      s.settlementNames = full;
     }
     this.simFeed.snapshot = s;
     this.simFeed.version++;
@@ -1032,6 +1063,14 @@ function mergeOneShots(prev: SimSnapshot, next: SimSnapshot): void {
   if (prev.armyRoutes?.length) next.armyRoutes = prev.armyRoutes.concat(next.armyRoutes ?? []);
   if (prev.alerts?.length) next.alerts = prev.alerts.concat(next.alerts ?? []);
   if (!next.occupation && prev.occupation) next.occupation = prev.occupation.slice();
+  // GDD §6f city layer (structured-cloned, not pooled: the reference can be carried) and name deltas
+  // GDD §6f revolt layer: one-shot too (absent = unchanged): never drop a skipped one.
+  if (!next.cityRevolt && prev.cityRevolt) next.cityRevolt = prev.cityRevolt;
+  if (!next.cityTerritory && prev.cityTerritory) {
+    next.cityTerritory = prev.cityTerritory;
+    next.cityTerritoryCells = prev.cityTerritoryCells;
+  }
+  if (prev.settlementNames?.length) next.settlementNames = prev.settlementNames.concat(next.settlementNames ?? []);
   const d = prev.dirty;
   if (!d || prev.field.length !== next.field.length) return;
   const bits = FIELD_FLAG.flipped | FIELD_FLAG.transfer;

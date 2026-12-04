@@ -141,6 +141,11 @@ export interface WarRec {
   offerDay?: [number, number];
   /** Raw score from the war module (battles, occupation) before the field balance (view/debug). */
   raw?: number;
+  /** GDD §6f: a war of independence of a rising (rebels = attackers[0], crown = defenders[0]). */
+  rising?: { id: number; rebel: PolityId; parent: PolityId };
+  /** Winners of the peace that ended it and its day (set by end() just before onWarEnded). */
+  won?: PolityId[];
+  endDay?: number;
 }
 
 export interface TruceRec {
@@ -247,6 +252,7 @@ export class Diplomacy {
       battles: w.battles,
       occupiedPop: [w.occPop[0], w.occPop[1]] as [number, number],
       mode: w.mode,
+      ...(w.rising ? { rising: { rebelId: w.rising.rebel, parentId: w.rising.parent } } : {}),
     }));
   }
   private sideWear(side: readonly PolityId[]): number {
@@ -425,6 +431,8 @@ export class Diplomacy {
       this.lastWarEnd.set(p, day);
     }
     this.offers = this.offers.filter((o) => o.warId !== w.id);
+    w.won = winners.slice();
+    w.endDay = day;
     this.onWarEnded?.(w, cause);
     const att = w.attackers[0];
     const def = w.defenders[0];
@@ -769,7 +777,8 @@ export class Diplomacy {
     const sh = this.sh;
     for (let i = 0; i < this.wars.length; i++) {
       const w = this.wars[i];
-      if (w.mode !== "abstract" || day <= w.startDay || (day - w.startDay) % ABSTRACT_ROLL_DAYS !== 0) continue;
+      // A war of independence has its own monthly roll (crown/rising.ts: the crown crushing the rising).
+      if (w.mode !== "abstract" || w.rising || day <= w.startDay || (day - w.startDay) % ABSTRACT_ROLL_DAYS !== 0) continue;
       const att = w.attackers[0];
       const def = w.defenders[0];
       if (!sh.isAlive(att) || !sh.isAlive(def)) continue;
@@ -798,6 +807,7 @@ export class Diplomacy {
       h = fnvWord(h, (w.mode === "real" ? 1 : 0) | (w.tries << 1));
       h = fnvWord(h, Math.round(w.score * 100) | 0);
       h = fnvWord(h, w.capSince | 0);
+      if (w.rising) h = fnvWord(h, w.rising.id | 0x40000);
     }
     for (const t of this.truces) {
       h = fnvWord(h, t.a);

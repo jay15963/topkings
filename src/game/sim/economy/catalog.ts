@@ -474,6 +474,17 @@ const BUILDING_ROWS: BRow[] = [
       m("velame", "Velame e cordoaria", "vela", [i(G.madeira, 1), i(G.piche, 0.4), i(G.linho, 0.3)], [], [40, 60, 10], 0.6, "Velas de linho e cordas trançadas: naus para o mar aberto.", { institution: { obras: 25, comercio: 200 } }),
     ],
   },
+  // ---- GDD §6f Revolta (appended: building ids never renumber) --------------------------------
+  {
+    // Casa do Governador (Vila or larger, no Ideia): the town and its neighbours within ~200 km count
+    // their distance to the crown from here (society revoltTerms → govDays); one per town.
+    key: "casaGovernador", name: "Casa do Governador", kind: "instituicao", idea: null, minStage: 2, model: "governor", color: 0x8a3b2e,
+    cost: { goods: [{ good: G.pedra, qty: 80 }, { good: G.madeira, qty: 40 }, { good: G.ferramentas, qty: 15 }], obra: 150 },
+    maxLevel: 1,
+    methods: [
+      m("paco", "Paço do governador", null, [i(G.madeira, 0.3)], [], [10, 20, 10], 0, "Um governador fala pela coroa: as cidades até ~200 km contam a distância a partir daqui.", { institution: { governo: 1, lealdade: 0.1 } }),
+    ],
+  },
 ];
 
 export const BUILDINGS: readonly BuildingDef[] = BUILDING_ROWS.map((r, id) => ({
@@ -483,7 +494,7 @@ export const BUILDINGS: readonly BuildingDef[] = BUILDING_ROWS.map((r, id) => ({
   ...(BARE_HANDS_KEYS.has(r.key) ? { cost1: BARE_HANDS } : FIRST_WORKSHOP_KEYS.has(r.key) ? { cost1: FIRST_WORKSHOP } : {}),
   maxLevel: r.maxLevel ?? 5,
 }));
-export const BUILDING_COUNT = BUILDINGS.length; // 33 (M5: + estaleiro)
+export const BUILDING_COUNT = BUILDINGS.length; // 34 (M5: + estaleiro; §6f: + casaGovernador)
 const BUILDING_BY_KEY = new Map(BUILDINGS.map((b) => [b.key, b] as const));
 export function buildingByKey(key: string): BuildingDef | null {
   return BUILDING_BY_KEY.get(key) ?? null;

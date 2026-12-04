@@ -38,6 +38,7 @@ import {
   PLAN_BUDGET_CARRY,
   PLAN_BUDGET_PER_DAY,
   POSTURES,
+  ORDER_REJECT_TEXT,
   RIVER_CROSS_DAYS,
   SIM_CELLS,
   SIM_H,
@@ -82,6 +83,7 @@ import {
   type WarAlert,
   type WarContext,
 } from "../types";
+import { foundRefusalText } from "../society/territory";
 import type { WarBridge } from "../society/bridge";
 import type { Polity } from "../society/model";
 import { GraphReader, GraphWriter } from "../society/codec";
@@ -138,6 +140,12 @@ const WARD_DAYS = 60;
 const WARD_KM = 60;
 /** A host stands "at its own town" (shelter) within this many km of an own settlement, on own land. */
 const SHELTER_KM = 15;
+/** Exploradores below this share of their full strength stop exploring and head home. */
+const SCOUT_HOME_FRAC = 0.6;
+/** AI exploradores alive or queued in the whole world at most (perf). */
+const AI_SCOUTS_MAX = 12;
+/** GDD §6f: a host this close to its own town, standing, is its garrison (society/tuning GARRISON_KM). */
+const GARRISON_KM = 22;
 /** An AI host sent home to resupply regroups at least this long after its ETA (the war AI leaves it be). */
 const RESUPPLY_DAYS = 5;
 const DRAW_DISENGAGE_DAYS = 3;
@@ -547,6 +555,8 @@ export interface WarLumeHooks {
 
 /** Node budget of the closed-border detour (player routes only). */
 const DETOUR_MAX_WORK = 250_000;
+/** Largest pocket the detour's fail-fast flood explores from each end (cells). */
+const DETOUR_POCKET = 24_000;
 
 export class WarEngine {
   readonly ctx: WarContext;
@@ -569,6 +579,7 @@ export class WarEngine {
   private detStamp: Uint32Array | null = null;
   private detHeap: MinHeap | null = null;
   private detGen = 0;
+  private detQueue = new Int32Array(DETOUR_POCKET + 8);
   private seed: number;
   private slotOf = new Map<number, number>();
   // view-only
@@ -579,6 +590,7 @@ export class WarEngine {
   private seenMask = new Uint8Array(VW * VH);
   private seenDay = -999;
   private seenViewer = -1;
+  private seenKey = "";
   private viewerPol = new Uint8Array(65536);
   // spatial hash (rebuilt daily)
   private hHead = new Int32Array(HW * HH).fill(-1);
@@ -596,7 +608,7 @@ export class WarEngine {
   /** M5 Passada B: fleets (./naval). Its state is S.navy (saved with the war codec). */
   readonly navy: NavyEngine = this.makeNavy();
   /** Profile (harness; view only). */
-  readonly prof = { playerPlanMs: [] as number[], planWork: 0 };
+  readonly prof = { playerPlanMs: [] as number[], planWork: 0, kindWork: [0, 0, 0], kindPlans: [0, 0, 0], queuePeak: 0, detours: 0, detourFails: 0, detourWork: 0 };
   now: () => number = () => 0;
 
   constructor(ctx: WarContext) {
@@ -629,12 +641,9 @@ export class WarEngine {
     const b = this.bridge;
     if (!b) return;
     const dip = this.ctx.diplomacy;
-    b.setWarTerms((polity, sid, cell) => {
-      void sid;
-      const w = dip.weariness(polity);
-      const g = this.garrisonMen(polity, cell);
-      return -10 * w + 0.3 * Math.min(5, g / 1000);
-    });
+    // War weariness (GDD §4); the garrison is its own revolt term now (GDD §6f: a host standing in the town).
+    b.setWarTerms((polity) => -10 * dip.weariness(polity));
+    b.setRevoltHooks({ garrison: (polity, lon, lat) => this.garrisonAt(polity, lon, lat) });
     b.setCapFocus((sid) => {
       const v = this.S.focus.get(sid);
       if (v === undefined || focusCode(v) !== FOCUS_CODE.crescer) return 1;
@@ -716,6 +725,7 @@ export class WarEngine {
   private kill(s: number): void {
     const S = this.S;
     if (this.lumeHooks && S.kind[s] === 0) this.lumeHooks.armyGone(S.id[s], this.lastDay, S.men[s] < this.deadMen(s));
+    if (S.kind[s] === 2 && !this.isPlayerDriven(s)) this.scoutStats.gone++;
     S.used[s] = 0;
     this.quietMen[s] = NaN;
     S.units.delete(S.id[s]);
@@ -815,17 +825,47 @@ export class WarEngine {
     }
   }
 
-  /** Men of `polity`'s armies within ~2 cells of `cell` (loyalty "guarnição"). */
-  private garrisonMen(polity: number, cell: number): number {
+  /**
+   * GDD §6f guarnição: men of `polity`'s soldier hosts standing in a town (within GARRISON_KM of it, no
+   * route, not in battle). Spatial hash of the day.
+   */
+  garrisonAt(polity: number, lon: number, lat: number): number {
     const S = this.S;
     if (!S.order.length) return 0;
     let men = 0;
-    const lon = simLonOf(cell);
-    const lat = simLatOf(cell);
-    this.near(lon, lat, 80, (s) => {
-      if (S.polity[s] === polity && S.kind[s] === 0 && kmBetween(lon, lat, S.lon[s], S.lat[s]) <= 80) men += S.men[s];
+    this.near(lon, lat, GARRISON_KM, (s) => {
+      if (S.polity[s] === polity && S.kind[s] === 0 && !S.routes[s] && !S.battle[s] && kmBetween(lon, lat, S.lon[s], S.lat[s]) <= GARRISON_KM) men += S.men[s];
     });
     return men;
+  }
+
+  /** Soldier hosts of a realm (rebels with none left lose their rising). */
+  hostCount(polity: number): number {
+    return this.armiesOf(polity, 0);
+  }
+
+  /** Polity besieging the town (0 = no siege). */
+  besieger(sid: number): number {
+    for (const sg of this.S.sieges) if (sg.sid === sid) return sg.att;
+    return 0;
+  }
+
+  /**
+   * GDD §6f levante: the rebel host musters at once in the town that rose (no stage, cap, manpower or
+   * Autoridade gate: the people take up arms). The men were already taken from the risen towns.
+   */
+  spawnRebelHost(polity: number, sid: number, men: number, day: number): number {
+    const b = this.bridge;
+    if (!b || this.S.order.length >= MAX || !this.checkActive()) return 0;
+    const st = b.raw(sid);
+    if (!st || !st.alive || st.polity !== polity) return 0;
+    const n = Math.max(MIN_ARMY_MEN, Math.floor(men));
+    const ord = this.nextOrdinal(polity);
+    const q = 0.75 + 0.05 * st.stage;
+    const s = this.spawn(0, polity, n, st.cell, st.lon, st.lat, day, sid, q, hostName(b.shortName(polity) || "Sem-Nome", ord), ord);
+    if (s < 0) return 0;
+    this.S.drawn[s] = 0;
+    return this.S.id[s];
   }
 
   /** Moving from (lon0, lat0) to (lon1, lat1) enters deeper into a hostile ZOC? */
@@ -1093,6 +1133,15 @@ export class WarEngine {
       this.detStamp = new Uint32Array(SIM_CELLS);
       this.detHeap = new MinHeap(4096);
     }
+    // Fail fast (perf): an exhaustive A* that cannot reach the goal floods the whole open region first
+    // (~90K cells for the bot realm hemmed in by closed borders). Reachability is symmetric (same
+    // passable / closed / corner rules both ways), so a small pocket around either end that never
+    // meets the other end proves "no way" exactly: same answer, a fraction of the work.
+    if (this.detourPocket(to, from, closed) || this.detourPocket(from, to, closed)) {
+      this.prof.detours++;
+      this.prof.detourFails++;
+      return null;
+    }
     const g = this.detG;
     const prev = this.detPrev!;
     const stamp = this.detStamp!;
@@ -1107,7 +1156,12 @@ export class WarEngine {
     while (heap.n > 0) {
       const c = heap.pop();
       if (c === to) break;
-      if (++work > DETOUR_MAX_WORK) return null;
+      if (++work > DETOUR_MAX_WORK) {
+        this.prof.detours++;
+        this.prof.detourFails++;
+        this.prof.detourWork += work;
+        return null;
+      }
       const cx = c % SIM_W;
       const cy = (c - cx) / SIM_W;
       const gc = g[c];
@@ -1133,11 +1187,58 @@ export class WarEngine {
         }
       }
     }
-    if (stamp[to] !== gen) return null;
+    this.prof.detours++;
+    this.prof.detourWork += work;
+    if (stamp[to] !== gen) {
+      this.prof.detourFails++;
+      return null;
+    }
     const out: number[] = [];
     for (let c = to; c >= 0; c = prev[c]) out.push(c);
     out.reverse();
     return out;
+  }
+
+  /**
+   * Flood from `a` over the detour's step rules (closed cells blocked; `a` and `b` need not be open) up to
+   * DETOUR_POCKET cells. True = the flood ran out without meeting `b` (b is unreachable from a).
+   */
+  private detourPocket(a: number, b: number, closed: (cell: number) => boolean): boolean {
+    const P = this.planner;
+    const stamp = this.detStamp!;
+    const gen = ++this.detGen;
+    const q = this.detQueue;
+    let head = 0;
+    let tail = 0;
+    q[tail++] = a;
+    stamp[a] = gen;
+    while (head < tail) {
+      const c = q[head++];
+      const cx = c % SIM_W;
+      const cy = (c - cx) / SIM_W;
+      for (let dy = -1; dy <= 1; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= SIM_H) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const n = y * SIM_W + ((cx + dx) & (SIM_W - 1));
+          if (stamp[n] === gen) continue;
+          // Exactly the A*'s edge rule: the corner test first (no exceptions, as in detour), then the
+          // other end (start / goal need not be open), then open cells only.
+          if (dx && dy) {
+            const o1 = cy * SIM_W + ((cx + dx) & (SIM_W - 1));
+            const o2 = y * SIM_W + cx;
+            if (closed(o1) || closed(o2) || !P.passable(o1) || !P.passable(o2)) continue;
+          }
+          if (n === b) return false;
+          if (!P.passable(n) || closed(n)) continue;
+          if (tail >= DETOUR_POCKET) return false;
+          stamp[n] = gen;
+          q[tail++] = n;
+        }
+      }
+    }
+    return true;
   }
 
   private setRoute(s: number, r: RouteRec, day: number): void {
@@ -1213,7 +1314,11 @@ export class WarEngine {
       const q = S.queue.shift()!;
       if (!S.used[q.slot] || S.id[q.slot] !== q.armyId) continue;
       if (S.battle[q.slot] || S.retreatUntil[q.slot] > day) continue;
+      const w0 = this.prof.planWork;
       const r = this.planFor(q.slot, q.toLon, q.toLat, day, true);
+      const k = S.kind[q.slot];
+      this.prof.kindWork[k] += this.prof.planWork - w0;
+      this.prof.kindPlans[k]++;
       if (typeof r !== "string") this.setRoute(q.slot, r, day);
     }
     // 3. Movement (id order).
@@ -1370,7 +1475,10 @@ export class WarEngine {
         return;
       }
       // AI scouts back home from exploring melt into the town (frees the realm for a fresh party).
-      if (S.kind[s] === 2 && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
+      if (S.kind[s] === 2 && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) {
+        this.scoutStats.home++;
+        return;
+      }
       if (wasRetreat) {
         // Safe at the refuge: the rout ends today (upkeepDay clears it), the regroup goes on.
         S.retreatUntil[s] = day;
@@ -1394,7 +1502,7 @@ export class WarEngine {
     const own = this.ctx.field.owner;
     const knows = this.unitHooks.knows;
     const home = this.bridge?.raw(S.home[s]);
-    if (S.men[s] < S.menMax[s] * 0.5) {
+    if (S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC) {
       S.flags[s] &= ~ARMY_FLAG.exploring;
       if (home && home.polity === pol && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) > 30) this.requestMove(s, home.lon, home.lat, day);
       this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} voltam para casa`, "Cansados e desfalcados, os batedores encerram a exploração e retornam à cidade.");
@@ -1408,7 +1516,7 @@ export class WarEngine {
     let bLat = 0;
     for (let k = 0; k < 14; k++) {
       const ang = rng.next() * Math.PI * 2;
-      const km = 220 + rng.next() * 320;
+      const km = 180 + rng.next() * 220;
       const lat = S.lat[s] + (km / 111) * Math.sin(ang);
       if (lat > 72 || lat < -55) continue;
       const lon = wrapLon(S.lon[s] + ((km / 111) * Math.cos(ang)) / Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
@@ -1428,6 +1536,9 @@ export class WarEngine {
 
   private upkeepDay(s: number, day: number): void {
     const S = this.S;
+    // An exploring scout worn below SCOUT_HOME_FRAC turns home mid-leg (checked every 5 days), not only
+    // at the next waypoint: legs are 180-400 km, and waiting for the waypoint lost ~4 in 10 AI parties.
+    if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring && S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC && !S.battle[s] && (day + S.id[s]) % 5 === 0) this.exploreNext(s, day);
     // An exploring scout left without a route (blocked plan, new order) tries again every 10 days.
     if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring && !S.routes[s] && !S.battle[s] && (day + S.id[s]) % 10 === 0) {
       let queued = false;
@@ -1554,6 +1665,7 @@ export class WarEngine {
     if (this.planner.mc[to] >= 255) return this.ctx.world.grid.land[to] < 128 && this.ctx.world.grid.terrain[to] === TERRAIN.sea ? "openSea" : "unreachable";
     for (let k = S.queue.length - 1; k >= 0; k--) if (S.queue[k].slot === s) S.queue.splice(k, 1);
     S.queue.push({ slot: s, armyId: S.id[s], toLon, toLat, day });
+    if (S.queue.length > this.prof.queuePeak) this.prof.queuePeak = S.queue.length;
     S.lastPlan[s] = day;
     return null;
   }
@@ -2542,19 +2654,9 @@ export class WarEngine {
     if (state === "fallen") {
       const st = b.raw(sg.sid);
       if (st && st.polity === sg.def) {
-        // The town and its basin (2 cells) fall under the besieger's occupation.
-        const cx = sg.cell % SIM_W;
-        const cy = (sg.cell / SIM_W) | 0;
-        const owner = this.ctx.field.owner;
-        for (let dy = -2; dy <= 2; dy++) {
-          const y = cy + dy;
-          if (y < 0 || y >= SIM_H) continue;
-          for (let dx = -2; dx <= 2; dx++) {
-            const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
-            if (owner[c] === sg.def) this.occupyCell(c, sg.att);
-          }
-        }
-        this.occupyCell(sg.cell, sg.att);
+        // GDD §6f: the town falls with its whole territory (the occupier uses its land and nodes
+        // until the peace). Before city territories existed (first month): the 2-cell basin.
+        this.occupyCity(sg.sid, sg.def, sg.att, sg.cell);
         b.addLoyalty(sg.sid, -20);
         if (this.lumeHooks) {
           for (const id of sg.armies) {
@@ -2692,6 +2794,35 @@ export class WarEngine {
     this.S.occupationRev++;
   }
 
+  /** A town falls (siege): every cell of its territory still the defender's comes under `att`. */
+  private occupyCity(sid: number, def: number, att: number, townCell: number): void {
+    const owner = this.ctx.field.owner;
+    const cells = this.bridge?.territoryCells?.(sid) ?? [];
+    if (cells.length) {
+      for (const c of cells) if (owner[c] === def) this.occupyCell(c, att);
+    } else {
+      const cx = townCell % SIM_W;
+      const cy = (townCell / SIM_W) | 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= SIM_H) continue;
+        for (let dx = -2; dx <= 2; dx++) {
+          const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
+          if (owner[c] === def) this.occupyCell(c, att);
+        }
+      }
+    }
+    this.occupyCell(townCell, att);
+  }
+
+  /** The town is retaken: the cells of its territory held by `occupier` are freed. */
+  private liberateCity(sid: number, townCell: number, occupier: number): void {
+    const occ = this.occupation;
+    const cells = this.bridge?.territoryCells?.(sid) ?? [];
+    for (const c of cells) if (occ[c] === occupier) this.freeCell(c);
+    if (occ[townCell] === occupier) this.freeCell(townCell);
+  }
+
   private freeCell(c: number): void {
     const occ = this.occupation;
     if (!occ[c]) return;
@@ -2714,39 +2845,25 @@ export class WarEngine {
         if (o && (owner[c] === o || !owner[c] || !this.hostile(o, owner[c]))) this.freeCell(c);
       }
     }
-    if (!S.order.length) return;
-    const g = this.ctx.world.grid;
+    // GDD §6f: hosts no longer turn cells (only towns are conquered, by siege). A host of the owner
+    // (or of a realm not at war with it) standing on an occupied town of its side, uncontested,
+    // retakes it with its whole territory.
+    if (!S.occCount || !S.order.length) return;
     const b = this.bridge!;
     for (const s of S.order) {
       if (S.kind[s] !== 0 || S.men[s] < this.minHost(S.polity[s]) || S.retreatUntil[s] > day || S.battle[s] || this.foe[S.polity[s]] !== 1) continue;
-      if (this.contested(s, day)) continue;
       const pol = S.polity[s];
-      const z = zocKm(S.men[s]);
       const c0 = S.cell[s];
-      const cx = c0 % SIM_W;
-      const cy = (c0 / SIM_W) | 0;
-      const ry = Math.min(3, Math.ceil(z / g.cellKmY));
-      const rx = Math.min(8, Math.ceil(z / Math.max(1, g.cellKmX[cy])));
-      for (let dy = -ry; dy <= ry; dy++) {
-        const y = cy + dy;
-        if (y < 0 || y >= SIM_H) continue;
-        for (let dx = -rx; dx <= rx; dx++) {
-          const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
-          const o = owner[c];
-          if (!o) continue;
-          if (kmBetween(S.lon[s], S.lat[s], simLonOf(c), simLatOf(c)) > z) continue;
-          if (o !== pol && this.hostile(pol, o)) {
-            if (occ[c] === pol) continue;
-            // A walled town (vila+) is taken by siege, not by walking past it.
-            const sid = b.settlementAt(c);
-            if (sid) {
-              const st = b.raw(sid);
-              if (st && !st.mobile && st.stage >= 2) continue;
-            }
-            this.occupyCell(c, pol);
-          } else if (occ[c] && this.hostile(occ[c], pol) && (o === pol || !this.hostile(o, pol))) this.freeCell(c);
-        }
-      }
+      const sid = b.settlementAt(c0);
+      if (!sid) continue;
+      const st = b.raw(sid);
+      if (!st || st.mobile) continue;
+      const o = occ[st.cell];
+      if (!o || !this.hostile(o, pol) || owner[st.cell] !== st.polity) continue;
+      if (st.polity !== pol && this.hostile(st.polity, pol)) continue;
+      if (kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) > SHELTER_KM * 2) continue;
+      if (this.contested(s, day)) continue;
+      this.liberateCity(sid, st.cell, o);
     }
   }
 
@@ -2894,18 +3011,39 @@ export class WarEngine {
     return { ok: true, createdId: this.S.id[s] };
   }
 
-  /** The column reached its goal: found an aldeia there when the land allows it, else wait for a new order. */
-  private colonistsArrive(s: number, day: number): void {
+  /**
+   * GDD §6f founding at the column's exact point (no snapping): 100 km from every town, ~10 km off
+   * the resource nodes, free or own land. AI columns nudge a little around the point. Returns the
+   * new town id, or the refusal reason.
+   */
+  private foundHere(s: number, pop: number, day: number): { sid: number; reason: OrderRejectReason; text: string } {
     const S = this.S;
     const b = this.bridge!;
     const pol = S.polity[s];
-    const c = S.cell[s];
-    // One rule (society.canFoundAt): the column settles on its cell or the nearest valid cell
-    // within 2; "não podem assentar" only when no cell around can hold a town.
-    const sid = b.foundSettlement(pol, c, Math.round(S.men[s]), day);
+    const ai = pol !== this.ctx.diplomacy.playerPolity;
+    if (!b.foundCity) {
+      const sid = b.foundSettlement(pol, S.cell[s], pop, day);
+      return { sid, reason: "invalid", text: "" };
+    }
+    const sid = b.foundCity(pol, S.lon[s], S.lat[s], pop, day, ai);
+    if (sid) return { sid, reason: "invalid", text: "" };
+    const chk = b.checkFound?.(pol, S.lon[s], S.lat[s]);
+    const r = chk?.reason ?? "land";
+    const reason: OrderRejectReason = r === "nearCity" ? "foundNearCity" : r === "onNode" ? "foundOnNode" : r === "foreign" ? "foundForeign" : "foundLand";
+    const text = chk ? foundRefusalText(chk) || ORDER_REJECT_TEXT[reason] : ORDER_REJECT_TEXT[reason];
+    return { sid: 0, reason, text };
+  }
+
+  /** The column reached its goal: found an aldeia there when the land allows it, else wait for a new order. */
+  private colonistsArrive(s: number, day: number): OrderRejectReason | null {
+    const S = this.S;
+    const b = this.bridge!;
+    const pol = S.polity[s];
+    const f = this.foundHere(s, Math.round(S.men[s]), day);
+    const sid = f.sid;
     if (!sid) {
-      this.alertFor(s, "colonistsArrived", "armyArrived", day, `${S.names[s]} não podem assentar aqui`, "A terra está tomada, perto demais de outra cidade, ou guardada por um Rascunho. Mova os colonos para terra livre.");
-      return;
+      this.alertFor(s, "colonistsArrived", "armyArrived", day, `${S.names[s]} não podem assentar aqui`, `${f.text || "A terra não permite uma cidade aqui."} Mova os colonos e tente de novo.`);
+      return f.reason;
     }
     const st = b.raw(sid);
     const name = st ? st.name : "uma aldeia";
@@ -2928,6 +3066,7 @@ export class WarEngine {
     b.pushTransfer({ kind: "stamp", day, polityId: pol, fromIds: [], lon: S.lon[s], lat: S.lat[s], radiusKm: 40, eventId: 0 });
     this.alertFor(s, "colonistsArrived", "armyArrived", day, `Nasce ${name}`, `${S.names[s]} fundaram ${name}. O reino cresce.`);
     this.kill(s);
+    return null;
   }
 
   /** Colonists inside the ZOC of a hostile host are captured (the column is lost). */
@@ -3809,21 +3948,8 @@ export class WarEngine {
         if (o && winners.includes(o) && !taken.some((x) => x.sid === sid)) taken.push({ sid, to: o });
       }
     }
-    // Occupied land of the losers changes hands too (user request 2026-12-04: a conquest that does
-    // not stick makes the whole war useless); with fixed borders it stays until another war.
-    if (S.occCount) {
-      const owner = this.ctx.field.owner;
-      const byWinner = new Map<number, number[]>();
-      for (const c of this.occCells()) {
-        const o = occ[c];
-        const was = owner[c];
-        if (!o || !winners.includes(o) || !was || was === o || dip.warBetween(o, was) !== war) continue;
-        let list = byWinner.get(o);
-        if (!list) byWinner.set(o, (list = []));
-        list.push(c);
-      }
-      for (const [w, cells] of byWinner) this.ctx.field.assign(cells, cells.length, w, 30);
-    }
+    // GDD §6f (replaces the §6e cell cession): only towns change hands; each carries its whole
+    // territory (society moveSettlement), so no loose occupied cells are ceded.
     for (const t of taken) {
       const st = b.raw(t.sid);
       if (!st) continue;
@@ -3988,13 +4114,49 @@ export class WarEngine {
     this.seenViewer = viewer;
     this.seenDay = day;
     const mask = this.seenMask;
-    mask.fill(0);
-    if (!viewer || !this.bridge) return;
+    if (!viewer || !this.bridge) {
+      mask.fill(0);
+      this.seenKey = "";
+      return;
+    }
     const vp = this.viewerPol;
     vp.fill(0);
     const mark = (this.ctx.society as { markLineage?: (l: number, out: Uint8Array) => void }).markLineage;
     if (mark) mark(viewer, vp);
     else for (const p of this.ctx.society.polities()) if (p.lineageId === viewer) vp[p.id] = 1;
+    // Same owners and same viewer realms as the last scan: the mask is unchanged (skip the 512K scan).
+    const rev = this.ctx.field.ownerRev?.();
+    let key = "";
+    if (rev !== undefined) {
+      key = `${viewer}:${rev}:`;
+      for (let p = 0; p < vp.length; p++) if (vp[p]) key += p + ",";
+      if (key === this.seenKey) return;
+    }
+    this.seenKey = key;
+    mask.fill(0);
+    // GDD §6f: a settled realm's land is the sum of its towns' territories, so mark the blocks of those
+    // cells (a few thousand) instead of scanning the grid. Bands keep the full scan (roaming land).
+    const b = this.bridge;
+    if (b.territoryCells) {
+      const pols: number[] = [];
+      let settled = true;
+      for (let p = 0; p < vp.length && settled; p++)
+        if (vp[p]) {
+          const st = b.stageOf(p);
+          if (st === null || st === "band") settled = false;
+          else pols.push(p);
+        }
+      if (settled) {
+        for (const p of pols)
+          for (const sid of b.settlementsOf(p)) {
+            for (const c of b.territoryCells(sid)) {
+              const x = c % SIM_W;
+              mask[((((c - x) / SIM_W) / VB) | 0) * VW + ((x / VB) | 0)] = 1;
+            }
+          }
+        return;
+      }
+    }
     const owner = this.ctx.field.owner;
     // Block by block: a block already marked (by an earlier row of its block row) is skipped.
     for (let y = 0; y < SIM_H; y++) {
@@ -4641,13 +4803,14 @@ export class WarEngine {
     if (S.kind[s] === 1 && us.length === 1) {
       const before = S.used[s] ? S.id[s] : 0;
       this.clearRoute(s);
-      this.colonistsArrive(s, day);
-      return S.used[s] && S.id[s] === before ? { ok: false, reason: "invalid" } : { ok: true };
+      const why = this.colonistsArrive(s, day);
+      return S.used[s] && S.id[s] === before ? { ok: false, reason: why ?? "invalid" } : { ok: true };
     }
-    // A colono marching inside a host: found the village where the host stands.
+    // A colono marching inside a host: found the village where the host stands (exact point).
     const u = us[i];
-    const sid = this.bridge!.foundSettlement(polity, S.cell[s], Math.round(u.men), day);
-    if (!sid) return { ok: false, reason: "invalid" };
+    const f = this.foundHere(s, Math.round(u.men), day);
+    const sid = f.sid;
+    if (!sid) return { ok: false, reason: f.reason };
     us.splice(i, 1);
     S.men[s] = Math.max(0, S.men[s] - u.men);
     S.menMax[s] = Math.max(S.men[s], S.menMax[s] - u.maxMen);
@@ -4816,6 +4979,7 @@ export class WarEngine {
       }
       // 4. Scouts worn down to nothing are gone.
       if (S.kind[s] === 2 && S.men[s] < 5) {
+        if (!this.isPlayerDriven(s)) this.scoutStats.lost++;
         this.alertFor(s, "starving", "armyArrived", day, `${S.names[s]} se perderam`, "Longe demais das cidades, os batedores não voltaram.");
         this.kill(s);
       }
@@ -4824,6 +4988,8 @@ export class WarEngine {
 
   /** unitsDay quiet cache per slot (never saved; NaN = do the full pass). */
   private quietMen = new Float64Array(MAX).fill(NaN);
+  /** Harness only (never read by the sim, not saved): AI exploradores ordered, gone (any cause), back home. */
+  readonly scoutStats = { ordered: 0, gone: 0, home: 0, lost: 0 };
   private quietLen = new Int32Array(MAX);
   private quietVis = new Float64Array(MAX);
   /** aiUnits scratch: over-limit realm → its host that sends a unit home. */
@@ -4875,19 +5041,31 @@ export class WarEngine {
   }
 
   /**
-   * AI realms explore too (user request 2026-12-04): about every three years a chiefdom, kingdom or
+   * AI realms explore too (user request 2026-12-04): about every six years a chiefdom, kingdom or
    * empire without exploradores in the field orders one in its capital; it leaves exploring on its own.
+   * At most AI_SCOUTS_MAX AI parties in the world at once (perf: each 180-400 km leg is a fresh path
+   * search; every three years with no cap, scouts took ~3/4 of all AI route planning).
    */
   private aiScouts(day: number): void {
     const S = this.S;
     const b = this.bridge!;
     const player = this.ctx.diplomacy.playerPolity;
     const has = this.eMark;
-    for (const s of S.order) if (S.kind[s] === 2) has[S.polity[s]] = 2;
-    for (const q of S.builds) if (q.k === UNIT_CODE.explorador) has[q.polity] = 2;
+    let live = 0;
+    for (const s of S.order)
+      if (S.kind[s] === 2) {
+        has[S.polity[s]] = 2;
+        if (S.polity[s] !== player) live++;
+      }
+    for (const q of S.builds)
+      if (q.k === UNIT_CODE.explorador) {
+        has[q.polity] = 2;
+        if (q.polity !== player) live++;
+      }
     for (const p of b.polityList()) {
       const id = p.id;
-      if (p.died || id === player || has[id] === 2 || (id * 7 + S.month) % 36 !== 0) continue;
+      if (live >= AI_SCOUTS_MAX) break;
+      if (p.died || id === player || has[id] === 2 || (id * 7 + S.month) % 72 !== 0) continue;
       const stg = b.stageOf(id);
       if (stg !== "chiefdom" && stg !== "kingdom" && stg !== "empire") continue;
       const capSid = b.capitalOf(id);
@@ -4895,7 +5073,10 @@ export class WarEngine {
       const r = this.econOf(id);
       const def = UNIT_DEFS.explorador;
       if (r.riqueza < def.riqueza * 3 || r.mao < def.mao * 2) continue;
-      this.buildUnit(id, capSid, "explorador", day);
+      if (this.buildUnit(id, capSid, "explorador", day).ok) {
+        this.scoutStats.ordered++;
+        live++;
+      }
     }
     for (const s of S.order) has[S.polity[s]] = 0;
     for (const q of S.builds) has[q.polity] = 0;
@@ -5301,6 +5482,7 @@ export class WarEngine {
       this.sentName.fill("");
       this.alerts = [];
       this.seenDay = -999;
+      this.seenKey = "";
       this.hUsedN = 0;
       this.hHead.fill(-1);
       this.rebuildHash();
@@ -5319,6 +5501,8 @@ export class WarEngine {
   /** Harness/debug counters. */
   stats() {
     const S = this.S;
-    return { units: S.order.length, battles: S.battles.length, queue: S.queue.length, budget: S.budget, nodes: this.planner.nodes, edges: this.planner.edges, planWork: this.prof.planWork, cacheHits: this.planner.cacheHits };
+    let scouts = 0;
+    for (const s of S.order) if (S.kind[s] === 2 && !this.isPlayerDriven(s)) scouts++;
+    return { scouts, scoutOrdered: this.scoutStats.ordered, scoutGone: this.scoutStats.gone, scoutHome: this.scoutStats.home, scoutLost: this.scoutStats.lost, units: S.order.length, battles: S.battles.length, queue: S.queue.length, budget: S.budget, nodes: this.planner.nodes, edges: this.planner.edges, planWork: this.prof.planWork, cacheHits: this.planner.cacheHits };
   }
 }

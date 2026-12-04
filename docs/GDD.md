@@ -330,7 +330,36 @@ Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios
 - **Colonos esperam:** mover colonos do jogador só os leva ao destino; a aldeia nasce apenas com **Colonizar**. A IA continua assentando na chegada.
 - **Frota em dois toques:** como em terra, o 1º toque marca o destino (linha dourada tracejada), o 2º toque no mesmo ponto confirma; Esc desfaz.
 - **Seletor de toque:** um clique sobre várias coisas clicáveis (hostes, frotas, colonos, cidade) abre a lista **Neste ponto** para escolher.
-- **Exploradores sozinhos:** botão **Explorar** na unidade de exploradores; eles escolhem o próximo destino (preferem povos desconhecidos, depois terra livre, longe de casa) e voltam para casa abaixo de metade dos homens. A IA (chefia ou acima) encomenda um explorador na capital a cada ~3 anos quando não tem nenhum em campo e o manda explorar; ao voltar, ele se dissolve na cidade.
+- **Exploradores sozinhos:** botão **Explorar** na unidade de exploradores; eles escolhem o próximo destino (preferem povos desconhecidos, depois terra livre, longe de casa) e voltam para casa abaixo de 60% dos homens (checado no caminho, não só ao chegar). A IA (chefia ou acima) encomenda um explorador na capital a cada ~6 anos quando não tem nenhum em campo e o manda explorar (no máximo 12 grupos da IA no mundo ao mesmo tempo, por desempenho); ao voltar, ele se dissolve na cidade.
+
+## 6f. Território das cidades e Revolta — decisões do usuário, 2026-12-04
+
+**Território por cidade (substitui a borda "viva" de povos assentados e a área de 60 km das jazidas):**
+- Toda cidade de um povo assentado (tribo ou acima) tem o **seu território**: um conjunto de células do reino. A borda do reino é a **soma dos territórios** das suas cidades; não existe terra do reino sem cidade. Bandos continuam com bordas errantes.
+- O território **cresce sobre terra livre conforme a população** da cidade (raio que sobe com a raiz da população). Uma cidade recém-fundada (~1 mil pessoas ou menos) tem **muito pouco** território (a própria célula e quase nada em volta); uma Vila de 5 mil tem algumas dezenas de km; uma grande cidade, centenas. Em paz o território **nunca toma terra de outra cidade**, só terra livre. Células do reino entre duas cidades próprias ficam com a mais próxima.
+- **Área de segurança de 100 km:** cada cidade tem um raio de 100 km. Toda **jazida** (nó de recurso) dentro desse raio **e em território do próprio reino** é sempre dessa cidade; jazida em terra de outro reino nunca é usada. A cidade usa as jazidas do seu território mais as da sua área de segurança (dentro do reino).
+- **Distância mínima de 100 km:** nenhuma cidade nova (jogador **e IA**, de qualquer reino) pode nascer a menos de 100 km de outra cidade. Acampamentos de bandos nômades ficam fora da regra. Cidades que já existem a menos disso continuam onde estão. As aldeias dos reinos do início também respeitam os 100 km.
+- **Fundar dentro do território de outra cidade (do próprio reino):** o território é **dividido** — as células mais próximas da cidade nova passam para ela, **menos** as que estão a até 100 km de uma cidade existente (a área de segurança protege a terra e as jazidas dela). Fundar em terra de outro reino continua recusado.
+- **Não fundar em cima de jazida:** a cidade nasce no ponto exato onde o colono está (não pula para o centro da célula nem para a jazida); fundar a menos de ~10 km de uma jazida é recusado com o motivo ("em cima de uma jazida"). A IA também evita.
+- **Botão "Ver área"** (cartão da cidade): mostra o **território da cidade** (contorno) e o **círculo de 100 km** da área de segurança, destacando as jazidas que são dela.
+- **Colono selecionado:** mostra um círculo de 100 km em volta do colono (prévia da área de segurança da cidade que ele fundaria), **círculos vermelhos de 100 km** em volta de todas as cidades (de qualquer reino) onde não se pode fundar, e a **prévia dos territórios** depois da fundação, avisando qual cidade perde terra e se alguma perde jazida.
+
+**Conquista:** na guerra só se conquistam **cidades**; terra sem cidade não é tomada sozinha (hostes não viram células). Quando uma cidade cai no cerco, ela é **ocupada na hora com todo o seu território** (o ocupante já usa a terra e as jazidas); a posse definitiva vem na paz com **Ceder o ocupado**; a paz branca devolve tudo. (Substitui a cessão de células ocupadas de §6e.)
+
+**Revolta (substitui a separação instantânea):**
+- Cada cidade tem uma **% de revolta** (o inverso da lealdade) com os **motivos e o peso de cada um** visíveis no tooltip: distância à capital além do alcance da coroa, cultura diferente, legitimidade, reino grande demais para o estágio, terra fragmentada/ilhas, ligação por rio/Veio/Rota da Coroa, guerra, padrão de vida, impostos, guarnição, Casa do Governador, orçamento da Corte, alívio de imposto.
+- **Ícone na placa da cidade:** amarelo = risco; vermelho = levante iminente.
+- **Mapa "Revolta":** cada território pintado de **verde** (tranquilo; quanto mais verde, mais calmo) a **vermelho** (quanto mais vermelho, mais perto do levante).
+- **Levante:** quando a revolta fica crítica por tempo bastante, a cidade **se levanta** (sem sorteio na adesão): nasce uma nação rebelde e uma hoste rebelde com **5% a 20% da população** da cidade (pela força da revolta), e começa na hora uma **guerra de independência** contra o reino. **Cidades vizinhas aderem por motivo** (revolta alta, a até ~160 km de uma cidade levantada, sem guarnição; cultura igual à dos rebeldes pesa a favor); o aviso diz quem aderiu e por quê.
+- **Fim do levante:** se as hostes rebeldes são destruídas e o reino retoma as cidades, a revolta **perde** e as cidades voltam ao reino (revolta baixa por um tempo). Se a revolta resiste (paz assinada ou o reino desiste depois de alguns anos), ficam independentes **só as cidades levantadas** (a de origem e as que aderiram).
+- **Administração (para segurar as cidades afastadas):**
+  - **Orçamento da Corte** aumenta o alcance da coroa (em dias); no vermelho o alcance encolhe.
+  - **Casa do Governador** (nova obra, Vila ou maior): a cidade e as vizinhas (~200 km) contam a distância a partir dela, não só da capital.
+  - **Guarnição:** uma hoste própria parada na cidade reduz a revolta e o tamanho de um levante.
+  - **Alívio de imposto** por cidade: menos receita, menos revolta.
+  - **Rotas da Coroa** ligando a cidade à capital contam como ligação (como rio/Veio).
+  - A IA usa as mesmas ferramentas.
+- **Números da implementação (ajustáveis):** amarelo a partir de 55% de revolta, vermelho a partir de 75% (lealdade < 25); o levante vem após **5 anos** no vermelho; adesão com revolta ≥ 60% (≥ 50% se for a mesma gente dos rebeldes), a até 160 km e sem guarnição; esmagado, o levante deixa as cidades calmas por **20 anos**; a coroa desiste (independência) após **5 anos** de guerra; numa guerra distante (sem hostes) a coroa tenta esmagar o levante uma vez por mês, com chance maior quanto mais gente tiver. Corte: alcance × 0,7 (orçamento 0) a × 1,3 (100%), × 1 no padrão (60%). Casa do Governador: Vila ou maior, sem Ideia, pedra 80 / madeira 40 / ferramentas 15 / obra 150, nível único. Guarnição: hoste própria parada a até ~22 km da cidade. Alívio de imposto: a cidade paga 40% da capitação e do imposto de produção. A IA liga o alívio com revolta ≥ 66% e desliga com ≤ 40%, pede a Casa do Governador em Vilas longe da capital e manda uma hoste ociosa para a cidade mais inquieta.
 
 ## 7. Guerra (M2)
 

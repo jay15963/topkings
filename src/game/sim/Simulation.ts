@@ -69,6 +69,7 @@ import { createIdeas, isResearchOrder, type IdeasApi, type IdeaSettlement } from
 import { createEconomy, type EconomyImpl } from "./economy";
 import { wireEconomy, isEconOrder, econEventToChronicle } from "./economy/wire";
 import { areaPotentials } from "./economy/deposits";
+import { foundRefusalText } from "./society/territory";
 import { WAR_REACH_DAYS } from "./crown/reach";
 import { TimelapseRecorder } from "../../ui/hud/silence/timelapse";
 import { SIM_PROTOCOL_VERSION } from "./protocol";
@@ -147,6 +148,10 @@ export interface SimProfile {
 
 /** Cells per checksum slice of a stepped checkpoint (1/16 of the field). */
 const CHECKSUM_BLOCK_CELLS = 32768;
+/** GDD §6f: the city-territory plane (2 MB) is resent at most this often in sim days (sooner when urgent). */
+export const CITY_LAYER_MIN_DAYS = 10;
+/** GDD §6f: the per-town revolt layer is resent at most this often (it changes monthly). */
+export const REVOLT_LAYER_MIN_DAYS = 5;
 /** Harness only (TOPKINGS_STRICT_RESTORE=1): a restore whose state checksum differs throws instead of warning. */
 const STRICT_RESTORE_CHECKSUM = typeof process !== "undefined" && process.env?.TOPKINGS_STRICT_RESTORE === "1";
 
@@ -234,6 +239,12 @@ export class Simulation {
   private pendingAlerts: WarAlert[] = [];
   private sentRoutesOnce = false;
   private sentOccupationRev = -1;
+  /** GDD §6f city layer: revision and day of the last send (−1 = never). */
+  private sentTerritoryRev = -1;
+  private sentTerritoryDay = -1e9;
+  /** GDD §6f revolt layer: revision and day of the last send (−1 = never). */
+  private sentRevoltRev = -1;
+  private sentRevoltDay = -1e9;
 
   private constructor(opts: SimulationOptions, grid: SimGrid, field: InfluenceFieldImpl) {
     this.seedText = opts.seed.trim().toUpperCase() || "A7F3";
@@ -307,7 +318,14 @@ export class Simulation {
         const st = bridge.stageOf(p);
         return st !== null && st !== "band";
       };
-      field.setBorderRules(settled, (o, c) => !settled(o) || diplomacy.atWar(o, c));
+      // GDD §6f: settled land is the sum of its cities' territories (society/territory.ts). Influence
+      // never moves it (not even at war: only cities are conquered) and settled peoples never claim
+      // land by influence; bands still roam over free and band land.
+      field.setBorderRules(
+        settled,
+        (o, c) => !settled(o) && !settled(c),
+        (p) => !settled(p),
+      );
     }
     // M5 sim-diplo: ranking inputs (Ideas known, Tesouro; the crown adds people); reveal/knows come from world.fog.
     this.crown.setDiploHooks({
@@ -367,6 +385,17 @@ export class Simulation {
         const r = econ.applyOrder(order, day, source === "ai" ? "ai" : "player");
         return r ? { ok: false, reason: r } : { ok: true };
       };
+    }
+    {
+      // GDD §6f Revolta: the economy's administration inputs of the per-city revolt equation (the war
+      // module adds the garrison when it activates). Reads only: deterministic sim state.
+      const wb = bridge as import("./society/bridge").WarBridge | null;
+      const econ = this.economy;
+      wb?.setRevoltHooks?.({
+        courtLevel: (p) => econ.budgetLevel(p, "court"),
+        governorSeat: (id) => econ.governorSeat(id),
+        routeLinked: (id) => econ.routeLinked(id),
+      });
     }
     {
       // M5 sim-units: war/units.ts UnitHooks (borders from sim-diplo, sight from sim-explore, unit
@@ -1084,6 +1113,33 @@ export class Simulation {
       }
     }
 
+    // GDD §6f city layer: only when a territory changed, at most every CITY_LAYER_MIN_DAYS days.
+    let cityTerritory: Int32Array | null = null;
+    let cityTerritoryCells: { ids: number[]; cells: number[] } | null = null;
+    const terr = s.territory;
+    if (terr) {
+      const r = terr.rev();
+      if (r !== this.sentTerritoryRev && (this.sentTerritoryRev < 0 || day - this.sentTerritoryDay >= CITY_LAYER_MIN_DAYS || this.urgent)) {
+        // Its own buffer, cloned (not transferred) to the main thread: a 2 MB plane at most every few days.
+        cityTerritory = new Int32Array(SIM_CELLS);
+        cityTerritoryCells = terr.writeLayer(cityTerritory);
+        this.sentTerritoryRev = r;
+        this.sentTerritoryDay = day;
+      }
+    }
+
+    // GDD §6f revolt layer: after a monthly pass / rising / relief order, at most every few days.
+    let cityRevolt: import("./society/revolt").CityRevoltBlock | null = null;
+    const rv = s.revolt;
+    if (rv) {
+      const r = rv.rev();
+      if (r !== this.sentRevoltRev && (this.sentRevoltRev < 0 || day - this.sentRevoltDay >= REVOLT_LAYER_MIN_DAYS || this.urgent)) {
+        cityRevolt = rv.write(day);
+        this.sentRevoltRev = r;
+        this.sentRevoltDay = day;
+      }
+    }
+
     const prevSeq = this.seq;
     const settlements = s.writeSettlements(pool?.takeSettlements?.() ?? null);
     const settlementNames = s.settlementNamesSince(prevSeq);
@@ -1096,6 +1152,10 @@ export class Simulation {
       dirty,
       culture,
       fog,
+      cityTerritory,
+      cityTerritoryCells,
+      cityTerritoryRev: this.sentTerritoryRev,
+      cityRevolt,
       polities,
       settlements,
       settlementNames,
@@ -1181,11 +1241,24 @@ export class Simulation {
         this.areaPreview.set(a.id, c);
       }
       a.areaHere = c.v;
+      // GDD §6f: founding check at the exact point (cached per army and position; rechecked each 10 days).
+      const terr = this.society.territory;
+      if (terr) {
+        let f = this.foundCache.get(a.id);
+        if (!f || f.lon !== a.lon || f.lat !== a.lat || this.day - f.day >= 10) {
+          const pv = terr.check(player, a.lon, a.lat);
+          f = { lon: a.lon, lat: a.lat, day: this.day, v: { ok: pv.ok, reason: pv.reason, text: foundRefusalText(pv), nearId: pv.nearId, nearName: pv.nearName, nearKm: Math.round(pv.nearKm) } };
+          this.foundCache.set(a.id, f);
+        }
+        a.foundHere = f.v;
+      }
     }
+    if (this.foundCache.size > live.size) for (const id of this.foundCache.keys()) if (!live.has(id)) this.foundCache.delete(id);
     if (this.areaPreview.size > live.size) for (const id of this.areaPreview.keys()) if (!live.has(id)) this.areaPreview.delete(id);
   }
   private readonly areaPreview = new Map<number, { cell: number; stage: number; green: number; v: number[] }>();
   private readonly areaBuf = new Uint8Array(7);
+  private readonly foundCache = new Map<number, { lon: number; lat: number; day: number; v: NonNullable<import("./types").ArmyInfo["foundHere"]> }>();
 
   private crownSnapshot(take: (bytes: number) => ArrayBuffer | null): Partial<SimSnapshot> {
     const war = this.war;
@@ -1517,6 +1590,12 @@ export class Simulation {
         return { kind: "timelapse", frames: this.timelapse.frames };
       case "orderLog":
         return { kind: "orderLog", log: this.crown.orderLog().slice() };
+      case "foundPreview":
+        return { kind: "foundPreview", preview: this.society.territory ? this.society.territory.foundPreview(q.polityId, q.lon, q.lat, q.pop ?? 1000) : null };
+      case "cityArea":
+        return { kind: "cityArea", area: this.society.territory ? this.society.territory.cityArea(q.settlementId) : null };
+      case "revolt":
+        return { kind: "revolt", view: this.society.revolt ? this.society.revolt.view(q.settlementId, this.day) : null };
     }
   }
 }

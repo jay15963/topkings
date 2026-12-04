@@ -334,6 +334,13 @@ export function createCrownRoutes(host: CrownRouteHost) {
       }
       return out;
     },
+    /** GDD §6f: an active (not paused, running) route of p joins Feira seats a and b, either way. */
+    linksSeats(p: PolityId, a: SettlementId, b: SettlementId): boolean {
+      if (a < 0 || b < 0) return false;
+      for (const r of list)
+        if (r.polityId === p && !r.paused && r.status === "ok" && ((r.fromFeira === a && r.toFeira === b) || (r.fromFeira === b && r.toFeira === a))) return true;
+      return false;
+    },
     /** Yearly: drop routes of dead realms (deterministic order kept). */
     compact(alive: (p: PolityId) => boolean): void {
       list = list.filter((r) => alive(r.polityId));

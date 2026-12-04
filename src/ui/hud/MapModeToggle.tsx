@@ -1,7 +1,7 @@
 "use client";
 /**
  * ui-audio (docs/M1-SPEC.md §6): "Mapa: Reinos ˄" — a gold-edged lapis pill above "Próximo aviso"
- * that opens a small fan of three illuminated buttons (Reinos / Culturas / Lume). Key M cycles.
+ * that opens a small fan of illuminated buttons (Reinos, Culturas, Lume… Revolta). Key M cycles.
  * Emits bus "mapMode" (GameRoot forwards it to the worker and the renderer).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -12,6 +12,7 @@ import { attachCrown, useCrownView } from "./crown/crownStore";
 import { attachSimHud, useSimState } from "./simHud";
 import styles from "./MapModeToggle.module.css";
 import TeiaLegend from "./TeiaLegend";
+import RevoltLegend from "./RevoltLegend";
 
 export interface MapModeToggleProps {
   bus: Bus;
@@ -27,6 +28,7 @@ const HINT: Record<MapMode, string> = {
   teia: "feiras, pedágios e Rotas da Coroa",
   prosperidade: "padrão de vida do povo",
   instrucao: "escolas e letrados",
+  revolta: "risco de levante",
 };
 
 function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
@@ -105,6 +107,15 @@ function ModeIcon({ mode }: { mode: MapMode }): ReactElement {
           <path d="M0 -5 L0 8" />
         </g>
       );
+    // GDD §6f Revolta: a raised torch (the rising) over a cracked seal
+    case "revolta":
+      return (
+        <g fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M-2.2 -1.4 L2.2 -1.4 L1.2 9 L-1.2 9 Z" fill="currentColor" fillOpacity={0.35} strokeWidth={1.3} />
+          <path d="M0 -2.6 C-4.2 -4.6 -3.2 -8 -0.6 -10 C-0.8 -7.6 1.2 -7.4 1.6 -9 C4.4 -6.6 3.6 -3.6 0 -2.6 Z" fill="currentColor" fillOpacity={0.85} strokeWidth={1.1} />
+          <path d="M-8.6 3 L-5.4 1.4 M-8.8 7 L-5.2 6.4 M8.6 3 L5.4 1.4 M8.8 7 L5.2 6.4" strokeWidth={1.3} />
+        </g>
+      );
   }
 }
 
@@ -181,6 +192,7 @@ export default function MapModeToggle({ bus }: MapModeToggleProps) {
         ))}
       </div>
       <TeiaLegend bus={bus} shown={mode === "teia" && !open} />
+      <RevoltLegend bus={bus} shown={mode === "revolta" && !open} />
       <button
         type="button"
         className={styles.pill}

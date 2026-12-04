@@ -173,6 +173,17 @@ export class CrownStore {
     this.sim = sim;
   }
 
+  /** View-only worker query (null without a sim or on failure). */
+  async query(q: Parameters<SimClient["query"]>[0]): Promise<Awaited<ReturnType<SimClient["query"]>> | null> {
+    const sim = this.sim;
+    if (!sim || !sim.ready) return null;
+    try {
+      return await sim.query(q);
+    } catch {
+      return null;
+    }
+  }
+
   /** Dev `?warfake=1`: swap the snapshot feed for the fake (null = back to the real feed). */
   setFake(fake: CrownFeed | null): void {
     this.fake = fake;

@@ -390,6 +390,7 @@ function instLabel(m: MethodDef): string {
   if (x.armazem) parts.push(`armazém +${fmtNum(x.armazem)}`);
   if (x.obras) parts.push(`obras +${fmtNum(x.obras)}`);
   if (x.lume) parts.push(`Lume +${fmtNum(x.lume, 1)}`);
+  if (x.governo) parts.push("sede do governo (cidades até ~200 km contam a distância daqui)");
   return parts.join(" · ") || "efeito";
 }
 

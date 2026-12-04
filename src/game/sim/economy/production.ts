@@ -19,6 +19,7 @@ import {
   MAX_BUILDING_LEVEL,
   MAX_LOTS,
   STRATA_COUNT,
+  TAX_RELIEF_MUL,
   type BuildingDef,
   type Deposit,
   type EconEvent,
@@ -948,7 +949,8 @@ export function produceSlot(st: EconCore, slot: number, s: EconSettlementView, i
   let obraB = 0;
   let lume = 0;
   const instr = st.instrucao[slot];
-  const prodTax = fiscal.productionTaxRate(polity);
+  // GDD §6f Alívio de imposto: a relieved town pays TAX_RELIEF_MUL of its production tax.
+  const prodTax = fiscal.productionTaxRate(polity) * (s.relief ? TAX_RELIEF_MUL : 1);
   const toolPrice = SCR_PRICE[GOOD.ferramentas];
 
   for (let oi = 0; oi < nLots; oi++) {

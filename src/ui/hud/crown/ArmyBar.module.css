@@ -374,6 +374,14 @@
     radial-gradient(120% 140% at 30% 0%, rgba(255, 246, 214, 0.6), transparent 60%),
     linear-gradient(180deg, #f6d98a, #d4a94a 60%, #a8792a);
 }
+/* GDD §6f: the colonist stands where a town may not be founded (too close, on a node, foreign land). */
+.order[data-refused] {
+  color: #ffd9cc;
+  background:
+    radial-gradient(120% 140% at 30% 0%, rgba(255, 210, 190, 0.25), transparent 60%),
+    linear-gradient(180deg, #a5452c, #7d2c1a 60%, #5a1d10);
+  box-shadow: inset 0 0 0 1px rgba(255, 170, 140, 0.35);
+}
 
 @keyframes aim {
   50% {

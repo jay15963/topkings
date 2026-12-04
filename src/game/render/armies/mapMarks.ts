@@ -4,6 +4,9 @@
  *  - city nameplates (name + flag + population; red at war with the player, blue for allies, green
  *    on the player's own), picked ~5×/s by a greedy screen-space declutter (player > capital > size),
  *    explored land only, more of them as the view closes in (Atlas: great cities and capitals);
+ *  - GDD §6f: a revolt medallion on city plates (yellow = risk, red pulsing = rising imminent, banner =
+ *    risen) with the % and the two biggest causes on hover; in the "Revolta" map mode every plate
+ *    carries its revolt % chip (green → red);
  *  - a badge on every drawn host: realm flag, attrition bar (worst of supply and budget: red / yellow /
  *    green), reason medallion when attriting, land / sea medallion over colonists.
  * Reads the M5 snapshot fields loosely (ArmyInfo.attrition / .flag / .coastal, the player's allies):
@@ -14,7 +17,9 @@ import type { FrameInfo, LayerContext } from "../core/contract";
 import { W, project } from "../core/contract";
 import { STAGE_FOOTPRINT_KM } from "../cities/layout";
 import { ARMY_FLAG, SETTLEMENT_FLAG, SIM_H, SIM_W, type ArmyInfo, type FlagSpec, type PolityInfo, type SimSnapshot } from "../../sim/types";
-import { fmtPop, getMapOverlay, releaseMapOverlay, type ArmyBadge, type AttrIcon, type AttrTier, type CityPlate, type MapOverlay } from "./mapOverlay";
+import { fmtPop, getMapOverlay, releaseMapOverlay, type ArmyBadge, type AttrIcon, type AttrTier, type CityPlate, type MapOverlay, type PlateRevolt } from "./mapOverlay";
+import { REVOLT_FLAG, REVOLT_LABEL, REVOLT_TOP, type CityRevoltBlock } from "../../sim/society/revolt";
+import { RISE_MONTHS } from "../../sim/society/tuning";
 
 /** What the badge needs from a drawn host (armies/index.ts UnitRec). */
 export interface MarkUnit {
@@ -39,6 +44,36 @@ type ArmyM5 = ArmyInfo & {
 };
 
 const MAX_CITIES = 48;
+
+/** The plate's revolt medallion / chip for one town (null = nothing to show). */
+function plateRevolt(rv: number, fl: number, months: number, top: Uint8Array | undefined, k: number, mode: boolean): PlateRevolt | null {
+  if (fl & REVOLT_FLAG.capital) return null;
+  const risen = (fl & REVOLT_FLAG.risen) !== 0;
+  const tier: PlateRevolt["tier"] = risen ? "risen" : fl & REVOLT_FLAG.imminent ? "crit" : fl & REVOLT_FLAG.risk ? "warn" : "calm";
+  if (tier === "calm" && !mode) return null;
+  const lines: string[] = [];
+  if (risen) lines.push("Levantada: Guerra de Independência");
+  else if (tier === "crit") {
+    const left = Math.max(1, RISE_MONTHS - months);
+    lines.push(`Levante iminente: ~${left >= 12 ? `${Math.round(left / 12)} ano${left >= 18 ? "s" : ""}` : `${left} ${left > 1 ? "meses" : "mês"}`} no vermelho e a cidade se levanta`);
+  } else if (tier === "warn") lines.push("Risco de levante");
+  else lines.push((fl & REVOLT_FLAG.calm) !== 0 ? "Calma depois de um levante esmagado" : "Tranquila");
+  if (top && !risen) {
+    const causes: string[] = [];
+    for (let j = 0; j < 2; j++) {
+      const c = top[k * 2 + j];
+      if (c !== 255 && c < REVOLT_TOP.length) causes.push(REVOLT_LABEL[REVOLT_TOP[c]]);
+    }
+    if (causes.length) lines.push(`Motivos: ${causes.join(" · ")}`);
+  }
+  const calm: string[] = [];
+  if (fl & REVOLT_FLAG.garrison) calm.push("guarnição");
+  if (fl & REVOLT_FLAG.governor) calm.push("Casa do Governador");
+  if (fl & REVOLT_FLAG.relief) calm.push("alívio de imposto");
+  if (calm.length) lines.push(`Acalmam: ${calm.join(", ")}`);
+  return { tier, pct: rv, text: lines.join(" | "), chip: mode };
+}
+
 const PICK_EVERY_S = 0.2;
 /** Fallback "the village will reach the sea" distance to the coastline (km). */
 const COAST_KM = 14;
@@ -158,6 +193,10 @@ export class MapMarks {
   private picked: { i: number; x: number; y: number; z: number; lift: number; item: CityPlate }[] = [];
   private cand: { i: number; sx: number; sy: number; w: number; pri: number; y: number }[] = [];
   private plateCache = new Map<number, CityPlate>();
+  /** GDD §6f: the last revolt layer (null in a snapshot = unchanged) and its id → index map. */
+  private revolt: CityRevoltBlock | null = null;
+  private revoltIdx = new Map<number, number>();
+  private revoltMode = false;
   private badgeCache = new Map<number, ArmyBadge>();
   stats = { cities: 0, badges: 0 };
 
@@ -194,6 +233,12 @@ export class MapMarks {
     }
     this.polities.clear();
     for (const p of s.polities) this.polities.set(p.id, p);
+    if (s.cityRevolt && s.cityRevolt !== this.revolt) {
+      this.revolt = s.cityRevolt;
+      this.revoltIdx.clear();
+      const ids = s.cityRevolt.ids;
+      for (let k = 0; k < ids.length; k++) this.revoltIdx.set(ids[k], k);
+    }
     this.player = player;
     this.enemies = enemiesOf(s, player);
     this.allies = alliesOf(s, player);
@@ -266,7 +311,15 @@ export class MapMarks {
       const r = this.rel(pol);
       if (r === "war") pri += 10;
       else if (r === "ally") pri += 4;
-      cand.push({ i, sx: this.sxy.sx, sy: this.sxy.sy, w: name.length * 7 + 62, pri, y: 0 });
+      // the revolt medallion / % chip widen the plate (declutter)
+      let extra = 0;
+      const rk = this.revolt ? this.revoltIdx.get(this.sid[i]) : undefined;
+      if (rk !== undefined && this.revolt) {
+        const rf = this.revolt.flags[rk];
+        if (rf & (REVOLT_FLAG.risk | REVOLT_FLAG.imminent | REVOLT_FLAG.risen)) extra += 18;
+        if (this.revoltMode && !(rf & REVOLT_FLAG.capital)) extra += 32;
+      }
+      cand.push({ i, sx: this.sxy.sx, sy: this.sxy.sy, w: name.length * 7 + 62 + extra, pri, y: 0 });
     }
     cand.sort((a, b) => b.pri - a.pri);
     const kept: { sx: number; sy: number; w: number }[] = [];
@@ -300,6 +353,16 @@ export class MapMarks {
         };
         this.plateCache.set(id, item);
       }
+      // GDD §6f: the revolt medallion (risk / imminent / risen), and the % chip in the Revolta mode
+      const rb = this.revolt;
+      const rk = rb ? this.revoltIdx.get(id) : undefined;
+      const pr = rb && rk !== undefined ? plateRevolt(rb.revolt[rk], rb.flags[rk], rb.months[rk], rb.top, rk, this.revoltMode) : null;
+      if (pr || item.revolt) {
+        const o = item.revolt;
+        if (!pr) item = { ...item, revolt: undefined };
+        else if (!o || o.tier !== pr.tier || o.pct !== pr.pct || o.text !== pr.text || o.chip !== pr.chip) item = { ...item, revolt: pr };
+        this.plateCache.set(id, item);
+      }
       // a besieged town carries the siege bar on its plate (progress toward the fall)
       const sg = sieges?.get(id);
       if (sg || item.siege) {
@@ -323,6 +386,11 @@ export class MapMarks {
     if (s && (this.ctx.sim.version !== this.version || player !== this.player)) {
       this.version = this.ctx.sim.version;
       this.sync(s, player);
+    }
+    const rmode = this.ctx.sim.mapMode === "revolta";
+    if (rmode !== this.revoltMode) {
+      this.revoltMode = rmode;
+      this.pickAt = -1e9;
     }
     if (real - this.pickAt > PICK_EVERY_S) {
       this.pickAt = real;

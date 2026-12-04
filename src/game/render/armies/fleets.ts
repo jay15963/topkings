@@ -280,16 +280,6 @@ interface NavyUi {
   closedSea?: boolean;
   openSeaBlock?: boolean;
 }
-/** City card "Alcance" (ui-econ sets window.__topkingsReach): the ring the city reaches deposits within. */
-interface CityReach {
-  lon: number;
-  lat: number;
-  km: number;
-}
-function cityReach(): CityReach | null {
-  if (typeof window === "undefined") return null;
-  return (window as unknown as { __topkingsReach?: CityReach | null }).__topkingsReach ?? null;
-}
 function navyUi(): NavyUi | null {
   if (typeof window === "undefined") return null;
   return (window as unknown as { __topkingsNavy?: NavyUi }).__topkingsNavy ?? null;
@@ -551,22 +541,6 @@ export class FleetLayer {
     set4(this.dash.data.iC, o, 1, 0, 0, 0);
   }
 
-  /** The city card's "Alcance" ring: a dashed gold circle of `km` around the city (64 legs). */
-  private reachX: number[] = new Array(65).fill(0);
-  private reachZ: number[] = new Array(65).fill(0);
-  private drawReach(f: FrameInfo, real: number, r: CityReach): void {
-    const N = 64;
-    const kmLat = 111.32;
-    const kmLon = kmLat * Math.max(0.05, Math.cos((r.lat * Math.PI) / 180));
-    for (let i = 0; i <= N; i++) {
-      const a = (i / N) * Math.PI * 2;
-      project(r.lon + (Math.cos(a) * r.km) / kmLon, r.lat + (Math.sin(a) * r.km) / kmLat, this.xz);
-      this.reachX[i] = this.xz.x;
-      this.reachZ[i] = this.xz.z;
-    }
-    this.dashLine(f, real, this.reachX[0], this.reachZ[0], this.reachX.slice(1), this.reachZ.slice(1), N, 1.0, 0.9, 0.5, 1.0, 8.5, false);
-  }
-
   /** The cursor on the sea plane (scene km), or false. */
   private mouseOnSea(f: FrameInfo, mx: number, my: number, out: { x: number; z: number }): boolean {
     const cam = f.camera3;
@@ -616,22 +590,6 @@ export class FleetLayer {
       else for (const r of this.recs.values()) r.dying = true;
     }
     this.cursorNote();
-    const reach = cityReach();
-    if (this.recs.size === 0 && reach) {
-      // No fleets, but the city card asks for its reach ring: draw only that.
-      for (const k of SHIP_KINDS) {
-        this.ships[k].count = 0;
-        this.ships[k].commit();
-      }
-      this.wake.count = 0;
-      this.wake.commit();
-      this.dash.count = 0;
-      this.drawReach(f, real, reach);
-      this.dash.commit();
-      this.badgesEnd(f, real);
-      this.object.visible = true;
-      return true;
-    }
     if (this.recs.size === 0) {
       if (this.wake.count || this.dash.count) {
         for (const k of SHIP_KINDS) {
@@ -774,7 +732,6 @@ export class FleetLayer {
       const land = nav.target.kind === "disembark";
       this.dashLine(f, real, sr.x, sr.z, this.px, this.pz, 1, land ? 0.98 : 1.0, land ? 0.72 : 0.84, land ? 0.36 : 0.42, 1, 3.4);
     }
-    if (reach) this.drawReach(f, real, reach);
     this.dash.commit();
     if (ov) {
       ov.end("f", f.dt, real);

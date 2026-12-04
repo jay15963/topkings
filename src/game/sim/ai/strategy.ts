@@ -296,16 +296,21 @@ export class Strategy {
         if (!grid.playable[c] || !grid.land[c]) continue;
         const own = owner[c];
         if (own && own !== p.id) continue;
-        // ≥ 2 cells from any settlement (§2.9): the 3×3 around the cell holds none.
-        let near = false;
-        for (let ny = -1; ny <= 1 && !near; ny++)
-          for (let nx = -1; nx <= 1 && !near; nx++) {
-            const yy = y + ny;
-            if (yy >= 0 && yy < grid.h && b.settlementAt(yy * SIM_W + ((cx + dx + nx + SIM_W) % SIM_W))) near = true;
-          }
-        if (near) continue;
         const f = grid.fertility[c];
-        if (f > bestF) {
+        if (f <= bestF) continue;
+        // GDD §6f: 100 km from every town and off the resource nodes (the founding rules themselves).
+        if (b.checkFound) {
+          if (!b.checkFound(p.id, -180 + ((c % SIM_W) + 0.5) * (360 / SIM_W), 90 - (y + 0.5) * (360 / SIM_W)).ok) continue;
+        } else {
+          let near = false;
+          for (let ny = -1; ny <= 1 && !near; ny++)
+            for (let nx = -1; nx <= 1 && !near; nx++) {
+              const yy = y + ny;
+              if (yy >= 0 && yy < grid.h && b.settlementAt(yy * SIM_W + ((cx + dx + nx + SIM_W) % SIM_W))) near = true;
+            }
+          if (near) continue;
+        }
+        {
           bestF = f;
           best = c;
         }

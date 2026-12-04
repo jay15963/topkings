@@ -6,7 +6,7 @@ export const CATEGORY_LABEL: Record<NoticeCategory, string> = {
   war: "Guerra declarada",
   battle: "Batalha do seu exército",
   siege: "Cerco que cai",
-  revolt: "Revolta e secessão",
+  revolt: "Revolta e levantes",
   succession: "Morte, herdeiro, casamento",
   omen: "Presságios e sinais do Silêncio",
   civBirth: "Nasce um povo por perto",

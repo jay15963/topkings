@@ -425,13 +425,14 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
           Acampar
         </button>
         {!expanded && colono && (
-          <Tip title={colono.coastal === undefined ? "Fundar uma aldeia aqui" : colono.coastal ? "Fundar aqui · com mar" : "Fundar aqui · sem mar"} content={<ColonyPreview bus={bus} army={a} coastal={colono.coastal} />} side="above">
+          <Tip title={a.foundHere && !a.foundHere.ok ? "Não se pode fundar aqui" : colono.coastal === undefined ? "Fundar uma aldeia aqui" : colono.coastal ? "Fundar aqui · com mar" : "Fundar aqui · sem mar"} content={<ColonyPreview bus={bus} army={a} coastal={colono.coastal} />} side="above">
             <button
               type="button"
               className={styles.order}
-              data-gold
+              data-gold={a.foundHere && !a.foundHere.ok ? undefined : true}
+              data-refused={a.foundHere && !a.foundHere.ok ? true : undefined}
               disabled={locked}
-              aria-label="Colonizar: fundar uma aldeia aqui"
+              aria-label={a.foundHere && !a.foundHere.ok ? `Colonizar: ${a.foundHere.text}` : "Colonizar: fundar uma aldeia aqui"}
               onClick={() => void store.submit({ kind: "colonize", polityId: pid, armyId: a.id, unitId: colono.id } as unknown as Parameters<CrownStore["submit"]>[0], "colonists")}
             >
               <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>

@@ -271,6 +271,8 @@ export function snapshotTransferables(s: SimSnapshot): ArrayBuffer[] {
   add(s.fog);
   // M2a: occupier plane (same byte size as culture → same pool class).
   add(s.occupation);
+  // GDD §6f: the city plane (s.cityTerritory) is deliberately NOT transferred: it is structured-
+  // cloned (2 MB at most every few sim days), so the main thread may keep it after release().
   const st = s.settlements;
   add(st.id);
   add(st.lon);

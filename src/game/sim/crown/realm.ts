@@ -72,6 +72,8 @@ const UNION_CHANCE = 0.02;
 const INDEPENDENCE_CHANCE = 0.1;
 /** A colony this far from its capital (km) may break away. */
 const COLONY_KM = 1600;
+/** The old yearly colonial-independence roll (off since GDD §6f: the levante replaces it). */
+const COLONIAL_ROLL = false;
 const FED_RADIUS_KM = 1500;
 const MAX_FEDERATIONS = 8;
 const MAX_MARRIAGES_PER_REALM = 2;
@@ -441,8 +443,10 @@ export class Realms {
         if (this.civilWar(p.id, day, player, true)) break;
       }
     } else if (m === 5) {
-      // Colonial independence (one a year; the player's colonies too — it may grant them first).
-      for (const p of list) {
+      // Colonial independence by a yearly roll is gone (GDD §6f 2026-12-04): far, disloyal towns now
+      // rise through the levante (society risings + war of independence). Only a granted freedom
+      // (player order) stays a peaceful split.
+      for (const p of COLONIAL_ROLL ? list : []) {
         if (p.stage === "band" || p.settlements < 3 || !sh.rngFor("indep", p.id, day).chance(INDEPENDENCE_CHANCE)) continue;
         if (this.independence(p.id, day, player, false)) break;
       }

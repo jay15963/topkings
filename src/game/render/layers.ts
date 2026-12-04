@@ -22,6 +22,8 @@ import { createArmiesLayer } from "./armies";
 import { createFaithLayer } from "./faith";
 // M4 (render-econ): deposits, trade flows and the Recursos / Feiras / Prosperidade / Instrução modes
 import { createEconomyLayer } from "./economy";
+// M5 GDD §6f: city territories, "Ver área", the colonist's founding preview
+import { createTerritoryLayer } from "./territory";
 
 export interface LayerEntry {
   /** Name used by ?layers=terrain,water,… (show only these). */
@@ -45,6 +47,7 @@ export const LAYER_FACTORIES: LayerEntry[] = [
   { name: "armies", factory: createArmiesLayer },
   { name: "faith", factory: createFaithLayer },
   { name: "economy", factory: createEconomyLayer },
+  { name: "territory", factory: createTerritoryLayer },
 ];
 
 /** Post-processing factory (name "post" in ?layers=). */

@@ -53,6 +53,10 @@ export function createWar(ctx: WarContext): WarApi & {
   armyView: WarEngine["armyView"];
   damageArmy(id: number, lossFrac: number, morale: number, day: number): void;
   spawnTamedUnit(polity: number, kind: string, lon: number, lat: number, day: number): number;
+  /** GDD §6f levante: rebel host at the risen town / soldier hosts of a realm / who besieges a town. */
+  spawnRebelHost(polity: number, sid: number, men: number, day: number): number;
+  hostCount(polity: number): number;
+  besieger(sid: number): number;
   /** M5: install injected dependencies (diplo.canEnter, fog.revealAround, econ.budgetTier, research.unitUnlocked); merged over the current ones. */
   setUnitHooks(h: Partial<UnitHooks>): void;
   /** M5 unit panel: every unit of a realm. */
@@ -139,6 +143,9 @@ export function createWar(ctx: WarContext): WarApi & {
     armyView: (id: number) => e.armyView(id),
     damageArmy: (id: number, lossFrac: number, morale: number, day: number) => e.damageArmy(id, lossFrac, morale, day),
     spawnTamedUnit: (polity: number, kind: string, lon: number, lat: number, day: number) => e.spawnTamedUnit(polity, kind, lon, lat, day),
+    spawnRebelHost: (polity: number, sid: number, men: number, day: number) => e.spawnRebelHost(polity, sid, men, day),
+    hostCount: (polity: number) => e.hostCount(polity),
+    besieger: (sid: number) => e.besieger(sid),
     setUnitHooks: (h: Partial<UnitHooks>) => {
       e.unitHooks = { ...DEFAULT_UNIT_HOOKS, ...e.unitHooks, ...h };
     },

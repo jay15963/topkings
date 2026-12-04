@@ -17,6 +17,7 @@ import type { Deposit, DepositView } from "./types";
 import { installEconomyAi } from "../ai/economy";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
 import { START_RIQUEZA } from "../war/economy";
+import { kmBetween } from "../society/dmath";
 
 const ECON_KINDS = new Set<string>(ECON_ORDER_KINDS);
 export function isEconOrder(o: { kind: string }): o is EconOrder {
@@ -44,6 +45,8 @@ interface WarEngineLike {
   ctx?: { diplomacy?: { warsOf(p: number): number } };
   /** M5 war/units.ts UnitHooks (budget tier + soldo/manutencao booking are filled here). */
   unitHooks?: object;
+  /** Occupier polity per cell (0 = none). */
+  occupation?: Uint16Array;
 }
 
 export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
@@ -112,9 +115,11 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     addPop: (id, d) => {
       if (Number.isFinite(d) && d !== 0) bridge?.addPop(id, d);
     },
-    addLoyalty: (id, d) => {
-      if (Number.isFinite(d) && d !== 0) bridge?.addLoyalty(id, d);
+    addLoyalty: (id, d, cause) => {
+      if (Number.isFinite(d) && d !== 0) bridge?.addLoyalty(id, d, cause);
     },
+    // GDD §6f: the AI's Casa do Governador wish (society monthly pass).
+    governorWanted: (id) => bridge?.governorWanted?.(id) ?? false,
     armyMen,
     saharaGreen: () => {
       const y = Math.floor(dayRef / DAYS_PER_YEAR);
@@ -127,7 +132,8 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     },
     playerPolity: () => host.crown.playerPolity,
     roadFactor: () => 1,
-    cellOwner: host.field ? (c) => host.field!.owner[c] ?? 0 : undefined,
+    // GDD §6f: an occupied town's land and nodes serve the occupier until the peace.
+    cellOwner: host.field ? (c) => (engine?.occupation ? engine.occupation[c] : 0) || (host.field!.owner[c] ?? 0) : undefined,
     landIncome: (p) => engine?.S.econ.get(p)?.income ?? 0,
     armyUpkeep: (p) => engine?.S.econ.get(p)?.upkeep ?? 0,
     warsOf: (p) => engine?.ctx?.diplomacy?.warsOf(p) ?? 0,
@@ -156,6 +162,33 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
     // M5 Teia: crown builds draw from the towns of the same Feira (and, asked, the national stock).
     sourcing: (p, sid) => econ.sourcing(p, sid),
     onBuildingDone: (p, b, level) => econ.noteBuildingDone(p, b, level),
+  });
+  // GDD §6f: the society's founding rules keep new towns ~10 km off the resource nodes.
+  bridge?.setNodeProbe?.({
+    near(lon, lat, km) {
+      let best = -1;
+      let bd = km;
+      const dl = km / 100 + 0.05;
+      for (let i = 0; i < deposits.length; i++) {
+        const d = deposits[i];
+        if (Math.abs(d.lat - lat) > dl) continue;
+        const k = kmBetween(lon, lat, d.lon, d.lat);
+        if (k <= bd) {
+          if (k === bd && best >= 0) continue;
+          bd = k;
+          best = i;
+        }
+      }
+      return best;
+    },
+    each(lon, lat, km, fn) {
+      const dl = km / 100 + 0.05;
+      for (let i = 0; i < deposits.length; i++) {
+        const d = deposits[i];
+        if (Math.abs(d.lat - lat) > dl) continue;
+        if (kmBetween(lon, lat, d.lon, d.lat) <= km) fn(i, d.cell, d.good, d.lon, d.lat);
+      }
+    },
   });
   const revealBit = deposits.map((d) => ideaBit(d.revealIdea));
   const initReserve = deposits.map((d) => d.reserve);

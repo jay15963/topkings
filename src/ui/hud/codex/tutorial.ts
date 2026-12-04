@@ -26,7 +26,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Nasce um povo",
     lead: "Escolha o vale e una os clãs.",
     body:
-      "Você começa como os anciãos de um bando de ~800 pessoas. Escolha um vale fértil (rios e costa ajudam) e celebre a cerimônia **Nasce um povo**: nome, estandarte e língua. Seu bando sai dela já como tribo.\n\nDica: perto de um rio a comida cresce mais, e as [[nascentes|Nascentes]] por perto dão [[lume|Lume]].",
+      "Você começa como os anciãos de um bando de ~800 pessoas. Escolha um vale fértil (rios e costa ajudam) e celebre a cerimônia **Nasce um povo**: nome, estandarte e língua. Seu bando sai dela já como **reino**: a capital e três aldeias em volta, cada uma com o seu [[territorio-cidade|território]].\n\nDica: perto de um rio a comida cresce mais, e as [[nascentes|Nascentes]] por perto dão [[lume|Lume]].",
     entry: "dinastia",
   },
   {
@@ -90,7 +90,7 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "Funde uma aldeia nova",
     lead: "O Colono e a ação Colonizar.",
     body:
-      "Um [[colono|Colono]] tira gente da cidade e come bastante comida por mês: veja o custo antes de construir. Leve-o a uma terra fértil e livre e use **Colonizar**. O ícone acima dele mostra **terra** ou **mar** (se a aldeia terá costa).\n\nMais aldeias = mais comida, mais [[lotes]] e mais [[suprimento]] para o exército.",
+      "Um [[colono|Colono]] tira gente da cidade e come bastante comida por mês: veja o custo antes de construir. Leve-o a uma terra fértil e livre e use **Colonizar**. O ícone acima dele mostra **terra** ou **mar** (se a aldeia terá costa).\n\nCom o colono selecionado, o mapa mostra **círculos vermelhos de 100 km** em volta de todas as cidades: dentro deles não se funda. Também não se funda a menos de ~10 km de uma jazida nem em terra de outro reino. O quadro **Prévia da fundação** mostra o território da aldeia nova e avisa se alguma cidade sua perde terra ou jazida.\n\nMais aldeias = mais comida, mais [[lotes]] e mais [[suprimento]] para o exército.",
     entry: "colono",
   },
   {
@@ -146,8 +146,16 @@ export const TUTORIAL: readonly TutorialStep[] = [
     title: "A primeira guerra",
     lead: "Declarar, marchar, cercar.",
     body:
-      "Declare [[guerra]] pelo cartão diplomático. Seus aliados são chamados. Marche até o inimigo: a rota mostra os trechos de desgaste. Nas [[batalhas]], decida entre **Comprometer reservas** ou **Recuar**. Tome cidades com [[cerco|cercos]].\n\nO cansaço de guerra pesa na lealdade: não lute para sempre.",
+      "Declare [[guerra]] pelo cartão diplomático. Seus aliados são chamados. Marche até o inimigo: a rota mostra os trechos de desgaste. Nas [[batalhas]], decida entre **Comprometer reservas** ou **Recuar**. Tome cidades com [[cerco|cercos]]: na guerra só se conquistam **cidades**, e a que cai fica ocupada com todo o seu território; na paz, **Ceder o ocupado** a torna sua.\n\nO cansaço de guerra pesa na lealdade: não lute para sempre.",
     entry: "guerra",
+  },
+  {
+    id: "revolta",
+    title: "Segure as cidades distantes",
+    lead: "% de revolta, guarnição, governador e alívio.",
+    body:
+      "Cada cidade tem uma **% de [[lealdade|revolta]]**: longe da capital, de outra cultura ou num reino grande demais ela sobe. A placa ganha uma **tocha amarela** (risco, 55%) e depois **vermelha** (75%): 5 anos no vermelho e a cidade [[levante|se levanta]] numa Guerra de Independência, levando as vizinhas inquietas.\n\nAbra a cidade e veja a faixa **Revolta**: todos os motivos com o peso de cada um. Para acalmar: deixe uma [[guarnicao|guarnição]] parada nela, ligue o [[alivio-de-imposto|alívio de imposto]], construa uma [[casa-do-governador|Casa do Governador]] numa Vila da região, suba a **Corte** no Orçamento e ligue a cidade à capital com uma [[rotas-da-coroa|Rota da Coroa]]. O [[mapa-revolta|mapa Revolta]] (tecla M) mostra o reino inteiro de verde a vermelho.",
+    entry: "mapa-revolta",
   },
   {
     id: "eventos",

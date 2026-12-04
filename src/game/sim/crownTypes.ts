@@ -253,6 +253,12 @@ export interface ArmyInfo {
    * the village founded here would get ("Terra ao redor" preview). Set at snapshot build, never stored.
    */
   areaHere?: number[];
+  /**
+   * VIEW ONLY (player's hosts carrying a colono), GDD §6f: may a town be founded exactly where the
+   * host stands? `text` is the pt-BR refusal ("" when ok); `nearId` the town closer than 100 km.
+   * Set at snapshot build (cached per position), never stored. Full preview: SimQuery foundPreview.
+   */
+  foundHere?: { ok: boolean; reason: import("./society/territory").FoundRefusal | null; text: string; nearId: number; nearName: string; nearKm: number };
 }
 
 export type ArmySupply = "home" | "supplied" | "cut";
@@ -425,6 +431,8 @@ export interface WarInfo {
   occupiedPop: [number, number];
   /** War LOD (§2.14): "abstract" wars have no units, battles, sieges or occupation. */
   mode: WarMode;
+  /** GDD §6f: a Guerra de Independência of a rising (rebels attack, the crown defends). */
+  rising?: { rebelId: PolityId; parentId: PolityId };
 }
 
 export interface PeaceOffer {
@@ -587,6 +595,8 @@ export type Order =
   | { kind: "answerPeace"; polityId: PolityId; offerId: PeaceOfferId; accept: boolean }
   // ---- economy ----
   | { kind: "setFocus"; polityId: PolityId; settlementId: SettlementId; focus: SettlementFocus }
+  /** GDD §6f Alívio de imposto: the town pays RELIEF_TAX_MUL of its head/production taxes and its revolt drops. */
+  | { kind: "setTaxRelief"; polityId: PolityId; settlementId: SettlementId; on: boolean }
   // ---- M2a-3 "Delegar o reino": the war AI runs the whole realm (strategy, hosts, letters) while the player watches ----
   | { kind: "delegateRealm"; polityId: PolityId; delegated: boolean }
   // ---- M2b "o Lume" (sim-lume, src/game/sim/lume; same shapes as lume/types.ts LumeOrder) ----
@@ -693,7 +703,12 @@ export type OrderRejectReason =
   | "targetBand"
   | "selfBand"
   // ---- M5 Teia de Comércio ----
-  | "routeLimit";
+  | "routeLimit"
+  // ---- GDD §6f city territories (Colonizar) ----
+  | "foundNearCity"
+  | "foundOnNode"
+  | "foundForeign"
+  | "foundLand";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -738,6 +753,10 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   routeLimit: "Limite de 12 Rotas da Coroa alcançado: cancele uma para criar outra.",
   targetBand: "Bandos nômades não fazem diplomacia: só reinos assentados (com aldeia ou cidade).",
   selfBand: "Seu povo ainda é um bando nômade: assente uma aldeia para fazer diplomacia.",
+  foundNearCity: "Perto demais de outra cidade (menos de 100 km).",
+  foundOnNode: "Em cima de uma jazida: funde um pouco mais longe.",
+  foundForeign: "Terra de outro reino: só se funda em terra livre ou do próprio reino.",
+  foundLand: "Essa terra não comporta uma cidade (água, gelo ou a guarda de um Rascunho).",
 };
 
 export interface OrderResult {
@@ -803,12 +822,25 @@ export interface SocietyBridge {
   transferSettlement(id: SettlementId, to: PolityId, day: number, cause: "siege" | "peace", withBasin: boolean): void;
   /** Population change (raising, casualties drawn from home, disband return, colonists). */
   addPop(id: SettlementId, delta: number): void;
-  addLoyalty(id: SettlementId, delta: number): void;
+  /** `cause` files the push under the revolt tooltip's causes (GDD §6f; absent = "other"). */
+  addLoyalty(id: SettlementId, delta: number, cause?: "sol" | "tax" | "other"): void;
   addLegitimacy(polity: PolityId, delta: number): void;
   /** Spend Lume from a realm's stock (Prodígios). False (and nothing spent) if it has less. */
   spendLume(polity: PolityId, amount: number): boolean;
   /** Colonists arriving: found an aldeia of `polity` at `cell` (0 if the land does not allow it). */
   foundSettlement(polity: PolityId, cell: number, pop: number, day: number): SettlementId;
+  /**
+   * GDD §6f: found a town at exactly (lon, lat) (no snapping). Refused (0) within 100 km of another
+   * town, ~10 km of a resource node, or on another realm's land; `nudge` (AI) tries fixed rings
+   * around the point first. See checkFound for the reason.
+   */
+  foundCity?(polity: PolityId, lon: number, lat: number, pop: number, day: number, nudge?: boolean): SettlementId;
+  /** GDD §6f: may `polity` found a town at (lon, lat)? (reason + the town that is too close). */
+  checkFound?(polity: PolityId, lon: number, lat: number): import("./society/territory").FoundCheck;
+  /** GDD §6f: the town whose territory holds `cell` (0 = none). */
+  cityAt?(cell: number): SettlementId;
+  /** GDD §6f: the cells of a town's territory (fixed order). */
+  territoryCells?(id: SettlementId): number[];
   /** moveCamp order: the band camp walks there (player bands no longer roam on their own). */
   setCampTarget(id: SettlementId, lon: number, lat: number): void;
   /** The player governs this polity: society stops INITIATING conquest/colony/absorption for it (it can still suffer them). */
