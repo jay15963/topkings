@@ -131,7 +131,7 @@ export default function EconHud({ bus, store: crown, sim }: { bus: Bus; store: C
         </div>
       )}
       {letters.slice(0, 1).map((t) => (
-        <section key={t.id} className={styles.letter} role="dialog" aria-label="Carta de comércio">
+        <section key={t.id} className={styles.letter} role="dialog" data-autopause aria-label="Carta de comércio">
           <div className={styles.letterSeal} />
           <span className={styles.ledgerKicker}>Carta de comércio</span>
           <h3>{t.fromName} propõe</h3>

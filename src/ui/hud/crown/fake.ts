@@ -495,6 +495,10 @@ export class FakeCrown implements CrownFeed {
         if (!u) return no("noSuchUnit");
         u.flags = order.delegated ? u.flags | ARMY_FLAG.delegated : u.flags & ~ARMY_FLAG.delegated;
         break;
+      case "setExploring":
+        if (!u) return no("noSuchUnit");
+        u.flags = order.on ? u.flags | ARMY_FLAG.exploring : u.flags & ~ARMY_FLAG.exploring;
+        break;
       case "disband":
         if (!u) return no("noSuchUnit");
         this.units = this.units.filter((x) => x !== u);

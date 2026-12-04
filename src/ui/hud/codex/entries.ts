@@ -141,7 +141,7 @@ const HAND: CodexEntry[] = [
     category: "tempo",
     summary: "O relógio do jogo, no canto inferior direito: pausa e cinco velocidades (as luas).",
     body:
-      "O Astrolábio controla o tempo. O centro pausa (vira um eclipse); o **arco das cinco luas** escolhe a velocidade: 1 dia/s, 1 semana/s, 1 mês/s, 1 estação/s e 1 ano/s. O anel mostra as estações e o ritmo real da simulação.\n\nTeclado: Espaço pausa, 1–5 escolhe a lua, +/− acelera ou freia. Ordens funcionam com o jogo pausado.\n\n**Cartões pausam o tempo:** abrir a janela de uma cidade, a diplomacia, o Livro de Contas, uma carta (guerra, paz, tratado) a tela **Escolha seu povo** ou qualquer outro cartão pausa o mundo, e ele só volta a correr depois que você fecha tudo (o Espaço avisa em vez de despausar e nunca aperta o botão em foco). Toque longo (ou clique direito) abre as [[leis-do-tempo|Leis do Tempo]].",
+      "O Astrolábio controla o tempo. O centro pausa (vira um eclipse); o **arco das cinco luas** escolhe a velocidade: 1 dia/s, 1 semana/s, 1 mês/s, 1 estação/s e 1 ano/s. O anel mostra as estações e o ritmo real da simulação.\n\nTeclado: Espaço pausa, 1–5 escolhe a lua, +/− acelera ou freia. Ordens funcionam com o jogo pausado.\n\n**Só surpresas pausam o tempo:** janelas que abrem **sozinhas** por causa de um acontecimento (uma carta de tratado, uma decisão, um cartão do Lume, o Silêncio, a tela **Escolha seu povo**) pausam o mundo, e ele só volta a correr depois que você responde (o Espaço avisa em vez de despausar e nunca aperta o botão em foco). Janelas que **você** abre (cidade, diplomacia, Livro de Contas, pesquisa, frota, batalha, cerco) **não pausam**: o tempo segue correndo. Toque longo (ou clique direito) abre as [[leis-do-tempo|Leis do Tempo]].",
     aliases: ["tempo", "velocidade", "pausa", "luas"],
   },
   {
@@ -273,7 +273,7 @@ const HAND: CodexEntry[] = [
     category: "mundo",
     summary: "Bando → Tribo → Chefia → Reino → Império.",
     body:
-      "Todo povo passa por estágios: **Bando**, **Tribo** (1–4 aldeias, 2 mil+ pessoas), **Chefia** (3+ assentamentos, 20 mil pessoas, líder com prestígio), **Reino** (uma vila de 5 mil+, 8+ assentamentos, escrita) e **Império** (1 milhão de pessoas e 2+ culturas ou 3+ reinos súditos). O estágio libera mais [[lotes]] e títulos de Estado.",
+      "Todo povo passa por estágios: **Bando**, **Tribo** (1–4 aldeias, 2 mil+ pessoas), **Chefia** (3+ assentamentos, 20 mil pessoas, líder com prestígio), **Reino** (uma vila de 5 mil+, 8+ assentamentos, escrita) e **Império** (1 milhão de pessoas e 2+ culturas ou 3+ reinos súditos). O estágio libera mais [[lotes]] e títulos de Estado.\n\n**Reinos do início:** o mundo começa com quatro reinos já assentados nos berços antigos (Grécia, Egito, Mesopotâmia e Pérsia), cada um com a capital e três aldeias; o resto do mundo são bandos. O seu povo também começa como **Reino**, com capital e três aldeias. Esses reinos de origem só voltam a Chefia se ficarem com menos de 2 assentamentos.",
     aliases: ["estágio", "bando", "tribo", "chefia", "império"],
   },
   {
@@ -733,7 +733,7 @@ const HAND: CodexEntry[] = [
     category: "guerra",
     summary: "Um grupo de unidades que marcha junto; existe até morrer ou ser dissolvido.",
     body:
-      "Um exército é um grupo de [[unidades]]. Selecione e clique no destino: aparece a rota com tempo de viagem e trechos coloridos (desgaste em vermelho, travessia de rio em âmbar). Clique de novo para confirmar.\n\nDá para **separar** unidades num exército novo, **juntar** exércitos no mesmo lugar e **dissolver** unidade por unidade. Marcha: ~15–25 km/dia, mais rápido em estradas e sobre os [[veios|Veios]]. Não se entra em território fechado ([[fronteiras]]). A pé, a rota contorna lagos e estreitos (rios se cruzam a vau); um destino do outro lado da água é recusado com o motivo: para atravessar, embarque numa [[frota]].",
+      "Um exército é um grupo de [[unidades]]. Selecione e clique no destino: aparece a rota com tempo de viagem e trechos coloridos (desgaste em vermelho, travessia de rio em âmbar). Clique de novo para confirmar.\n\n**Várias coisas no mesmo ponto:** se o clique cai sobre mais de uma coisa (hostes, frotas, colonos, uma cidade), abre uma pequena lista **Neste ponto** para você escolher qual queria; Esc ou um clique fora fecha.\n\nDá para **separar** unidades num exército novo, **juntar** exércitos no mesmo lugar e **dissolver** unidade por unidade. Marcha: ~15–25 km/dia, mais rápido em estradas e sobre os [[veios|Veios]]. Não se entra em território fechado ([[fronteiras]]). A pé, a rota contorna lagos e estreitos (rios se cruzam a vau); um destino do outro lado da água é recusado com o motivo: para atravessar, embarque numa [[frota]].",
     aliases: ["exércitos", "hoste", "marcha", "separar", "juntar", "dissolver"],
   },
   {
@@ -741,7 +741,7 @@ const HAND: CodexEntry[] = [
     title: "Batalhas",
     category: "guerra",
     body:
-      "Quando exércitos inimigos se encontram abre-se uma bolha de batalha de 1–6 dias; reforços entram. O cartão de batalha mostra três atos e duas decisões: **Comprometer reservas** ou **Recuar**. Moral, qualidade (Ideias, equipamento) e número decidem. Batalhas viram marcos com nome no mapa.",
+      "Quando exércitos inimigos se encontram abre-se uma bolha de batalha de 1–6 dias; reforços entram. O cartão de batalha mostra três atos e duas decisões: **Comprometer reservas** ou **Recuar**. Moral, qualidade (Ideias, equipamento) e número decidem. Batalhas viram marcos com nome no mapa.\n\nO cartão **só abre quando você pede**: clique na hoste em combate (ou no marcador da batalha), ou use **Ver a batalha** no aviso que chega.",
     aliases: ["batalha"],
   },
   {
@@ -749,7 +749,7 @@ const HAND: CodexEntry[] = [
     title: "Cercos",
     category: "guerra",
     body:
-      "Para tomar uma cidade, cerque-a: as muralhas têm resistência e a guarnição tem comida. A cidade cai por fome, assalto ou surtida fracassada. O prodígio Tremor derruba muralhas.",
+      "Para tomar uma cidade, cerque-a: as muralhas têm resistência e a guarnição tem comida. A cidade cai por fome, assalto ou surtida fracassada. O prodígio Tremor derruba muralhas.\n\nUma cidade cercada mostra na placa uma **barra vermelha ⚔** com o quanto falta para cair; passe o mouse para ver a muralha, a guarnição e os dias de comida. O cartão do cerco abre quando você clica na hoste que cerca ou em **Ver o cerco** no aviso.\n\n**Conquista:** a cidade que cai fica **ocupada** durante a guerra. Na paz, os termos **Ceder o ocupado** passam para você as cidades **e as terras** que suas hostes ocupam; a paz branca devolve tudo.",
     aliases: ["cercos", "muralhas"],
   },
   {
@@ -834,7 +834,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Tira gente da cidade, come muita comida até fundar uma aldeia com Colonizar.",
     body:
-      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). **Antes de fundar**, passe o mouse em **Colonizar** (ou abra o painel da unidade): ele mostra a [[terra-ao-redor]] que a nova Aldeia teria ali, em % por tipo (Campos, Pasto, Mata…; 0% riscado recusa a obra), e as jazidas conhecidas a até 60 km. Se o lugar não serve (água, perto demais de outra cidade, terra alheia), a ordem é recusada com o motivo. Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
+      "Construído numa **Vila** ou maior, leva **1.000 pessoas** dela (a cidade precisa ter ao menos 2.000) e come muita comida por mês até assentar (o custo aparece antes de construir). Anda sozinho ou dentro de um exército. A ação **Colonizar** funda uma aldeia onde ele está; uma ordem de **Mover** só leva a coluna até lá, e ela **espera** você apertar Colonizar. O ícone acima dele diz se o lugar terá **terra** ou **mar** (acesso à costa). **Antes de fundar**, passe o mouse em **Colonizar** (ou abra o painel da unidade): ele mostra a [[terra-ao-redor]] que a nova Aldeia teria ali, em % por tipo (Campos, Pasto, Mata…; 0% riscado recusa a obra), e as jazidas conhecidas a até 60 km. Se o lugar não serve (água, perto demais de outra cidade, terra alheia), a ordem é recusada com o motivo. Para colonizar além-mar, [[embarcar|embarque-o]] numa [[frota]]. A IA usa o mesmo sistema.",
     aliases: ["colonizar", "colonos", "colonização"],
   },
   {
@@ -842,7 +842,7 @@ const HAND: CodexEntry[] = [
     title: "Explorador",
     category: "unidades",
     body:
-      "Rápido e de olhar longo: revela o [[nevoa|mar de nuvens]] cerca de 3× mais longe que as outras unidades. Também sofre [[desgaste]]: longe das suas cidades perde homens, e esse é o limite natural de até onde chega a pé. Num [[barco-remo|Barco a Remo]] ele explora a costa.",
+      "Rápido e de olhar longo: revela o [[nevoa|mar de nuvens]] cerca de 3× mais longe que as outras unidades. Também sofre [[desgaste]]: longe das suas cidades perde homens, e esse é o limite natural de até onde chega a pé. Num [[barco-remo|Barco a Remo]] ele explora a costa.\n\n**Explorar sozinhos:** o botão **Explorar** na barra da unidade deixa os batedores escolherem o próximo destino por conta própria, preferindo terra livre e povos que você ainda não conhece. Quando ficam desfalcados (menos da metade dos homens) voltam para casa e param. Toque de novo para retomar o comando. Os reinos e chefias da IA também mandam exploradores de tempos em tempos.",
     aliases: ["exploradores", "exploração"],
   },
   {
@@ -869,7 +869,7 @@ const HAND: CodexEntry[] = [
     category: "unidades",
     summary: "Não se entra em território alheio sem fronteiras abertas, aliança ou guerra.",
     body:
-      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. Se o destino é livre mas o caminho cruza um reino fechado, a rota **contorna** esse reino por fora; se não houver volta, a ordem é recusada com o aviso **fronteira fechada no caminho**. No mar vale a [[zona-maritima|zona marítima]].",
+      "Suas unidades só entram em terra própria, de [[alianca|aliados]], de quem tem [[fronteiras-abertas|fronteiras abertas]] com você, ou de quem está em [[guerra]] com você. Ao apontar um destino bloqueado, a ordem é recusada e o cursor explica o motivo. Se o destino é livre mas o caminho cruza um reino fechado, a rota **contorna** esse reino por fora; se não houver volta, a ordem é recusada com o aviso **fronteira fechada no caminho**. No mar vale a [[zona-maritima|zona marítima]].\n\n**Bordas fixas:** terra de um povo assentado (tribo, chefia, reino) **não volta a ser de ninguém** e um vizinho só toma células dele **em guerra**; em paz, cada povo só cresce sobre terra livre. Só os bandos errantes têm bordas que vêm e vão.",
     aliases: ["fronteira fechada", "território"],
   },
 
@@ -953,7 +953,7 @@ const HAND: CodexEntry[] = [
     category: "marinha",
     summary: "Um grupo de navios que navega junto; soma combate, transporte e estoque.",
     body:
-      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Selecione-a e clique num ponto do mar: aparece a rota marítima com o tempo de viagem; clique de novo para confirmar. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas a até 40 km (botão Juntar no cartão), **separar** um navio numa frota nova (⇱) e **dissolver** navio por navio. Se houver um [[barco-remo|Barco a Remo]] na frota, ela toda só navega pela costa.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
+      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Selecione-a e clique num ponto do mar: aparece a rota marítima com o tempo de viagem; clique de novo **no mesmo ponto** para confirmar (uma linha dourada tracejada marca o destino escolhido; Esc desfaz), igual às hostes em terra. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas a até 40 km (botão Juntar no cartão), **separar** um navio numa frota nova (⇱) e **dissolver** navio por navio. Se houver um [[barco-remo|Barco a Remo]] na frota, ela toda só navega pela costa.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
     aliases: ["frotas", "esquadra"],
   },
   {

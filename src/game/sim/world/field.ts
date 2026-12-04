@@ -81,6 +81,13 @@ const FIELD_BITS = FIELD_FLAG.contested | FIELD_FLAG.core | FIELD_FLAG.frontier;
 
 export interface InfluenceFieldImpl extends InfluenceField {
   sink(): EmitterSink;
+  /**
+   * Fixed borders (user request 2026-12-04): `sticky(owner)` true → owned land never falls back to
+   * no one for lack of support (settled peoples; bands keep the old decay as they roam);
+   * `mayFlip(owner, challenger)` false → a stronger neighbour cannot take the cell (only at war).
+   * Unset = the old fully dynamic field (selftests).
+   */
+  setBorderRules(sticky: ((owner: PolityId) => boolean) | null, mayFlip: ((owner: PolityId, challenger: PolityId) => boolean) | null): void;
   /** Optional override of a polity's authority reach in travel days (else inferred from its emitters). */
   setReach(polity: PolityId, days: number): void;
   /** Cells processed in the last step (perf/diagnostics). */
@@ -158,6 +165,8 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
   const T_decayMin = T.decayMin;
   const T_bonusDecay = T.bonusDecay;
   const T_flipRatio = T.flipRatio;
+  let stickyFn: ((owner: PolityId) => boolean) | null = null;
+  let mayFlipFn: ((owner: PolityId, challenger: PolityId) => boolean) | null = null;
   const T_flipTicks = T.flipTicks;
   const T_flipTicksCore = T.flipTicksCore;
   const T_flipTicksFrontier = T.flipTicksFrontier;
@@ -739,12 +748,12 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
         nBonus = nBonus - T_bonusDecay;
         if (nBonus <= 0) {
           nBonus = 0;
-          nOwner = 0;
+          if (!stickyFn || !stickyFn(o)) nOwner = 0;
         }
       }
       if (nOwner) {
         const cv = nInfl + nBonus;
-        if (bestOtherId && bestOther > cv * T_flipRatio) {
+        if (bestOtherId && bestOther > cv * T_flipRatio && (!mayFlipFn || mayFlipFn(o, bestOtherId))) {
           nChal = bestOtherId;
           nCnt = chal[c] === bestOtherId ? (chalCnt[c] < 255 ? chalCnt[c] + 1 : 255) : 1;
           const need = cv >= T_core ? T_flipTicksCore : cv < T_frontier ? T_flipTicksFrontier : T_flipTicks;
@@ -1287,6 +1296,10 @@ export function createInfluenceField(grid: SimGrid): InfluenceFieldImpl {
       pushCount = 0;
       polCount = 0;
       return sink;
+    },
+    setBorderRules: (st, mf) => {
+      stickyFn = st;
+      mayFlipFn = mf;
     },
     setReach: (p, days) => {
       if (p > 0 && p <= MAX_POLITY_ID) polReach[p] = days > 0 ? days : 0;

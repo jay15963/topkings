@@ -7,7 +7,7 @@
  * and the city-window opener (a tap on one of our cities at any regional zoom; dev handle
  * `window.__topkingsCity(sid)`).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import { attachCrown, useCrownData, useCrownView } from "../crown/crownStore";
 import { attachSimHud } from "../simHud";
@@ -57,6 +57,9 @@ export function fleetAttrText(f: FleetView): string {
   return `[[desgaste-mar|Desgaste no mar]]: ${FLEET_TIER_TEXT[f.attrition.tier]}${reasons.length ? ` (${reasons.join("; ")})` : ""} Na costa gasta devagar, em alto mar depressa. O [[reparo]] só acontece no verde, perto de cidade própria, aliada ou com [[portos-compartilhados|portos compartilhados]].`;
 }
 
+/** A second tap within this many screen px of the staked destination confirms it (same as a host). */
+const CONFIRM_PX = 44;
+
 export default function NavyHud({ bus }: { bus: Bus }) {
   const navy = useMemo(() => attachNavy(bus), [bus]);
   const crown = useMemo(() => attachCrown(bus), [bus]);
@@ -65,6 +68,8 @@ export default function NavyHud({ bus }: { bus: Bus }) {
   useCrownData(crown);
   useCrownView(crown);
   useEcon(econ);
+  const widthKm = useRef(4000);
+  useEffect(() => bus.on("camera", (c) => void (widthKm.current = c.widthKm)), [bus]);
 
   // Map taps: the fleet's pick (move / disembark) and taps on our fleets.
   useEffect(() => {
@@ -73,14 +78,27 @@ export default function NavyHud({ bus }: { bus: Bus }) {
         const pid = crown.player;
         if (!pid) return;
         const f = navy.selected ? navy.fleet(navy.selected) : undefined;
-        if (f && navy.pick) {
-          const pick = navy.pick;
+        // A tap on another unit is a selection, not a destination.
+        if (f && !unitId) {
+          // Two taps, like a host: the first stakes the destination, a tap on the stake confirms.
+          const kind: "move" | "disembark" = navy.pick === "disembark" ? "disembark" : "move";
+          const t = navy.target;
+          const kmPerPx = widthKm.current / Math.max(1, window.innerWidth);
+          if (!t || t.kind !== kind || km(lon, lat, t.lon, t.lat) / kmPerPx > CONFIRM_PX) {
+            navy.target = { lon, lat, kind };
+            navy.bump();
+            bus.emit("sfx", { name: "routeDraw" });
+            crown.say(kind === "move" ? "Toque de novo no destino para confirmar" : "Toque de novo na praia para desembarcar", "gold", 2200);
+            return;
+          }
+          const pick = kind;
           navy.pick = "";
+          navy.target = null;
           navy.bump();
           const o =
             pick === "move"
-              ? NavyStore.order({ kind: "moveFleet", polityId: pid, fleetId: f.id, toLon: lon, toLat: lat })
-              : NavyStore.order({ kind: "disembark", polityId: pid, fleetId: f.id, toLon: lon, toLat: lat });
+              ? NavyStore.order({ kind: "moveFleet", polityId: pid, fleetId: f.id, toLon: t.lon, toLat: t.lat })
+              : NavyStore.order({ kind: "disembark", polityId: pid, fleetId: f.id, toLon: t.lon, toLat: t.lat });
           void crown.submit(o, pick === "move" ? "orderGiven" : "armyArrived").then((r) => {
             if (!r.ok && (r.reason as string) === "openSea") {
               crown.say(OPEN_SEA_TEXT, "vermilion", 5200);
@@ -126,7 +144,10 @@ export default function NavyHud({ bus }: { bus: Bus }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (navy.pick) navy.setPick("");
+      if (navy.target) {
+        navy.target = null;
+        navy.bump();
+      } else if (navy.pick) navy.setPick("");
       else if (navy.selected) navy.select(0);
       else return;
       e.stopPropagation();

@@ -275,6 +275,8 @@ const SEA_REASON_TEXT: Record<string, string> = {
 interface NavyUi {
   selected?: number;
   pick?: string;
+  /** Staked destination (first tap): a dashed line to it until the second tap confirms. */
+  target?: { lon: number; lat: number; kind: string } | null;
   closedSea?: boolean;
   openSeaBlock?: boolean;
 }
@@ -764,6 +766,13 @@ export class FleetLayer {
       this.pz[0] = this.xz.z;
       const land = nav.pick === "disembark";
       this.dashLine(f, real, sr.x, sr.z, this.px, this.pz, 1, land ? 0.98 : 0.7, land ? 0.72 : 0.88, land ? 0.36 : 1.0, 0.9, 2.8);
+    }
+    if (sr && !sr.dying && nav?.target) {
+      project(nav.target.lon, nav.target.lat, this.xz);
+      this.px[0] = this.xz.x + W * Math.round((sr.x - this.xz.x) / W);
+      this.pz[0] = this.xz.z;
+      const land = nav.target.kind === "disembark";
+      this.dashLine(f, real, sr.x, sr.z, this.px, this.pz, 1, land ? 0.98 : 1.0, land ? 0.72 : 0.84, land ? 0.36 : 0.42, 1, 3.4);
     }
     if (reach) this.drawReach(f, real, reach);
     this.dash.commit();

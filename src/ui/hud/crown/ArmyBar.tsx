@@ -441,6 +441,29 @@ export default function ArmyBar({ bus, store, time }: ArmyBarProps) {
             </button>
           </Tip>
         )}
+        {a.kind === "scout" && (
+          <Tip title={a.flags & ARMY_FLAG.exploring ? "Explorando sozinhos" : "Explorar sozinhos"} content="Os batedores escolhem sozinhos o próximo destino, buscando terras livres e povos que você ainda não conhece. Voltam para casa quando ficam desfalcados. Toque de novo para retomar o comando." side="above">
+            <button
+              type="button"
+              className={styles.order}
+              data-gold
+              data-on={a.flags & ARMY_FLAG.exploring ? true : undefined}
+              aria-pressed={!!(a.flags & ARMY_FLAG.exploring)}
+              disabled={locked}
+              onClick={() => {
+                const on = !(a.flags & ARMY_FLAG.exploring);
+                void store.submit({ kind: "setExploring", polityId: pid, armyId: a.id, on });
+                store.say(on ? "Os batedores partem por conta própria" : "Os batedores aguardam suas ordens", "gold", 2400);
+              }}
+            >
+              <svg viewBox="-12 -12 24 24" width="18" height="18" aria-hidden>
+                <circle r={8} fill="none" stroke="currentColor" strokeWidth={1.5} />
+                <path d="M3.5 -3.5 L-1.5 -1.5 L-3.5 3.5 L1.5 1.5 Z" fill="currentColor" />
+              </svg>
+              <span className={styles.orderLabel}>{a.flags & ARMY_FLAG.exploring ? "Explorando" : "Explorar"}</span>
+            </button>
+          </Tip>
+        )}
         <button type="button" className={styles.ok} disabled={!pv || locked} data-ready={(pv && !locked) || undefined} onClick={ok}>
           OK
         </button>

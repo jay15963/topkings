@@ -235,6 +235,11 @@ export class MapMarks {
     const exag = f.uniforms.uExaggeration.value;
     const seabed = f.uniforms.uSeabedScale.value;
     const vb = f.view.visibleBoundsXZ;
+    let sieges: Map<number, NonNullable<NonNullable<typeof this.ctx.sim.snapshot>["sieges"]>[number]> | null = null;
+    for (const sg of this.ctx.sim.snapshot?.sieges ?? []) {
+      if (sg.state !== "investing" && sg.state !== "starving" && sg.state !== "breached") continue;
+      (sieges ??= new Map()).set(sg.settlementId, sg);
+    }
     const cand = this.cand;
     cand.length = 0;
     for (let i = 0; i < this.n; i++) {
@@ -279,7 +284,7 @@ export class MapMarks {
       kept.push(c);
       const i = c.i;
       const id = this.sid[i];
-      let item = this.plateCache.get(id);
+      let item: CityPlate | undefined = this.plateCache.get(id);
       if (!item) {
         const p = this.polities.get(this.pol[i]);
         const st = this.stage[i];
@@ -293,6 +298,14 @@ export class MapMarks {
           capital: (this.sflags[i] & SETTLEMENT_FLAG.capital) !== 0,
           size: st >= 4 ? 2 : st >= 3 ? 1 : 0,
         };
+        this.plateCache.set(id, item);
+      }
+      // a besieged town carries the siege bar on its plate (progress toward the fall)
+      const sg = sieges?.get(id);
+      if (sg || item.siege) {
+        const text = sg ? `Cerco: ${Math.round(sg.progress * 100)}% até cair · muralha ${Math.round((100 * sg.wallHp) / Math.max(1, sg.wallHpMax))}% · guarnição ${Math.round(sg.garrison)} · comida ${Math.max(0, Math.round(sg.foodDays))} dias` : "";
+        if (!sg) item = { ...item, siege: undefined };
+        else if (!item.siege || Math.abs(item.siege.p - sg.progress) > 0.01 || item.siege.text !== text) item = { ...item, siege: { p: sg.progress, text } };
         this.plateCache.set(id, item);
       }
       project(this.lon[i], this.lat[i], this.xz);

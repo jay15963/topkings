@@ -21,6 +21,7 @@ import { ARMY_FLAG, BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, typ
 import { MAX_LEAD_DAYS, MAX_LEAD_DAYS_CONTACT, MAX_LEAD_DAYS_FOCUS } from "@/game/sim/protocol";
 import { formatYear } from "@/game/time/calendar";
 import { installModalPause } from "./hud/modalPause";
+import TapChooser, { routeTap } from "./hud/TapChooser";
 import { attachCrown } from "@/ui/hud/crown/crownStore";
 import { Autosaver, keepAsPrevious, readSave, SAVE_CHRONICLE_MAX, type SaveRecord, type SaveSlot, type SaveSummary, type SaveView } from "@/game/save/autosave";
 import { NOTICE_CATEGORIES } from "@/game/time/TimeController";
@@ -358,7 +359,7 @@ export default function GameRoot() {
         onTwoFingerTap: () => time.togglePause("user"),
         onBandChange: (band, previous) => bus.emit("bandChange", { band, previous }),
         onCamera: (camera) => bus.emit("camera", camera),
-        onTap: (lon, lat, clientX, clientY, unitId) => bus.emit("mapTap", { lon, lat, clientX, clientY, unitId }),
+        onTap: (lon, lat, clientX, clientY, unitId, unitIds) => routeTap(bus, lon, lat, clientX, clientY, unitId, unitIds ?? []),
         // §9.3 drag-from-unit: the same as "tap the unit, then tap the destination" (the HUD's tap
         // flow selects it and draws the route preview; OK / a second tap confirms).
         onUnitDrag: (unitId, lon, lat, clientX, clientY, phase) => {
@@ -461,8 +462,8 @@ export default function GameRoot() {
               sourceKey: `war:${a.kind}:${a.armyId || a.siegeId || a.battleId}`,
               kind: a.kind,
             });
-            if (a.kind === "battleStarted" && a.battleId) bus.emit("battleOpen", { battleId: a.battleId });
-            if ((a.kind === "siegeStarted" || a.kind === "besieged") && a.siegeId) bus.emit("siegeOpen", { siegeId: a.siegeId });
+            // Battle and siege cards open only on the player's click (the host, the notice), never by
+            // themselves (user request 2026-12-04).
           }
           // The cloud sea opening: wind and paper, at most every REVEAL_GAP_S, sized by the opening.
           const reveal = revealMeter.take(nowS);
@@ -870,6 +871,7 @@ export default function GameRoot() {
           <ReachChip bus={bus} />
           <Chronicle bus={bus} time={time} sim={sim} />
           <CivCard bus={bus} sim={sim} />
+          <TapChooser bus={bus} />
           <FollowOnboarding bus={bus} sim={sim} />
           <Year0Screen bus={bus} sim={sim} />
           <div className={styles.crown}>

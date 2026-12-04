@@ -515,7 +515,7 @@ export function LumeCards({ bus, store }: Props) {
   }, [key]);
   if (!e || !c || store.battleOpen) return null;
   return (
-    <section key={key} className={styles.card} data-tone={c.tone} role="dialog" aria-label={c.ribbon}>
+    <section key={key} className={styles.card} data-tone={c.tone} role="dialog" data-autopause aria-label={c.ribbon}>
       <span className={styles.vellum} aria-hidden />
       <GoldDust />
       <span className={styles.cardRibbon}>{c.ribbon}</span>
@@ -569,7 +569,7 @@ export function DivineCeremony({ bus, store }: Props) {
   const ruler = dy?.ruler;
   const realm = hud.polity(store.player);
   return (
-    <div className={styles.ceremony} role="dialog" aria-label="Proclamação do Rei-Nume" onClick={() => setShow(false)}>
+    <div className={styles.ceremony} role="dialog" data-autopause aria-label="Proclamação do Rei-Nume" onClick={() => setShow(false)}>
       <span className={styles.rays} aria-hidden />
       <GoldDust n={28} />
       <div className={styles.ceremonyPage}>
@@ -626,7 +626,7 @@ export function MandateCard({ bus, store }: Props) {
       </button>
     );
   return (
-    <section className={styles.card} data-tone="vermilion" role="dialog" aria-label="Crise do Mandato">
+    <section className={styles.card} data-tone="vermilion" role="dialog" data-autopause aria-label="Crise do Mandato">
       <span className={styles.vellum} aria-hidden />
       <span className={styles.cardRibbon}>O Mandato</span>
       <div className={styles.cardBody}>
@@ -694,7 +694,7 @@ export function OathScreen({ bus, store, onDone }: Props & { onDone: (oath: Oath
     window.setTimeout(() => onDone(o), 1500);
   };
   return (
-    <div className={styles.oath} role="dialog" aria-modal="true" aria-label="Juramento do Silêncio" style={{ pointerEvents: "auto" }}>
+    <div className={styles.oath} role="dialog" data-autopause aria-modal="true" aria-label="Juramento do Silêncio" style={{ pointerEvents: "auto" }}>
       <div className={styles.oathPage}>
         <span className={styles.vellum} aria-hidden />
         <GoldDust n={10} />

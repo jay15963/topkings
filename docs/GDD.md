@@ -319,6 +319,19 @@ Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios
 
 ---
 
+## 6e. Clareza de guerra e início — decisões do usuário, 2026-12-04
+
+- **Reinos do início:** além do jogador, só os berços **Grécia, Egito, Mesopotâmia e Pérsia** começam como **Reino** (o bando mais próximo de cada berço, a até 700 km, se assenta com a capital de 6 mil+ pessoas e 3 aldeias, terra em volta, escrita e legitimidade 55); o resto do mundo são bandos. O povo do jogador também nasce **Reino** (capital + 3 aldeias) na cerimônia "Nasce um povo". Esses reinos de origem só voltam a Chefia com menos de 2 assentamentos.
+- **Bordas fixas:** terra de povo assentado (tribo ou acima) não decai para ninguém; um vizinho só vira células dele **em guerra**; em paz, crescer só sobre terra livre. Bandos continuam com bordas errantes.
+- **Conquista que fica:** na paz com **Ceder o ocupado**, além das cidades ocupadas, as **células ocupadas** pelas hostes do vencedor passam a ele. Paz branca devolve tudo.
+- **Cerco visível:** a placa da cidade cercada mostra uma barra vermelha com o progresso até a queda (tooltip: muralha, guarnição, comida).
+- **Cartões de batalha e cerco só no clique:** nunca abrem sozinhos; o aviso traz **Ver a batalha** / **Ver o cerco**, e clicar na hoste em combate abre o cartão.
+- **Pausa só para surpresas** (substitui "todo cartão pausa", 2026-12-02): só janelas que abrem sozinhas por um acontecimento (carta de tratado, decisão, cartões do Lume, Silêncio, Escolha seu povo) pausam; janelas abertas pelo jogador nunca pausam.
+- **Colonos esperam:** mover colonos do jogador só os leva ao destino; a aldeia nasce apenas com **Colonizar**. A IA continua assentando na chegada.
+- **Frota em dois toques:** como em terra, o 1º toque marca o destino (linha dourada tracejada), o 2º toque no mesmo ponto confirma; Esc desfaz.
+- **Seletor de toque:** um clique sobre várias coisas clicáveis (hostes, frotas, colonos, cidade) abre a lista **Neste ponto** para escolher.
+- **Exploradores sozinhos:** botão **Explorar** na unidade de exploradores; eles escolhem o próximo destino (preferem povos desconhecidos, depois terra livre, longe de casa) e voltam para casa abaixo de metade dos homens. A IA (chefia ou acima) encomenda um explorador na capital a cada ~3 anos quando não tem nenhum em campo e o manda explorar; ao voltar, ele se dissolve na cidade.
+
 ## 7. Guerra (M2)
 
 - Exércitos são tokens livres. Tocar → tocar destino → prévia da rota curva (string-pulling + Catmull-Rom) com ETA, trechos coloridos (atrito vermelho, embarque azul, travessia de rio âmbar) → tocar de novo para confirmar, ou arrastar.

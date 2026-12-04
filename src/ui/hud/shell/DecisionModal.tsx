@@ -97,7 +97,7 @@ export default function DecisionModal({ bus, time }: { bus: Bus; time: TimeContr
         shell.popDecision(current.key);
       }}
     >
-      <article key={current.key} className={styles.decision} role="dialog" aria-modal="true" aria-labelledby="tk-decision-title">
+      <article key={current.key} className={styles.decision} role="dialog" data-autopause aria-modal="true" aria-labelledby="tk-decision-title">
         {more > 0 && <span className={styles.decCount}>+{more}</span>}
         <div className={styles.decArt} aria-hidden>
           <span className={styles.decGlyph}>

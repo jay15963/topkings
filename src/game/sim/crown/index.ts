@@ -803,10 +803,18 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   }
 
   function promoteToTribe(p: PolityId, day: number): void {
-    const b = ctx.bridge as (typeof ctx.bridge & { promoteToTribe?: (polity: PolityId, day: number) => boolean }) | null;
-    if (!b || b.stageOf(p) !== "band" || typeof b.promoteToTribe !== "function") return;
-    if (b.promoteToTribe(p, day)) sh.dirtyPolities();
+    // The player's people start as a KINGDOM (user request 2026-12-04): capital, 3 aldeias, land.
+    const b = ctx.bridge as (typeof ctx.bridge & { promoteToKingdom?: (polity: PolityId, day: number) => boolean; promoteToTribe?: (polity: PolityId, day: number) => boolean }) | null;
+    if (!b) return;
+    const st = b.stageOf(p);
+    if (st === "kingdom" || st === "empire") return;
+    if (typeof b.promoteToKingdom === "function") {
+      if (b.promoteToKingdom(p, day)) sh.dirtyPolities();
+      return;
+    }
+    if (st === "band" && typeof b.promoteToTribe === "function" && b.promoteToTribe(p, day)) sh.dirtyPolities();
   }
+
 
   /** Dev scenario (logged record, replayable): see crown/devScenario.ts. */
   function devScenario(order: DevScenarioOrder, day: number): Res {

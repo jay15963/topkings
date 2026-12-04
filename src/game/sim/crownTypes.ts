@@ -179,6 +179,8 @@ export const ARMY_FLAG = {
    * lead (MAX_LEAD_DAYS_CONTACT) while any player army carries it, so contact never lands far behind.
    */
   nearHostile: 256,
+  /** Exploradores on their own (user request 2026-12-04): on arrival they pick the next unknown land. */
+  exploring: 512,
 } as const;
 
 /** One unit as sent in snapshots (structured clone, ≤ MAX_UNITS_WORLD entries, sorted by id). */
@@ -570,6 +572,7 @@ export type Order =
   | { kind: "stop"; polityId: PolityId; armyId: ArmyId }
   | { kind: "setPosture"; polityId: PolityId; armyId: ArmyId; posture: Posture; targetArmyId?: ArmyId }
   | { kind: "setDelegated"; polityId: PolityId; armyId: ArmyId; delegated: boolean }
+  | { kind: "setExploring"; polityId: PolityId; armyId: ArmyId; on: boolean }
   | { kind: "merge"; polityId: PolityId; armyId: ArmyId; intoArmyId: ArmyId }
   // ---- battles / sieges ----
   | { kind: "siege"; polityId: PolityId; armyId: ArmyId; settlementId: SettlementId }
@@ -823,6 +826,8 @@ export interface SocietyBridge {
    * the `nameHouse` order, so replays match.
    */
   promoteToTribe?(polity: PolityId, day: number): boolean;
+  /** Start as a kingdom (2026-12-04): settle, found 3 aldeias, claim the land, kingdom stage. */
+  promoteToKingdom?(polity: PolityId, day: number): boolean;
   /** Add a Chronicle event (id allocated by society, recorded in polity/lineage history). Returns the id. */
   emitEvent(e: Omit<ChronicleEvent, "id">): number;
   pushTransfer(fx: TransferFx): void;

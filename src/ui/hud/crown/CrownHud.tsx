@@ -181,6 +181,9 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
         if (id) {
           const a = store.army(id);
           if (!a) return;
+          // A host in a battle or a siege: the tap opens that card (cards never open by themselves).
+          if (a.battleId && !(store.selected && a.polityId !== store.player)) store.openBattle(a.battleId);
+          else if (a.siegeId && !(store.selected && a.polityId !== store.player)) store.setSiegeOpen(a.siegeId);
           if (a.polityId === store.player) {
             if (id === store.selected) {
               // Tapping the selected unit again lets it go (deferred one tick: see above).

@@ -492,6 +492,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
                           },
                         ]
                       : []),
+                    ...warCardChoice(bus, n, () => dismiss(n.id, "next")),
                     { label: "Entendido", tone: "ink" as const, pick: () => dismiss(n.id, "swipe") },
                   ],
                 });
@@ -950,4 +951,29 @@ function inkRipple(card: HTMLElement, x: number, y: number): void {
   s.style.top = `${y - r.top}px`;
   host.appendChild(s);
   s.addEventListener("animationend", () => s.remove(), { once: true });
+}
+
+/**
+ * A battle or siege notice of ours offers its card (user request 2026-12-04: these cards open only on
+ * a click). The live battle / siege of the player nearest the notice's place.
+ */
+function warCardChoice(bus: Bus, n: Notice, done: () => void): { label: string; tone: "gold"; pick: () => void }[] {
+  const crown = attachCrown(bus);
+  const p = crown.player;
+  if (!p || n.lon === undefined || n.lat === undefined) return [];
+  const d2 = (lon: number, lat: number) => (lon - n.lon!) ** 2 + (lat - n.lat!) ** 2;
+  if (n.kind === "battleStarted") {
+    let best: { id: number; d: number } | null = null;
+    for (const b of crown.data.battles) {
+      if (b.state !== "fighting" || !crown.sideOf(b)) continue;
+      const d = d2(b.lon, b.lat);
+      if (!best || d < best.d) best = { id: b.id, d };
+    }
+    return best ? [{ label: "Ver a batalha", tone: "gold", pick: () => (crown.openBattle(best!.id), done()) }] : [];
+  }
+  if (n.kind === "siegeStarted" || n.kind === "besieged") {
+    const s = crown.liveSiege();
+    return s ? [{ label: "Ver o cerco", tone: "gold", pick: () => (crown.setSiegeOpen(s.id), done()) }] : [];
+  }
+  return [];
 }

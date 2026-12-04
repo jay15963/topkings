@@ -407,11 +407,6 @@ export class CrownStore {
     };
     const name = sfx[a.kind];
     if (name) this.bus.emit("sfx", { name });
-    // A siege that begins opens its card (after the battle card, if one is open: see closeBattle).
-    if ((a.kind === "siegeStarted" || a.kind === "besieged") && !this.battleOpen && !this.siegeOpen) {
-      const s = this.liveSiege();
-      if (s) this.setSiegeOpen(s.id);
-    }
     // Starvation is voiced by its notice card (and the strip reads "Sem comida"): no second ink note.
   }
 
@@ -630,11 +625,6 @@ export class CrownStore {
   closeBattle(): void {
     if (!this.battleOpen) return;
     this.battleOpen = 0;
-    // The battle card hands over to the siege that followed (or was waiting) — §9.7.
-    if (!this.siegeOpen) {
-      const s = this.liveSiege();
-      if (s) this.siegeOpen = s.id;
-    }
     this.bumpView();
   }
 

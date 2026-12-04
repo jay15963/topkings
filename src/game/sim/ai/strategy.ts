@@ -8,6 +8,7 @@
 import { minHostMen } from "../war/units";
 import {
   AI_WAR_INTENT_MIN_DAYS,
+  ARMY_FLAG,
   MAX_ARMIES_BY_STAGE,
   MAX_COLONISTS_PER_REALM,
   MIN_ARMY_MEN,
@@ -258,7 +259,12 @@ export class Strategy {
     if (POLITY_STAGE_INDEX[p.stage] < 1) return;
     const eco = h.sh.ctx.war.economy(p.id);
     if (!eco || eco.riqueza < COLONY_RIQUEZA || (eco.colonists ?? 0) >= MAX_COLONISTS_PER_REALM) return;
-    for (const a of h.armiesToday(day)) if (a.polityId === p.id && a.kind === "colonists") return;
+    for (const a of h.armiesToday(day))
+      if (a.polityId === p.id && a.kind === "colonists") {
+        // The player's columns wait for Colonizar on arrival (2026-12-04): the headless bot presses it.
+        if (isPlayer && !(a.flags & ARMY_FLAG.moving)) this.emit({ kind: "colonize", polityId: p.id, armyId: a.id }, day, isPlayer);
+        return;
+      }
     const b = h.sh.bridge;
     if (!b) return;
     const rng = h.sh.rngFor("aiColony", p.id, day);

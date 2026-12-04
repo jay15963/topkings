@@ -20,6 +20,12 @@ export class UnitPickRegistry {
   /** Scratch for pick(): candidate ids and their squared screen distances (grown like ids). */
   private candId = new Int32Array(64);
   private candD2 = new Float32Array(64);
+  private lastM = 0;
+
+  /** Every unit under the finger in the last pick(), own first then nearest (fresh array). */
+  lastCandidates(): number[] {
+    return Array.from(this.candId.subarray(0, this.lastM));
+  }
 
   /** Start a new list (the armies layer calls it once per update before add()). */
   begin(): void {
@@ -65,6 +71,7 @@ export class UnitPickRegistry {
     after = 0,
   ): number {
     const r2 = radiusPx * radiusPx;
+    this.lastM = 0;
     const v = this.v;
     if (this.candId.length < this.ids.length) {
       this.candId = new Int32Array(this.ids.length);
@@ -94,6 +101,7 @@ export class UnitPickRegistry {
       this.candD2[j] = key;
       this.candId[j] = this.ids[i];
     }
+    this.lastM = m;
     if (m === 0) return 0;
     if (after) {
       for (let k = 0; k < m; k++) if (this.candId[k] === after) return this.candId[(k + 1) % m];

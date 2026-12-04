@@ -95,3 +95,10 @@ Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval,
 - **Desempenho da economia (2026-12-03):** o assert M4 do `npm run sim --verify` (≤ 0,08 ms/dia) já falhava antes da Teia (0,137 em 400 anos); com a Teia fica em 0,10–0,13 em 300 anos. Otimizar o núcleo da economia numa passada própria. Com uma feira por povo (Vila+, ~265 feiras) a economia subiu mais ~0,03 ms/dia (0,145–0,156) e a simulação inteira fica em 0,41–0,44 ms/dia contra o orçamento de 0,42 (2 de 3 rodadas passam um pouco).
 - **Tratados da IA mais raros:** com frete pago pelo importador, a IA assinou 18 tratados em 300 anos (antes 102). Rever o equilíbrio depois de jogar.
 - **Cerco ainda não fecha trechos da Teia** (só a guerra fecha).
+
+## 2026-12-04 — clareza de guerra e início
+
+- **Perf:** depois das bordas fixas, da Teia densa e dos reinos do início, o `--verify` de 300 anos mede ~0,76–0,85 ms/dia (antes dos reinos do início: ~0,55–0,67) (orçamento 0,42); Feira net ~0,13 ms/dia. Precisa de uma passada de perf (Teia e campo de influência).
+- **Conquista de cidade não verificada em jogo:** o fluxo é cerco → cidade ocupada → paz com "Ceder o ocupado" (cidades e terras ocupadas passam ao vencedor). Testar numa guerra real do jogador.
+- **Exploradores da IA:** conferir em jogo longo se aparecem e se o número de batedores perdidos é razoável.
+- **Placa da capital logo após fundar:** num jogo novo, a placa da capital do jogador (Vila no litoral) não apareceu logo depois do "Nasce um povo"; depois de recarregar o jogo ela aparece. Investigar a ordem nomes/placas no primeiro snapshot após a promoção.

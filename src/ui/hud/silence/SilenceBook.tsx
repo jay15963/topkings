@@ -182,7 +182,7 @@ export default function SilenceBook({ bus, sim, houseName, onClose }: SilenceBoo
   const first = frames?.[0]?.yearAS;
   const last = frames?.[frames.length - 1]?.yearAS;
   return (
-    <div className={styles.bookRoot} role="dialog" aria-modal="true" aria-label="Livro do Silêncio" style={{ pointerEvents: "auto" }}>
+    <div className={styles.bookRoot} role="dialog" data-autopause aria-modal="true" aria-label="Livro do Silêncio" style={{ pointerEvents: "auto" }}>
       <span className={styles.sepia} aria-hidden />
       <div className={styles.book}>
         <span className={styles.spine} aria-hidden />

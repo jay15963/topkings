@@ -33,6 +33,8 @@ export interface CityPlate {
   capital: boolean;
   /** Bigger plate for big cities (0 small … 2 big). */
   size: 0 | 1 | 2;
+  /** Under siege: 0..1 toward the fall, with the tooltip text; absent when not besieged. */
+  siege?: { p: number; text: string };
 }
 
 export interface ArmyBadge {
@@ -94,6 +96,7 @@ const CSS = `
  background:linear-gradient(#f7ecd2,#e3cfa4);color:#3a2612;border:1px solid rgba(90,60,25,.55);box-shadow:0 2px 5px rgba(20,12,4,.38),inset 0 1px 0 rgba(255,255,255,.55);
  font-size:11px;line-height:15px;font-weight:700;letter-spacing:.02em}
 .tkmo-city.s1{font-size:12px;line-height:16px}.tkmo-city.s2{font-size:13.5px;line-height:18px;padding:2px 8px 2px 4px}
+.tkmo-siege{display:flex;align-items:center;gap:3px;margin-left:2px}.tkmo-siege::before{content:"⚔";font-size:11px;color:#ffd9c9;text-shadow:0 1px 2px rgba(0,0,0,.8)}.tkmo-siege .tkmo-bar{width:34px;height:6px}
 .tkmo-city .p{font-weight:600;font-size:.82em;opacity:.78;font-variant-numeric:tabular-nums}
 .tkmo-city .p::before{content:"";display:inline-block;width:1px;height:.9em;margin:0 5px -1px 1px;background:currentColor;opacity:.4}
 .tkmo-city .cr{color:#b8862a;font-size:.9em;margin-right:-1px;text-shadow:0 1px 0 rgba(255,255,255,.5)}
@@ -204,6 +207,14 @@ const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement
       {it.capital && <span className="cr">♛</span>}
       <span>{it.name}</span>
       <span className="p">{it.pop}</span>
+      {it.siege && (
+        <div className="tkmo-hint tkmo-siege">
+          <div className="tkmo-bar red">
+            <i style={{ width: `${Math.round(Math.max(0.04, Math.min(1, it.siege.p)) * 100)}%` }} />
+          </div>
+          <div className="tt">{it.siege.text}</div>
+        </div>
+      )}
     </div>
   );
 });
@@ -294,7 +305,7 @@ const Holder = memo(
 );
 
 function sigOf(it: OverlayItem): string {
-  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}`;
+  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}|${it.siege ? `${Math.round(it.siege.p * 50)}${it.siege.text}` : ""}`;
   if (it.kind === "fleet") return `f|${it.tier}|${Math.round(it.fill * 20)}|${it.supply}|${it.supplyText}|${it.ships}|${it.rel}|${flagSig(it.flag)}`;
   return `${it.tier}|${Math.round(it.fill * 20)}|${it.colony}|${it.rel}|${it.reasons.map((r) => r.icon + r.text).join(",")}|${flagSig(it.flag)}`;
 }

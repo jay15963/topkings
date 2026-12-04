@@ -407,6 +407,32 @@ export class SocietyEngine {
     this.seededBands = sites.length;
     this.followCandidates.sort((a, b) => b.fertility - a.fertility || a.polityId - b.polityId);
     this.refreshAlive();
+    // The cradle realms (user request 2026-12-04): Grécia, Egito, Mesopotâmia and Pérsia start as
+    // kingdoms so the Old World is alive from the first year; the rest of the world are bands.
+    const CRADLE_REALMS: readonly [number, number][] = [
+      [22.5, 38.5],
+      [31.2, 27.5],
+      [44.4, 32.5],
+      [52.5, 30.0],
+    ];
+    const taken = new Set<number>();
+    for (const [lon, lat] of CRADLE_REALMS) {
+      let best: Polity | null = null;
+      let bestKm = 700;
+      for (const q of this.alive) {
+        const cap = q.capital;
+        if (!cap || q.stage !== "band" || taken.has(q.id)) continue;
+        const km = kmBetween(lon, lat, cap.lon, cap.lat);
+        if (km < bestKm || (km === bestKm && best && q.id < best.id)) {
+          best = q;
+          bestKm = km;
+        }
+      }
+      if (!best) continue;
+      taken.add(best.id);
+      this.promoteToKingdom(best.id, 0, 3);
+    }
+    this.refreshAlive();
   }
 
   private precomputeGrids(): void {
@@ -1864,7 +1890,7 @@ export class SocietyEngine {
         next = "kingdom";
       else if (p.stage === "kingdom" && p.pop >= T.EMPIRE_POP && (p.cultures >= T.EMPIRE_CULTURES || n >= T.EMPIRE_SUBJECT_SETTLEMENTS)) next = "empire";
       else if (p.stage === "empire" && p.pop < T.EMPIRE_POP * 0.55) next = "kingdom";
-      else if (p.stage === "kingdom" && (n < 4 || p.pop < 35_000)) next = "chiefdom";
+      else if (p.stage === "kingdom" && (this.startKingdoms.has(p.id) ? n < 2 : n < 4 || p.pop < 35_000)) next = "chiefdom";
       else if (p.stage === "chiefdom" && (n < 2 || p.pop < 9_000)) next = "tribe";
       if (next !== p.stage && (day - p.stageDay) / DAYS_PER_YEAR >= T.STAGE_MIN_YEARS) this.changeStage(p, next, day, year);
     }
@@ -3694,6 +3720,8 @@ export class SocietyEngine {
 
   /** Stages ever reached (stage changes are recorded here). */
   readonly reached = new Set<PolityStage>();
+  /** Realms that began as kingdoms (start rule 2026-12-04): demoted only when left with one town. */
+  readonly startKingdoms = new Set<number>();
   depletedCount = 0;
 
   /** Extra harness numbers (not part of the contract). */
@@ -3860,6 +3888,65 @@ export class SocietyEngine {
     this.reached.add("tribe");
     this.rename(p);
     this.mobileDirty = true;
+    this.emitDirty = true;
+    this.classDirty = true;
+    this.aggregate(p);
+    return true;
+  }
+
+  /**
+   * Start as a kingdom (user request 2026-12-04): the player's people and the four cradle realms
+   * (Grécia, Egito, Mesopotâmia, Pérsia) begin as KINGDOMS, never tribes: the band settles, its
+   * capital grows to a Vila past the kingdom threshold, `villages` aldeias are founded around it
+   * (nearest valid cells on a fixed ring: deterministic, no RNG), the land around them is claimed,
+   * and the realm takes the kingdom stage with writing. Such a realm only falls back to chiefdom when
+   * it is left with a single town (the usual 4 towns / 35 mil rule would undo it at once).
+   */
+  promoteToKingdom(polity: number, day: number, villages = 3): boolean {
+    const p = this.livePolity(polity);
+    if (!p) return false;
+    if (p.stage === "band" && !this.promoteBandToTribe(polity, day)) return false;
+    if (POLITY_STAGE_INDEX[p.stage] >= 3) return false;
+    const cap = p.capital;
+    if (!cap) return false;
+    if (cap.pop < T.KINGDOM_TOWN_POP + 1000) cap.pop = T.KINGDOM_TOWN_POP + 1000;
+    cap.stage = Math.max(2, this.stageForPop(cap.pop, 0)) as SettlementStage;
+    const x0 = cap.cell % SIM_W;
+    const y0 = (cap.cell - x0) / SIM_W;
+    const RING: readonly [number, number][] = [[3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [-2, -2], [2, -2], [-2, 2], [4, 1], [-4, -1], [1, 4], [-1, -4]];
+    let made = 0;
+    for (const [dx, dy] of RING) {
+      if (made >= villages) break;
+      const y = y0 + dy;
+      if (y < 1 || y >= SIM_H - 1) continue;
+      const c = y * SIM_W + ((x0 + dx + SIM_W) % SIM_W);
+      if (this.foundSettlementAt(polity, c, SETTLEMENT_STAGE_POP[1] + 200, day)) made++;
+    }
+    // The realm's heartland: free land within 3 cells of each town.
+    const cells: number[] = [];
+    const g = this.world.grid;
+    const owner = this.world.field.owner;
+    for (const st of p.settlements) {
+      const sx = st.cell % SIM_W;
+      const sy = (st.cell - sx) / SIM_W;
+      for (let dy = -3; dy <= 3; dy++)
+        for (let dx = -3; dx <= 3; dx++) {
+          if (dx * dx + dy * dy > 10) continue;
+          const y = sy + dy;
+          if (y < 0 || y >= SIM_H) continue;
+          const c = y * SIM_W + ((sx + dx + SIM_W) % SIM_W);
+          if (!g.playable[c] || owner[c] || this.blocked[c]) continue;
+          cells.push(c);
+        }
+    }
+    if (cells.length) this.world.field.assign(cells, cells.length, p.id, 40);
+    p.literate = true;
+    if (p.legitimacy < T.KINGDOM_LEGITIMACY + 10) p.legitimacy = T.KINGDOM_LEGITIMACY + 10;
+    p.stage = "kingdom";
+    p.stageDay = day;
+    this.reached.add("kingdom");
+    this.startKingdoms.add(p.id);
+    this.rename(p);
     this.emitDirty = true;
     this.classDirty = true;
     this.aggregate(p);

@@ -63,6 +63,8 @@ export interface GameEvents {
    * M2a: `unitId` = the army/colonist column under the finger (renderer pick registry), 0 = none.
    */
   mapTap: { lon: number; lat: number; clientX: number; clientY: number; unitId?: ArmyId };
+  /** Several things under one tap (units, fleets as −id, a town): the small chooser lists them. */
+  mapChoose: { lon: number; lat: number; clientX: number; clientY: number; unitIds: number[]; settlementId: number };
   /** Open (polityId > 0) or close (0) the civ card. */
   civSelect: { polityId: PolityId };
   /** UI → HUD: open/close the Chronicle panel (key C, TopBar button, notice long-press). */

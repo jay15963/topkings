@@ -298,7 +298,7 @@ export default function Year0Screen({ bus, sim }: Year0ScreenProps) {
   const house = crown.data.dynasty?.houseName ?? "";
   const name = (extinct ? house : "") || score?.name || store.follow.name || "o mundo";
   return (
-    <div className={styles.root} role="dialog" aria-modal="true" aria-label="O Silêncio: Crônica e Legado" style={{ pointerEvents: "auto" }}>
+    <div className={styles.root} role="dialog" data-autopause aria-modal="true" aria-label="O Silêncio: Crônica e Legado" style={{ pointerEvents: "auto" }}>
       <div className={styles.folio}>
         <span className={styles.paper} aria-hidden />
         <header className={styles.header}>

@@ -169,6 +169,8 @@ export interface UnitHooks {
   canEnter(polity: number, owner: number): boolean;
   /** fog.revealAround(viewer, lon, lat, km). Default no-op. */
   revealAround(polity: number, lon: number, lat: number, km: number): void;
+  /** fog.knows(viewer, polity): exploradores seek peoples the realm has not met. Default: known. */
+  knows?(viewer: number, polity: number): boolean;
   /** econ.budgetTier(polity, "army"). Default green. */
   budgetTier(polity: number, sector: "army" | "navy"): AttritionTier;
   /** research.unitUnlocked(polity, kind). Default: every kind (Ideas gate the rest). */

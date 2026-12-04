@@ -1,12 +1,13 @@
 /**
- * Cards and modals stop the clock (user request 2026-12-02): while any HUD dialog is open the world is
- * paused and the player cannot resume it (space, the astrolabe, the speed keys); closing the last one
- * resumes the clock only if this module paused it. Side panels and the opening screens opt out with
- * `data-nopause`.
+ * Surprise windows stop the clock (user request 2026-12-04, replacing "every card pauses" of 12-02):
+ * only dialogs that open by themselves because of an event (a trade letter, a decision, a Lume card,
+ * the Silêncio) carry `data-autopause`; while one is open the world is paused and the player cannot
+ * resume it; closing the last one resumes the clock only if this module paused it. Windows the player
+ * opens (city, diplomacy, Livro, research, fleet...) never pause.
  */
 import type { TimeController } from "@/game/time/TimeController";
 
-const OPEN_SELECTOR = '[role="dialog"]:not([data-nopause])';
+const OPEN_SELECTOR = "[data-autopause]";
 const POLL_MS = 200;
 const SAY_EVERY_MS = 2500;
 
@@ -29,7 +30,7 @@ export function installModalPause(time: TimeController, say: (text: string) => v
     const now = performance.now();
     if (reason === "user" && now - lastSay > SAY_EVERY_MS) {
       lastSay = now;
-      say("Feche o cartão aberto para o tempo voltar a correr");
+      say("Responda a janela aberta para o tempo voltar a correr");
     }
     return true;
   };

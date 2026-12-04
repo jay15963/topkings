@@ -63,7 +63,8 @@ const CITY_TAP_MIN_KM = SIM_CELL_KM_Y * 0.6;
 export function mapTapBusy(bus: Bus, crown: CrownStore): boolean {
   if (crown.selected || crown.camp || crown.colonistFrom || crown.followPick) return true;
   const navy = attachNavy(bus);
-  return !!(navy.selected && navy.pick);
+  // a selected fleet owns taps like a selected host (destination, then confirm)
+  return !!navy.selected;
 }
 
 /** Nearest settlement of any realm within `radiusKm` of the tap (at least the settlement's cell), or 0. */

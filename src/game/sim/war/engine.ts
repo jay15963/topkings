@@ -1356,9 +1356,21 @@ export class WarEngine {
       const wasRetreat = S.retreatUntil[s] > day;
       this.clearRoute(s);
       if (S.kind[s] === 1) {
+        // The player's colonists only march: they found the village when Colonizar is pressed
+        // (user request 2026-12-04); AI columns still settle on arrival.
+        if (this.isPlayerDriven(s)) {
+          this.alertFor(s, "colonistsArrived", "armyArrived", day, `${S.names[s]} chegaram`, "Os colonos aguardam: aperte Colonizar para fundar a aldeia aqui, ou mova-os para outro lugar.");
+          return;
+        }
         this.colonistsArrive(s, day);
         return;
       }
+      if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring) {
+        this.exploreNext(s, day);
+        return;
+      }
+      // AI scouts back home from exploring melt into the town (frees the realm for a fresh party).
+      if (S.kind[s] === 2 && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) return;
       if (wasRetreat) {
         // Safe at the refuge: the rout ends today (upkeepDay clears it), the regroup goes on.
         S.retreatUntil[s] = day;
@@ -1370,8 +1382,58 @@ export class WarEngine {
     }
   }
 
+  /**
+   * Exploradores on their own (user request 2026-12-04): pick a deterministic next destination,
+   * preferring land of peoples the realm does not know, then free land, far from home. Worn below
+   * half strength they head home and stop exploring.
+   */
+  private exploreNext(s: number, day: number): void {
+    const S = this.S;
+    const pol = S.polity[s];
+    const g = this.ctx.world.grid;
+    const own = this.ctx.field.owner;
+    const knows = this.unitHooks.knows;
+    const home = this.bridge?.raw(S.home[s]);
+    if (S.men[s] < S.menMax[s] * 0.5) {
+      S.flags[s] &= ~ARMY_FLAG.exploring;
+      if (home && home.polity === pol && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) > 30) this.requestMove(s, home.lon, home.lat, day);
+      this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} voltam para casa`, "Cansados e desfalcados, os batedores encerram a exploração e retornam à cidade.");
+      return;
+    }
+    const rng = createRng(mixSeed(this.seed, "explore", S.id[s], day));
+    const hLon = home ? home.lon : S.lon[s];
+    const hLat = home ? home.lat : S.lat[s];
+    let best = -1;
+    let bLon = 0;
+    let bLat = 0;
+    for (let k = 0; k < 14; k++) {
+      const ang = rng.next() * Math.PI * 2;
+      const km = 220 + rng.next() * 320;
+      const lat = S.lat[s] + (km / 111) * Math.sin(ang);
+      if (lat > 72 || lat < -55) continue;
+      const lon = wrapLon(S.lon[s] + ((km / 111) * Math.cos(ang)) / Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+      const c = simCellOf(lon, lat);
+      if (!g.playable[c] || g.cost[c] >= 255 || this.planner.mc[c] >= 255) continue;
+      const o = own[c];
+      const novelty = o === 0 ? 2 : o === pol ? 0 : knows && !knows(pol, o) ? 3 : 0.5;
+      const score = novelty + Math.min(1.5, kmBetween(lon, lat, hLon, hLat) / 1500) + rng.next() * 0.3;
+      if (score > best) {
+        best = score;
+        bLon = lon;
+        bLat = lat;
+      }
+    }
+    if (best < 0 || this.requestMove(s, bLon, bLat, day)) S.lastPlan[s] = day; // retried in upkeep
+  }
+
   private upkeepDay(s: number, day: number): void {
     const S = this.S;
+    // An exploring scout left without a route (blocked plan, new order) tries again every 10 days.
+    if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring && !S.routes[s] && !S.battle[s] && (day + S.id[s]) % 10 === 0) {
+      let queued = false;
+      for (const q of S.queue) if (q.slot === s) queued = true;
+      if (!queued) this.exploreNext(s, day);
+    }
     if (S.retreatUntil[s] && S.retreatUntil[s] <= day) {
       S.retreatUntil[s] = 0;
       // An AI host keeps the "retreating" flag while it regroups: the war AI leaves it alone.
@@ -3378,6 +3440,16 @@ export class WarEngine {
         else this.S.flags[s] &= ~ARMY_FLAG.delegated;
         return { ok: true };
       }
+      case "setExploring": {
+        const s = this.mine(order.polityId, order.armyId);
+        if (typeof s === "string") return { ok: false, reason: s };
+        if (this.S.kind[s] !== 2) return { ok: false, reason: "invalid" };
+        if (order.on) {
+          this.S.flags[s] |= ARMY_FLAG.exploring;
+          if (!this.S.routes[s]) this.exploreNext(s, day);
+        } else this.S.flags[s] &= ~ARMY_FLAG.exploring;
+        return { ok: true };
+      }
       case "merge":
         return this.merge(order.polityId, order.armyId, order.intoArmyId);
       case "commitReserves":
@@ -3736,6 +3808,21 @@ export class WarEngine {
         const o = occ[st.cell];
         if (o && winners.includes(o) && !taken.some((x) => x.sid === sid)) taken.push({ sid, to: o });
       }
+    }
+    // Occupied land of the losers changes hands too (user request 2026-12-04: a conquest that does
+    // not stick makes the whole war useless); with fixed borders it stays until another war.
+    if (S.occCount) {
+      const owner = this.ctx.field.owner;
+      const byWinner = new Map<number, number[]>();
+      for (const c of this.occCells()) {
+        const o = occ[c];
+        const was = owner[c];
+        if (!o || !winners.includes(o) || !was || was === o || dip.warBetween(o, was) !== war) continue;
+        let list = byWinner.get(o);
+        if (!list) byWinner.set(o, (list = []));
+        list.push(c);
+      }
+      for (const [w, cells] of byWinner) this.ctx.field.assign(cells, cells.length, w, 30);
     }
     for (const t of taken) {
       const st = b.raw(t.sid);
@@ -4361,6 +4448,11 @@ export class WarEngine {
       const s = this.spawn(sk, q.polity, def.men, st.cell, st.lon, st.lat, day, q.sid, kind === "colono" ? 1 : def.quality, name, 0);
       if (s < 0) return;
       if (kind === "colono") S.drawn[s] = def.popCost;
+      if (kind === "explorador" && !this.isPlayerDriven(s)) {
+        S.flags[s] |= ARMY_FLAG.exploring;
+        this.exploreNext(s, day);
+        return;
+      }
       this.alertFor(s, "armyArrived", "armyArrived", day, `${name} prontos em ${st.name}`, kind === "colono" ? "A coluna de colonos espera ordens: leve-a a terra livre e mande Colonizar." : "Os batedores partem quando você mandar: enxergam longe, mas se desgastam fora do reino.");
       return;
     }
@@ -4779,6 +4871,34 @@ export class WarEngine {
     for (const s of S.order) need[S.polity[s]] = 0;
     // Soldo: the monthly upkeep (econStep/closeBooks) is charged per man and scaled by the army budget.
     this.aiUnits(day);
+    this.aiScouts(day);
+  }
+
+  /**
+   * AI realms explore too (user request 2026-12-04): about every three years a chiefdom, kingdom or
+   * empire without exploradores in the field orders one in its capital; it leaves exploring on its own.
+   */
+  private aiScouts(day: number): void {
+    const S = this.S;
+    const b = this.bridge!;
+    const player = this.ctx.diplomacy.playerPolity;
+    const has = this.eMark;
+    for (const s of S.order) if (S.kind[s] === 2) has[S.polity[s]] = 2;
+    for (const q of S.builds) if (q.k === UNIT_CODE.explorador) has[q.polity] = 2;
+    for (const p of b.polityList()) {
+      const id = p.id;
+      if (p.died || id === player || has[id] === 2 || (id * 7 + S.month) % 36 !== 0) continue;
+      const stg = b.stageOf(id);
+      if (stg !== "chiefdom" && stg !== "kingdom" && stg !== "empire") continue;
+      const capSid = b.capitalOf(id);
+      if (!capSid || this.buildsAt(capSid) > 0) continue;
+      const r = this.econOf(id);
+      const def = UNIT_DEFS.explorador;
+      if (r.riqueza < def.riqueza * 3 || r.mao < def.mao * 2) continue;
+      this.buildUnit(id, capSid, "explorador", day);
+    }
+    for (const s of S.order) has[S.polity[s]] = 0;
+    for (const q of S.builds) has[q.polity] = 0;
   }
 
   /**

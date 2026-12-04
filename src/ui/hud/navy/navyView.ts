@@ -235,6 +235,11 @@ export class NavyStore {
   builds = new Map<number, { kind: string; progress: number; days: number }[]>();
   /** Map pick mode for the selected fleet: move / disembark (next map tap is the target). */
   pick: "" | "move" | "disembark" = "";
+  /**
+   * Like a host (user request 2026-12-04): with a fleet selected, a tap on the map stakes the
+   * destination (dashed line); a second tap on the stake confirms it.
+   */
+  target: { lon: number; lat: number; kind: "move" | "disembark" } | null = null;
   /** A closed-sea rejection is being shown on the fleet card (cleared after ~4 s). */
   closedSea = false;
   /** The last order was refused because a Barco a Remo holds the fleet to the coast (cursor note + card warning). */
@@ -280,6 +285,7 @@ export class NavyStore {
     if (this.selected && !this.fleets.some((x) => x.id === this.selected)) {
       this.selected = 0;
       this.pick = "";
+      this.target = null;
     }
     this.schedule();
   }
@@ -313,11 +319,13 @@ export class NavyStore {
     if (id === this.selected) return;
     this.selected = id;
     this.pick = "";
+    this.target = null;
     this.bus.emit("sfx", { name: id ? "armySelect" : "close" });
     this.bump();
   }
   setPick(p: NavyStore["pick"]): void {
     this.pick = p;
+    this.target = null;
     this.bus.emit("sfx", { name: "tick" });
     this.bump();
   }

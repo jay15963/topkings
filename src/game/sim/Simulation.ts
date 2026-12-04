@@ -300,6 +300,15 @@ export class Simulation {
     this.war = createWar({ world, field, society: this.society, bridge, diplomacy });
     this.crown = createCrown({ world, field, society: this.society, bridge, war: this.war });
     crownRef = this.crown;
+    // Fixed borders (user request 2026-12-04): settled peoples keep their land without support and
+    // lose it only to an enemy at war (or by cession at the peace); bands still roam (old field).
+    if (bridge) {
+      const settled = (p: PolityId) => {
+        const st = bridge.stageOf(p);
+        return st !== null && st !== "band";
+      };
+      field.setBorderRules(settled, (o, c) => !settled(o) || diplomacy.atWar(o, c));
+    }
     // M5 sim-diplo: ranking inputs (Ideas known, Tesouro; the crown adds people); reveal/knows come from world.fog.
     this.crown.setDiploHooks({
       ideas: (p) => {
@@ -371,6 +380,10 @@ export class Simulation {
         revealAround: (p: number, lon: number, lat: number, km: number) => {
           const k = this.knowledge as unknown as { revealAround?(v: number, lon: number, lat: number, km: number): void } | undefined;
           k?.revealAround?.(p, lon, lat, km);
+        },
+        knows: (v: number, p: number) => {
+          const k = this.knowledge as unknown as { knows?(v: number, p: number): boolean } | undefined;
+          return k?.knows ? k.knows(v, p) : true;
         },
         unitUnlocked: (p: number, kind: string) => {
           const i = this.ideas as unknown as { unitUnlocked?(p: number, kind: string): boolean } | undefined;

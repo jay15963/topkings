@@ -38,7 +38,7 @@ export interface WorldRendererOptions {
   onCamera?: (camera: CameraState) => void;
   reducedMotion?: boolean;
   /** M1: single tap/click on the map (no drag) at a ground point. M2a: `unitId` = unit under the finger (0 = none). */
-  onTap?: (lon: number, lat: number, clientX: number, clientY: number, unitId: number) => void;
+  onTap?: (lon: number, lat: number, clientX: number, clientY: number, unitId: number, unitIds?: number[]) => void;
   /** M1: a snapshot is no longer needed by any layer: return its buffers to the worker pool. */
   onSnapshotRelease?: (snapshot: SimSnapshot) => void;
   /**
@@ -262,7 +262,10 @@ export class WorldRenderer {
     this.uniforms.tSettleClear.value = this.settleClear.texture;
     this.rig = new CameraRig(canvas, {
       onTwoFingerTap: () => opts.onTwoFingerTap?.(),
-      onTap: (lon, lat, cx, cy) => opts.onTap?.(lon, lat, cx, cy, this.pickUnitAt(cx, cy)),
+      onTap: (lon, lat, cx, cy) => {
+        const id = this.pickUnitAt(cx, cy);
+        opts.onTap?.(lon, lat, cx, cy, id, id ? this.picks.lastCandidates() : []);
+      },
       unitPress: (cx, cy) => {
         this.dragUnit = opts.onUnitDrag ? this.ownUnitAt(cx, cy) : 0;
         return this.dragUnit !== 0;

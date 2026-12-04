@@ -135,5 +135,6 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
     },
     isPlayerControlled: (polity) => e.playerCtl.has(polity),
     promoteToTribe: (polity, day) => e.promoteBandToTribe(polity, day),
+    promoteToKingdom: (polity: number, day: number) => e.promoteToKingdom(polity, day, 3),
   };
 }

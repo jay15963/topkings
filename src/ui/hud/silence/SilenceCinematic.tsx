@@ -105,7 +105,7 @@ export default function SilenceCinematic({ bus, houseName, realms, score, oath, 
   }, [beat, realms, bus]);
 
   return (
-    <div className={styles.cine} role="dialog" aria-modal="true" aria-label="O Silêncio" style={{ pointerEvents: "auto" }}>
+    <div className={styles.cine} role="dialog" data-autopause aria-modal="true" aria-label="O Silêncio" style={{ pointerEvents: "auto" }}>
       <span className={styles.sepia} aria-hidden />
       {beat === "lacuna" && (
         <div className={styles.lacuna}>
