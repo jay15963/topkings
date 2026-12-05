@@ -532,6 +532,8 @@ export interface HostRealm {
   armyNeed: Float32Array;
   armyGot: Float32Array;
   armyPerKPop: number;
+  /** Audit 2026-12-05: abstract works (levels per town) of a realm just woken to tier 1 → lots in adopt. */
+  worksSeed?: number;
   /** M5 Orçamento por setor levels in percents (index.ts Realm.budgetLv); absent = defaults. */
   budgetLv?: Uint8Array;
   strataPopCur: Float32Array;
@@ -568,6 +570,8 @@ export interface CoreParts {
    * them computed fresh by the same rule adopt() uses. Read-only: never adopts or touches sim state.
    */
   areaView(slot: number, s: EconSettlementView | null, out: Uint8Array): void;
+  /** Promotion to full detail: the realm's worksSeed becomes crown lots in this town (once). */
+  seedWorks(host: HostSlots, slot: number, s: EconSettlementView, realm: HostRealm): void;
 }
 
 /**
@@ -812,6 +816,52 @@ export function createCoreParts(opts: {
         core.lotBuild[lo] = 0;
       }
     }
+    // Audit 2026-12-05 (GDD §6h.1): a far realm woken to full detail keeps the abstract works it
+    // bought as real crown lots (basics and a temple / granary, no deposits; one lot stays free).
+    const seed = realm && realm.worksSeed ? Math.floor(realm.worksSeed) : 0;
+    if (seed > 0 && deps) seedWorks(slot, s, seed, deps);
+  }
+  const SEED_KEYS = ["lenhadores", "pedreira", "ferraria", "barreiro", "pastagem", "templo", "armazem", "olaria", "tecelaria", "moinho"].map((k) => BUILDINGS.findIndex((b) => b.key === k));
+  function seedWorks(slot: number, s: EconSettlementView, seed: number, d: EconomyDeps): void {
+    const T = coreTables();
+    const lo = slot * L;
+    const n = lotsFor(s.stage);
+    const ideas = d.ideasMask(s.polity);
+    const level = 1 + Math.floor(seed / 3);
+    let left = seed;
+    for (let k = 0; k < SEED_KEYS.length && left > 0; k++) {
+      const b = SEED_KEYS[k];
+      if (b < 0) continue;
+      const def = BUILDINGS[b];
+      if (s.stage < def.minStage || T.depositGoods[b] !== 0) continue;
+      if (T.areaKey[b] >= 0 && core.area[slot * 7 + T.areaKey[b]] === 0) continue;
+      if (methodsMask(b, ideas, ctx.silenced) === 0) continue;
+      let free = -1;
+      let freeN = 0;
+      let has = false;
+      for (let l = 0; l < n; l++) {
+        const v = core.lotBuilding[lo + l];
+        if (v === b) has = true;
+        if (v < 0) {
+          freeN++;
+          if (free < 0) free = l;
+        }
+      }
+      if (has || freeN < 2) continue;
+      const lvl = Math.min(level, maxLevelAt(core, slot, b, -1));
+      if (lvl < 1) continue;
+      const li = lo + free;
+      core.lotBuilding[li] = b;
+      core.lotLevel[li] = lvl;
+      core.lotDeposit[li] = -1;
+      core.lotOwner[li] = LOT_OWNER_CROWN;
+      core.lotProfit[li] = 0;
+      core.lotLoss[li] = 0;
+      core.lotBuild[li] = 0;
+      const m = bestMethod(core, slot, b, -1, ideas, ctx.silenced, d.grid, s.cell);
+      core.lotMethod[li] = m < 0 ? 0 : m;
+      left--;
+    }
   }
 
   /** The core holds this town's own extras in `slot` (adopt() ran for it). */
@@ -1028,6 +1078,15 @@ export function createCoreParts(opts: {
     core: () => core,
     templeFe: (slot) => (slot >= 0 && slot < core.cap ? core.fe[slot] : 0),
     areaView,
+    seedWorks(h, slot, s, r) {
+      // Promotion to full detail: the realm's abstract works become crown lots in this town, once —
+      // through adopt() when the slot is new to the core, directly when it was bound before.
+      const wasBound = slot < boundId.length && boundId[slot] === s.id;
+      if (!prep(h, slot, s, r)) return;
+      const seed = r.worksSeed ? Math.floor(r.worksSeed) : 0;
+      if (wasBound && seed > 0 && deps) seedWorks(slot, s, seed, deps);
+      realm = null;
+    },
     canStart(slot, s, b) {
       const d = opts.getDeps();
       if (!d || slot < 0 || b < 0 || b >= BUILDINGS.length) return false;

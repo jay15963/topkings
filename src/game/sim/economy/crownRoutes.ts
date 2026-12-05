@@ -28,7 +28,9 @@ const MIN_MOVE = 0.05;
 /** AI: goods it routes between its own Feiras (GDD §6d). */
 const AI_GOODS: readonly GoodId[] = [GOOD.grao, GOOD.madeira, GOOD.pedra, GOOD.ferramentas, GOOD.sal, GOOD.armas, GOOD.tecidos];
 /** AI: freight per unit at most this share of the good's price. */
-const AI_MAX_FREIGHT_SHARE = 0.6;
+const AI_MAX_FREIGHT_SHARE = 0.8;
+/** AI: the origin must hold this many times the destination's monthly use (audit 2026-12-05: was 2). */
+const AI_SRC_SURPLUS = 1.25;
 /** AI: cancel its routes after this many runs in a row without moving. */
 const AI_CANCEL_AFTER = 3;
 
@@ -276,7 +278,7 @@ export function createCrownRoutes(host: CrownRouteHost) {
             const src = own[oi];
             if (src === dst) continue;
             const sur = net.nodeSurplus(src, p, g, ROUTE_KEEP_MONTHS);
-            if (sur < 2 * use || sur <= bestSur) continue;
+            if (sur < AI_SRC_SURPLUS * use || sur <= bestSur) continue;
             // Never route a good back along a route of its own that already feeds src from dst (ping-pong).
             const srcSeat0 = net.seatOf(src);
             let back = false;

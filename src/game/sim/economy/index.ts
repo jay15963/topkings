@@ -99,6 +99,18 @@ const MAX_TREATIES_PER_REALM = 8;
 const LOD_PERIOD = 12;
 /** Neighbour realms (tier 1) that run econ-core in full detail, nearest first. */
 const MAX_TIER1 = 4;
+/**
+ * Audit 2026-12-05 (GDD §6h.1): far (tier-0) AI realms buy abstract crown works once a year. Levels
+ * per town, each +WORKS_MUL output of the aggregated economy; a level costs WORKS_COST × (level + 1)
+ * Riqueza per 1,500 people, paid from the Tesouro above WORKS_KEEP_MONTHS of income (at most half of it).
+ */
+const WORKS_MAX = 8;
+const WORKS_MUL = 0.03;
+const WORKS_COST = 15;
+const WORKS_KEEP_MONTHS = 6;
+const WORKS_SPEND_SHARE = 0.5;
+/** "AIWK": the AI tail of the economy codec (works, worksSeed, coastal per realm). */
+const AI_TAIL_MAGIC = 0x4b574941;
 
 function ideaMulOf(mask: number): number {
   let bits = 0;
@@ -182,6 +194,15 @@ interface Realm {
   tier: number;
   lastMonth: number;
   aiCooldown: number;
+  /**
+   * Audit 2026-12-05 (GDD §6h.1): abstract crown works of a far (tier-0) AI realm, in levels per town
+   * (0..WORKS_MAX): bought yearly from the Tesouro, they raise its aggregated output; saved (AI tail).
+   */
+  works: number;
+  /** Works to turn into real lots when the realm wakes to tier 1 (construction.ts adopt); saved. */
+  worksSeed: number;
+  /** The realm holds a coastal town (AI navy budget); refreshed yearly, saved. */
+  coastal: boolean;
   /** Output multiplier from adopted Ideas (view cache, refreshed each realm month from the mask). */
   ideaMul: number;
   /** LOD (§9): realm months left before a tier-0 realm opens its next sampled month. */
@@ -272,6 +293,9 @@ function newRealm(id: PolityId): Realm {
     tier: 0,
     lastMonth: -1,
     aiCooldown: 0,
+    works: 0,
+    worksSeed: 0,
+    coastal: false,
     ideaMul: 1,
     lodWait: 0,
     winStart: 0,
@@ -402,6 +426,8 @@ export interface EconCoreHook {
   maxLevel?(slot: number, b: number, dep: number): number;
   /** M5: a new building b could start in the town (money and goods aside). */
   canStart?(slot: number, s: EconSettlementView, b: number): boolean;
+  /** Audit 2026-12-05: on promotion to full detail, turn the realm's worksSeed into crown lots in this town. */
+  seedWorks?(st: EconState, slot: number, s: EconSettlementView, realm: Realm): void;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -553,7 +579,7 @@ export function createEconomy(parts: EconParts = {}) {
   // Perf (wall time, view only).
   let perfMs = 0;
   const now: () => number = typeof performance !== "undefined" ? () => performance.now() : () => 0;
-  const stats = { famines: 0, spikes: 0, treatiesSigned: 0, ordersApplied: 0, aiBuildRefused: 0, aiRefusedBy: {} as Record<string, number> };
+  const stats = { famines: 0, faminesAgg: 0, worksBought: 0, worksSpent: 0, spikes: 0, treatiesSigned: 0, ordersApplied: 0, aiBuildRefused: 0, aiRefusedBy: {} as Record<string, number> };
   // Scratch (module-level, no per-day allocation).
   const need = new Float32Array(GOOD_COUNT);
 
@@ -1108,8 +1134,8 @@ export function createEconomy(parts: EconParts = {}) {
     // (Growth bonus from SoL: pops.ts — each addPop re-aggregates the realm, so the baseline only hurts.)
     if (sat < 0.4) {
       if (st.famine[slot] < 255) st.famine[slot]++;
+      if (st.famine[slot] === 2) stats.famines++;
       if (st.famine[slot] === 2 && s.stage >= 2) {
-        stats.famines++;
         if (allowEvent(r, 0, day, s.polity === d.playerPolity() || s.stage >= 2))
           events.push({ type: "famine", polityId: s.polity, settlementId: s.id, day, lon: s.lon, lat: s.lat });
       }
@@ -1395,13 +1421,30 @@ export function createEconomy(parts: EconParts = {}) {
     if (courtLv < 35) d.addLoyalty(d.capitalOf(r.id), -((35 - courtLv) / 35) * 0.6 * mo);
     else if (courtLv > 80 && pomp > 0) d.addLoyalty(d.capitalOf(r.id), ((courtLv - 80) / 20) * 0.3 * mo);
     // M5 AI budget (deterministic): every realm but the player's sets its sectors from its Tesouro and wars.
-    if (r.id !== d.playerPolity()) aiBudget(r.budgetLv, months, d.warsOf ? d.warsOf(r.id) > 0 : false, false);
+    if (r.id !== d.playerPolity()) aiBudget(r.budgetLv, months, d.warsOf ? d.warsOf(r.id) > 0 : false, r.coastal);
+    // Audit 2026-12-05: a far AI realm's yearly abstract works (its books close once a year).
+    if (r.tier === 0 && r.id !== d.playerPolity() && r.works < WORKS_MAX && months > WORKS_KEEP_MONTHS && incC > 0) {
+      const spare = (tNow - WORKS_KEEP_MONTHS * incC) * WORKS_SPEND_SHARE;
+      const per = WORKS_COST * Math.max(1, r.pop / 1500);
+      let lv = Math.floor(r.works);
+      let paid = 0;
+      while (lv < WORKS_MAX && paid + per * (lv + 1) <= spare) {
+        paid += per * (lv + 1);
+        lv++;
+      }
+      if (lv > r.works) {
+        d.addTreasury(r.id, -paid);
+        stats.worksBought += lv - r.works;
+        stats.worksSpent += paid;
+        r.works = lv;
+      }
+    }
     // Next window: far realms sample one month in LOD_PERIOD; nearer realms every month.
     r.lodMonths = r.tier === 0 ? LOD_PERIOD : 1;
     r.lodWait = r.tier === 0 ? LOD_PERIOD - 1 : 0;
     if (r.lodWait === 0) r.winStart = day;
     r.lastMonth = Math.floor(day / ECON_CYCLE_DAYS);
-    r.ideaMul = ideaMulOf(d.ideasMask(r.id));
+    r.ideaMul = ideaMulOf(d.ideasMask(r.id)) * (r.tier === 0 ? 1 + WORKS_MUL * r.works : 1);
     // AI (every realm but the player's).
     if (r.id !== d.playerPolity() && aiHook) {
       const ta = now();
@@ -1854,7 +1897,19 @@ export function createEconomy(parts: EconParts = {}) {
       if (r.tier && !prev.has(r.id)) {
         r.lodWait = 0;
         r.lodMonths = 1;
-      }
+        // Audit 2026-12-05: its abstract works become real crown lots in its towns, once, right now
+        // (towns already bound from an earlier promotion included); nothing lingers for later adopts.
+        if (r.works > 0 && coreHook && coreHook.seedWorks) {
+          r.worksSeed = r.works;
+          r.works = 0;
+          for (let i = 0; i < st.n; i++) {
+            if (st.sid[i] < 0 || st.pol[i] !== r.id) continue;
+            const s = d.settlement(st.sid[i]);
+            if (s) coreHook.seedWorks(st, i, s, r);
+          }
+        }
+        r.worksSeed = 0;
+      } else if (r.tier) r.worksSeed = 0;
     syncPolTiers();
   }
   const tierScratch = new Set<number>();
@@ -2196,6 +2251,7 @@ export function createEconomy(parts: EconParts = {}) {
       h = fnv(h, r.lodWait + r.lodMonths * 64 + r.tier * 4096);
       h = fnv(h, r.spikeMask);
       for (let k = 0; k < SECTOR_COUNT; k++) h = fnv(h, r.budgetLv[k]);
+      h = fnv(h, r.works * 16 + r.worksSeed * 256 + (r.coastal ? 1 : 0));
     }
     for (const t of treaties) h = fnv(fnv(h, t.id), t.monthsDone + (t.state === "active" ? 1000 : 0));
     if (coreHook) h = fnv(h, coreHook.checksum());
@@ -2281,6 +2337,14 @@ export function createEconomy(parts: EconParts = {}) {
       routes.save(w);
       w.i32(realmList.length);
       for (const r of realmList) w.f64(r.freteCur ?? 0);
+      // Audit 2026-12-05 AI tail (absent in older saves → no works, coastal refreshed next year).
+      w.i32(AI_TAIL_MAGIC);
+      w.i32(realmList.length);
+      for (const r of realmList) {
+        w.f64(r.works);
+        w.f64(r.worksSeed);
+        w.u8(r.coastal ? 1 : 0);
+      }
     },
     load(rd: StateReader) {
       const cap = rd.i32();
@@ -2364,6 +2428,21 @@ export function createEconomy(parts: EconParts = {}) {
         for (let k = 0; k < nf; k++) {
           const v = rd.f64();
           if (k < realmList.length) realmList[k].freteCur = v;
+        }
+        // Audit 2026-12-05 AI tail (older saves end before it: works 0, coastal from the next year).
+        if (readerRemaining(rd) > 0) {
+          if (rd.i32() !== AI_TAIL_MAGIC) throw new Error("economy: bad AI tail");
+          const na = rd.i32();
+          for (let k = 0; k < na; k++) {
+            const wk = rd.f64();
+            const ws = rd.f64();
+            const co = rd.u8() === 1;
+            if (k < realmList.length) {
+              realmList[k].works = wk;
+              realmList[k].worksSeed = ws;
+              realmList[k].coastal = co;
+            }
+          }
         }
       } else routes.reset();
       events = [];
@@ -2466,9 +2545,18 @@ export function createEconomy(parts: EconParts = {}) {
       recomputeTiers();
       // Drop dead realms and old closed treaties (compaction, deterministic order kept).
       const live = new Set<number>();
-      for (let i = 0; i < st.n; i++) if (st.sid[i] >= 0) live.add(st.pol[i]);
+      // Audit 2026-12-05: realms holding a coastal town fund a navy (aiBudget hasNavy), refreshed here.
+      const coastSet = new Set<number>();
+      const coast = deps.grid.coastKm;
+      for (let i = 0; i < st.n; i++)
+        if (st.sid[i] >= 0) {
+          live.add(st.pol[i]);
+          const s = deps.settlement(st.sid[i]);
+          if (s && coast[s.cell] >= 0 && coast[s.cell] <= 15) coastSet.add(st.pol[i]);
+        }
       const keep: Realm[] = [];
       for (const r of realmList) {
+        r.coastal = coastSet.has(r.id);
         if (live.has(r.id)) keep.push(r);
         else realms.delete(r.id);
       }
@@ -2607,11 +2695,18 @@ export function createEconomy(parts: EconParts = {}) {
     drainEvents() {
       if (coreHook) {
         const ce = coreHook.drainEvents();
-        for (let i = 0; i < ce.length; i++) events.push(ce[i]);
+        // Harness: famines of detailed realms, aldeias and camps-turned-towns too (audit 2026-12-05).
+        for (let i = 0; i < ce.length; i++) {
+          if (ce[i].type === "famine") stats.famines++;
+          events.push(ce[i]);
+        }
       }
       if (baseHook) {
         const be = baseHook.drainEvents();
-        for (let i = 0; i < be.length; i++) events.push(be[i]);
+        for (let i = 0; i < be.length; i++) {
+          if (be[i].type === "famine") stats.faminesAgg++;
+          events.push(be[i]);
+        }
       }
       if (!events.length) return events;
       const e = events;

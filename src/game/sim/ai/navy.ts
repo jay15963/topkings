@@ -21,6 +21,7 @@ import { ARMY_FLAG, POLITY_STAGE_INDEX, SIM_H, SIM_W, simCellOf, type Order, typ
 import { GOOD } from "../economy/types";
 import { kmBetween } from "../society/dmath";
 import { fnvWord } from "../world/math";
+import { IDEAS } from "../ideas/catalog";
 import { monthOf, pairKey } from "../crown/shared";
 import type { AiArmy, AiHost } from "./host";
 
@@ -86,6 +87,11 @@ const SEA_REACH_KM = 900;
 const SEA_COLONY_CHANCE = 0.2;
 /** Yearly roll for a realm with a fleet to propose portShare to a neighbour. */
 const PORT_SHARE_CHANCE = 0.12;
+
+const ideaIdx = (k: string): number => IDEAS.findIndex((d) => d.key === k);
+/** Research by need (researchNeed): toward the Galé on the coast, toward Ferro at war. */
+const SEA_CHAIN = ["barcoRemo", "cobre", "vela", "bronze", "gale"].map(ideaIdx);
+const WAR_CHAIN = ["cobre", "bronze", "alavanca", "metalurgia", "ferro"].map(ideaIdx);
 
 /** Harness diagnostics only (never read by the sim). */
 export const navyAiStats = { thinks: 0, ports: 0, fleetsMax: 0, builds: 0, stock: 0, repairs: 0, strikes: 0, colonies: 0, embarks: 0, landings: 0, colonized: 0, portShare: 0, orders: {} as Record<string, number>, rejects: {} as Record<string, number> };
@@ -257,8 +263,15 @@ export class NavyAi {
     const r = this.host.submit(order as Order, day);
     const k = (order as { kind: string }).kind;
     const st = navyAiStats;
-    if (r.ok) st.orders[k] = (st.orders[k] ?? 0) + 1;
-    else st.rejects[k + ":" + r.reason] = (st.rejects[k + ":" + r.reason] ?? 0) + 1;
+    if (r.ok) {
+      st.orders[k] = (st.orders[k] ?? 0) + 1;
+      // Audit 2026-12-05: the summary counters (were never incremented).
+      if (k === "buildShip") st.builds++;
+      else if (k === "embark") st.embarks++;
+      else if (k === "disembark") st.landings++;
+      else if (k === "colonize") st.colonized++;
+      else if (k === "fleetStock") st.stock++;
+    } else st.rejects[k + ":" + r.reason] = (st.rejects[k + ":" + r.reason] ?? 0) + 1;
     return r.ok;
   }
 
@@ -372,9 +385,36 @@ export class NavyAi {
       if (p.id === pl || (p.id + 5) % 12 !== m || !h.sh.isAlive(p.id)) continue;
       if (POLITY_STAGE_INDEX[p.stage] < 1 || !p.capitalId) continue;
       const ports = this.portsOf(p.id);
+      this.researchNeed(p.id, ports.length > 0, h.dip.warsOf(p.id) > 0, day);
       if (!ports.length) continue;
       navyAiStats.ports++;
+      navyAiStats.thinks++;
       this.think(p, ports, fleets, day);
+    }
+  }
+
+  /**
+   * Audit 2026-12-05 (GDD §6h.1): research by need. A realm at war queues the next step toward Ferro, a
+   * coastal one toward the Galé (validated `research` orders with queue: the first one whose
+   * prerequisites are met goes next; known / locked ones are refused at no cost).
+   */
+  private researchNeed(p: PolityId, coastal: boolean, atWar: boolean, day: number): void {
+    const chain = atWar ? WAR_CHAIN : coastal ? SEA_CHAIN : null;
+    if (!chain) return;
+    // Stateless stagger: each realm tries every ~6 months (a fully known chain is refused at every
+    // step, so a monthly retry only churned refused orders; save/resume safe, no extra state).
+    if ((Math.floor(day / 30) + p) % 6 !== 0) return;
+    for (let i = 0; i < chain.length; i++) {
+      const idea = chain[i];
+      if (idea < 0 || !this.host.submit({ kind: "research", polityId: p, idea, queue: true } as Order, day).ok) continue;
+      // Queueing the idea already in research clears the queue instead. A later step that needs it can
+      // only be queued in that case (otherwise its prerequisite is neither known nor current), so try it:
+      // the queue then holds the chain's next step, and nothing is overwritten when it was not current.
+      for (let j = i + 1; j < chain.length; j++) {
+        const nx = chain[j];
+        if (nx >= 0 && IDEAS[nx].needs.includes(idea) && this.host.submit({ kind: "research", polityId: p, idea: nx, queue: true } as Order, day).ok) break;
+      }
+      return;
     }
   }
 
@@ -405,7 +445,8 @@ export class NavyAi {
           break;
         }
       if (!at) at = ports.includes(p.capitalId) ? p.capitalId : ports[0];
-      const kinds = hasYard ? (atWar ? WAR_SHIPS_YARD : PEACE_SHIPS_YARD) : WAR_SHIPS;
+      // Audit 2026-12-05: with a yard, every other ship is a warship at peace too (strikes need galés).
+      const kinds = hasYard ? (atWar || ships % 2 === 1 ? WAR_SHIPS_YARD : PEACE_SHIPS_YARD) : WAR_SHIPS;
       for (const k of kinds) {
         if (np.canBuild && !np.canBuild(p.id, at, k)) continue;
         if (this.submit({ kind: "buildShip", polityId: p.id, settlementId: at, shipKind: k }, day)) break;
@@ -418,7 +459,7 @@ export class NavyAi {
       if (!home) continue;
       const docked = home.km <= DOCK_KM;
       if ((f.hull < REPAIR_HULL || f.supplyTier !== "green") && !docked && !f.moving) {
-        this.submit({ kind: "moveFleet", polityId: p.id, fleetId: f.id, toLon: home.lon, toLat: home.lat }, day);
+        if (this.submit({ kind: "moveFleet", polityId: p.id, fleetId: f.id, toLon: home.lon, toLat: home.lat }, day)) navyAiStats.repairs++;
         continue;
       }
       if (docked && f.stockMax > 0 && f.stock < f.stockMax * STOCK_SHARE && (atWar || mine.length > 1)) {

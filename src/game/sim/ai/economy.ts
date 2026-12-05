@@ -11,6 +11,7 @@
 import type { PolityId } from "../types";
 import { AREA_POTENTIAL, GOOD, LOTS_BY_STAGE, MAX_LOTS, type GoodId, type TreatyTerms } from "../economy/types";
 import { BUILDINGS } from "../economy/catalog";
+import { IDEAS } from "../ideas/catalog";
 import { defaultGoodRate, type EconomyDepsExt, type EconomyImpl, type EconRealm } from "../economy/index";
 
 type EconRealmView = EconRealm;
@@ -19,6 +20,8 @@ const WANTED: readonly GoodId[] = [GOOD.grao, GOOD.sal, GOOD.armas, GOOD.cavalos
 const AT_WAR_SUBSIDY: readonly GoodId[] = [GOOD.grao, GOOD.armas];
 /** M5: build orders an AI realm may send per month (capital + one other town). */
 const AI_BUILD_ORDERS_PER_MONTH = 3;
+/** Far (tier-0) realms look for a trade treaty every this many years. */
+const TIER0_TREATY_YEARS = 3;
 
 export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void {
   const tick = (p: PolityId, day: number): void => {
@@ -59,6 +62,15 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
       // M5 (audit 2026-12-03): the other towns build too, one a month in rotation (slot order), so a
       // non-capital town gets its own wood and stone. Same priorities; never more than
       // AI_BUILD_ORDERS_PER_MONTH orders a month per realm. Same-Feira goods come free (construction.ts).
+      // Audit 2026-12-05: once the realm knows the Galé, its main coastal port gets an Estaleiro (one per
+      // realm, yearly check) so the navy AI can build warships there.
+      if (day % 360 < 30 && galeBit >= 0 && ((deps.ideasMask(p) >>> galeBit) & 1) === 1 && treasury > 12 * upkeep + econ.buildMoney("estaleiro", 1)) {
+        const port = mainPort(p, capId);
+        if (port >= 0) {
+          const res = econ.orderEstaleiro(p, port, day);
+          if (res !== null) econ.stats.aiRefusedBy[`${res}:estaleiro`] = (econ.stats.aiRefusedBy[`${res}:estaleiro`] ?? 0) + 1;
+        }
+      }
       if (ordersLeft > 0 && deps.treasury(p) > 6 * upkeep) {
         const st = econ.state();
         let n = 0;
@@ -77,7 +89,9 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     }
     // 4. One treaty proposal a year when a wanted good is short.
     // Year of the last proposal lives in the realm ledger (saved by the economy codec).
-    if (r.aiCooldown === year + 1 || !r.tier) return;
+    // Far (tier-0) realms trade by treaty too (audit 2026-12-05), one look every TIER0_TREATY_YEARS
+    // (staggered by id; their books close once a year).
+    if (r.aiCooldown === year + 1 || (!r.tier && (year + p) % TIER0_TREATY_YEARS !== 0)) return;
     let need = -1;
     for (const g of WANTED)
       if (r.dem[g] > 0.5 && r.stock[g] < r.dem[g] * 0.5 && r.price[g] > 1.15 * econ.realmPrice(0, g)) {
@@ -95,6 +109,8 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     for (let j = 0; j < candN; j++) {
       const q = candP[j];
       if (q === p) continue;
+      // Far realms' new treaty look stays AI-to-AI: no letters to the player from realms out of play.
+      if (!r.tier && q === deps.playerPolity()) continue;
       const dx = candLon[j] - cap.lon;
       const dy = candLat[j] - cap.lat;
       if (dx * dx + dy * dy > 15 * 15) continue;
@@ -196,6 +212,49 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
   const BUILDING_ID = new Map<string, number>(BUILDINGS.map((d, i) => [d.key, i]));
   /** Build orders the realm may still send this month (refused ones count too). */
   let ordersLeft = 0;
+  const galeBit = IDEAS.findIndex((d) => d.key === "gale");
+  const ESTALEIRO = BUILDING_ID.get("estaleiro") ?? -1;
+  const IS_INST = BUILDINGS.map((d) => d.kind === "instituicao");
+  /**
+   * The realm's main coastal port for an Estaleiro: −1 when one already stands / is being built in any
+   * of its towns, else the capital when it is a Vila+ on the coast with a free lot, else its largest
+   * coastal Vila+ with a free lot.
+   */
+  function mainPort(p: PolityId, capId: number): number {
+    const st = econ.state();
+    const coast = deps.grid.coastKm;
+    let best = -1;
+    let bestPop = -1;
+    for (let i = 0; i < st.n; i++) {
+      if (st.sid[i] < 0 || st.pol[i] !== p) continue;
+      for (let l = 0; l < MAX_LOTS; l++) if (st.lotBuilding[i * MAX_LOTS + l] === ESTALEIRO) return -1;
+      const s = deps.settlement(st.sid[i]);
+      if (!s || s.stage < 2 || coast[s.cell] > 15) continue;
+      const lots = LOTS_BY_STAGE[Math.max(0, Math.min(4, s.stage))];
+      let free = false;
+      for (let l = 0; l < lots; l++) if (st.lotBuilding[i * MAX_LOTS + l] < 0) free = true;
+      if (!free) continue;
+      const pop = s.id === capId ? Infinity : s.pop;
+      if (pop > bestPop || (pop === bestPop && s.id < best)) {
+        bestPop = pop;
+        best = s.id;
+      }
+    }
+    return best;
+  }
+  function realmHasYard(p: PolityId): boolean {
+    const st = econ.state();
+    for (let i = 0; i < st.n; i++) {
+      if (st.sid[i] < 0 || st.pol[i] !== p) continue;
+      for (let l = 0; l < MAX_LOTS; l++) if (st.lotBuilding[i * MAX_LOTS + l] === ESTALEIRO) return true;
+    }
+    return false;
+  }
+  /** The town is the seat of one of the realm's own Feiras. */
+  function feiraSeatOf(p: PolityId, sid: number): boolean {
+    for (const f of econ.feirasOf(p)) if (econ.feiraSeat(f) === sid) return true;
+    return false;
+  }
   function slotOfSid(id: number): number {
     const st = econ.state();
     return id >= 0 && id < st.slotOf.length ? st.slotOf[id] : -1;
@@ -259,11 +318,56 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
       return false;
     };
     let lot = -1;
-    for (let l = 0; l < lots; l++)
-      if (st.lotBuilding[lo + l] < 0) {
-        lot = l;
-        break;
+    let used = 0;
+    let inst = 0;
+    for (let l = 0; l < lots; l++) {
+      const b = st.lotBuilding[lo + l];
+      if (b < 0) {
+        if (lot < 0) lot = l;
+      } else {
+        used++;
+        if (IS_INST[b]) inst++;
       }
+    }
+    // Audit 2026-12-05 (GDD §6h.1): one lot in three is kept for institutions, chosen by the town's need.
+    const reserve = Math.floor(lots / 3);
+    const loyal = deps.loyalty ? deps.loyalty(sid) : 100;
+    const capId = deps.capitalOf(p);
+    instPick.length = 0;
+    const wantInst = (k: string): void => {
+      if (!has(k)) instPick.push(k);
+    };
+    if (town.stage >= 2 && loyal < 40) wantInst("casaGovernador");
+    if (st.famine[slot] > 0 || short(r, GOOD.grao)) wantInst("armazem");
+    if (town.stage >= 2) wantInst("escola");
+    if (feiraSeatOf(p, sid)) wantInst("mercado");
+    if (deps.grid.coastKm[town.cell] <= 15) {
+      wantInst("porto");
+      // The capital port keeps a lot for the realm's one Estaleiro once the Galé is known.
+      if (sid === capId && town.stage >= 2 && galeBit >= 0 && ((deps.ideasMask(p) >>> galeBit) & 1) === 1 && !has("estaleiro") && !realmHasYard(p)) wantInst("estaleiro");
+    }
+    if (sid !== capId) wantInst("estrada");
+    if (loyal < 60) wantInst("templo");
+    if (lot >= 0 && inst < reserve)
+      for (const key of instPick) {
+        const b = BUILDING_ID.get(key) ?? -1;
+        if (b < 0 || !econ.canStartBuild(slot, key) || tooDear(p, b, 1) || !econ.goodsReady(slot, key, 1)) continue;
+        if (order(p, sid, lot, key, day)) return;
+        if (ordersLeft <= 0) return;
+      }
+    // The reserved lots stay free for an institution the town still wants and could start (waiting for
+    // goods) — never before its basics stand (the forge makes the tools they cost), never for one the
+    // realm can't afford; while its goods are not ready the hold lasts only every other year, so a town
+    // that never gathers them still fills the lot with production.
+    let instOpen = false;
+    if (lot >= 0 && lots - used <= reserve - inst) {
+      const holdYear = (Math.floor(day / 360) + slot) % 2 === 0;
+      for (const key of instPick) {
+        const b = BUILDING_ID.get(key) ?? -1;
+        if (b >= 0 && econ.canStartBuild(slot, key) && !tooDear(p, b, 1) && (holdYear || econ.goodsReady(slot, key, 1))) instOpen = true;
+      }
+    }
+    const keepFree = instOpen && !wantsBasics(slot);
     pick.length = 0;
     // GDD §6f: a far, restless Vila with no Casa do Governador in reach gets one before anything else.
     if (town.stage >= 2 && !has("casaGovernador") && deps.governorWanted?.(sid)) want("casaGovernador");
@@ -291,7 +395,10 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
     want("pastagem", "lenhadores", "pedreira", "ferraria", "mina", "templo", "armazem");
     // A second Ferraria in a new lot only starves the first of stone and hafts: raise the one it has.
     const forge = has("ferraria");
-    if (lot >= 0)
+    // Every other month a town with a few lots raises one it has before filling a new one.
+    if (used >= 2 && (Math.floor(day / 30) + slot) % 2 === 1 && raise(p, sid, slot, lots, day)) return;
+    if (ordersLeft <= 0) return;
+    if (lot >= 0 && !keepFree)
       for (const key of pick) {
         if (forge && key === "ferraria") continue;
         const b = BUILDING_ID.get(key) ?? -1;
@@ -300,15 +407,25 @@ export function installEconomyAi(econ: EconomyImpl, deps: EconomyDepsExt): void 
         if (ordersLeft <= 0) return;
       }
     // Nothing new fits: raise a crown lot one level, wanted buildings first — only lots that can rise.
-    for (const key of pick) {
-      const b = BUILDING_ID.get(key) ?? -1;
-      if (b < 0) continue;
-      for (let l = 0; l < lots; l++)
-        if (st.lotBuilding[lo + l] === b && st.lotOwner[lo + l] === 0 && econ.canRaise(slot, l) && !tooDear(p, b, st.lotLevel[lo + l] + 1) && econ.goodsReady(slot, key, st.lotLevel[lo + l] + 1)) {
-          if (order(p, sid, l, key, day)) return;
-          if (ordersLeft <= 0) return;
-        }
-    }
+    raise(p, sid, slot, lots, day);
   }
+  const instPick: string[] = [];
+  /** +1 level of a crown lot (wanted buildings first, then institutions); true when an order went in. */
+  function raise(p: PolityId, sid: number, slot: number, lots: number, day: number): boolean {
+    const st = econ.state();
+    const lo = slot * MAX_LOTS;
+    for (const list of [pick, RAISE_INST])
+      for (const key of list) {
+        const b = BUILDING_ID.get(key) ?? -1;
+        if (b < 0) continue;
+        for (let l = 0; l < lots; l++)
+          if (st.lotBuilding[lo + l] === b && st.lotOwner[lo + l] === 0 && econ.canRaise(slot, l) && !tooDear(p, b, st.lotLevel[lo + l] + 1) && econ.goodsReady(slot, key, st.lotLevel[lo + l] + 1)) {
+            if (order(p, sid, l, key, day)) return true;
+            if (ordersLeft <= 0) return false;
+          }
+      }
+    return false;
+  }
+  const RAISE_INST = ["armazem", "escola", "mercado", "porto", "estrada", "templo"];
   econ.setAi(tick);
 }

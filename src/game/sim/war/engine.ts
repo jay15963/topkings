@@ -89,6 +89,7 @@ import type { Polity, Settlement } from "../society/model";
 import { GraphReader, GraphWriter } from "../society/codec";
 import { clamp, dcosDeg, fnv, kmBetween, KM_PER_DEG, wrapDLon } from "../society/dmath";
 import { yearPhrase } from "../society/naming";
+import { REVOLT_CRIT } from "../society/tuning";
 import { COLONY_RING, LAND_BLOCK, LAND_H, LAND_W, landBlockOf } from "../world/fog";
 import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth, settlementIncome, upkeepOf, type EconRec } from "./economy";
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
@@ -156,6 +157,23 @@ const AI_SCOUT_DAYS = 4 * 365;
 const AI_SCOUT_RING_SLACK = 2;
 /** GDD §6f: a host this close to its own town, standing, is its garrison (society/tuning GARRISON_KM). */
 const GARRISON_KM = 22;
+/**
+ * GDD §6h.1 "Exército da IA" (2026-12-05): the AI's units per role, best first (line, missile, shock),
+ * the share of each role in its hosts, and the role of each unit code (UNIT_OF_CODE order).
+ */
+const AI_ROLE_UNITS: readonly (readonly UnitTypeId[])[] = [
+  ["falange", "lanceiros", "guerreiros"],
+  ["arqueirosCompostos", "arqueiros"],
+  ["cavalariaPesada", "carroDeGuerra", "cavaleiros", "arqueirosMontados"],
+];
+const AI_ROLE_SHARE = [0.5, 0.3, 0.2];
+// lanceiros, arqueiros, cavaleiros, colono, explorador, falange, carroDeGuerra, cavalariaPesada, arqueirosCompostos, arqueirosMontados, guerreiros
+// (-1: civilian, not counted in the mix)
+const AI_ROLE_OF = [0, 1, 2, -1, -1, 0, 2, 2, 1, 2, 0];
+/** An AI town critical this many months with no host of its own recruits one (aiUnits; rising.ts sends one after as many). */
+const AI_GARRISON_MONTHS = 6;
+/** A realm out of real wars, bleeding coins with less than this in the treasury, sends an idle host home. */
+const AI_DISBAND_RIQUEZA = 100;
 /** An AI host sent home to resupply regroups at least this long after its ETA (the war AI leaves it be). */
 const RESUPPLY_DAYS = 5;
 const DRAW_DISENGAGE_DAYS = 3;
@@ -3784,12 +3802,22 @@ export class WarEngine {
       if (queued) continue;
       const p = S.polity[s];
       if (owner[S.cell[s]] === p) {
-        if (S.men[s] < this.minHost(p)) this.disband(p, S.id[s], day);
+        // A small garrison raised by aiUnits (two bands of Guerreiros) stays while its town is restless
+        // (melting it each month wasted every recruit); any other small host is a remnant.
+        if (S.men[s] < this.minHost(p) && !this.smallGarrison(s, p)) this.disband(p, S.id[s], day);
         continue;
       }
       if (dip.warsOf(p) > 0) continue;
       if (this.sendHome(s, day) < 0) this.disperse(s, day, "Sem guerra e sem caminho de volta, a hoste se desfez em terra alheia.");
     }
+  }
+
+  /** Fresh host (50+ men: the first of two bands) at its own home town, still restless (revolt ≥ REVOLT_CRIT − 20): a garrison. */
+  private smallGarrison(s: number, p: number): boolean {
+    const S = this.S;
+    if (S.men[s] < 50 || S.men[s] < 0.9 * S.menMax[s]) return false;
+    const st = this.bridge?.raw(S.home[s]);
+    return !!st && st.alive && st.polity === p && 100 - st.loyalty >= REVOLT_CRIT - 20 && kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) <= GARRISON_KM;
   }
 
   /** Monthly upkeep scratch, indexed by polity id (zeroed after each use; never saved). */
@@ -5364,61 +5392,194 @@ export class WarEngine {
     for (const q of S.builds) has[q.polity] = 0;
   }
 
+  /** Realms with a hostile (REAL-mode) war this month: realWar[p] = 1 (aiUnits; cleared after use). */
+  private realWar = new Uint8Array(65536);
+  /** aiUnits scratch: military units per realm and role (line, missile, shock), id*3 + role. */
+  private roleCount = new Uint16Array(65536 * 3);
+  /** aiUnits scratch: critical towns of AI realms this month (polity, settlement id), flat pairs. */
+  private critBuf: number[] = [];
+
+  /** The AI's pick for a role: the best unit its Ideas unlock, at this town's stage, it can pay twice. */
+  private aiRolePick(p: number, role: number, stage: number, mobile: boolean): UnitTypeId | null {
+    const r = this.econOf(p);
+    for (const k of AI_ROLE_UNITS[role]) {
+      const def = UNIT_DEFS[k];
+      if (stage < def.minStage || (mobile && !def.allowMobile) || !this.unlocked(p, k)) continue;
+      if (r.riqueza < def.riqueza * 2 || r.mao < def.mao * 1.5) continue;
+      return k;
+    }
+    return null;
+  }
+
   /**
-   * AI realms build units too (GDD §6c "a IA usa o mesmo sistema"): at war and under their supply
-   * limit, one unit a month in the capital (alternating lanceiros / arqueiros, cavaleiros for big
-   * realms). Staggered by polity id so few realms decide in the same month.
+   * AI realms build units too (GDD §6c "a IA usa o mesmo sistema"; §6h.1 "Exército da IA"): in a REAL
+   * war and under their supply limit, one unit a month in the capital, keeping a role mix (line 50 %,
+   * missile 30 %, shock 20 %; the most lacking role first) with the best unit its Ideas unlock per
+   * role. Abstract wars raise nothing. At peace a critical town (REVOLT_CRIT for 6+ months) with no
+   * host recruits one cheap unit itself (budget permitting). Realms out of real wars send idle hosts
+   * home when over the supply limit or the treasury bleeds. Staggered by polity id.
    */
   private aiUnits(day: number): void {
     const S = this.S;
     const b = this.bridge!;
     const dip = this.ctx.diplomacy;
     const player = dip.playerPolity;
+    // Which realms fight a real war (hostile = at war in "real" mode): pairs among realms at war.
+    const real = this.realWar;
+    const warring: number[] = [];
+    for (const p of b.polityList()) if (!p.died && dip.warsOf(p.id) > 0) warring.push(p.id);
+    for (let i = 0; i < warring.length; i++)
+      for (let j = i + 1; j < warring.length; j++)
+        if (this.hostile(warring[i], warring[j])) {
+          real[warring[i]] = 1;
+          real[warring[j]] = 1;
+        }
+    // Units by role per realm (hosts + queued builds).
+    const rc = this.roleCount;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0 || !real[S.polity[s]]) continue;
+      const us = S.units.get(S.id[s]);
+      if (us) for (const u of us) if (AI_ROLE_OF[u.k] >= 0) rc[S.polity[s] * 3 + AI_ROLE_OF[u.k]]++;
+    }
+    for (const q of S.builds) if (real[q.polity] && AI_ROLE_OF[q.k] >= 0) rc[q.polity * 3 + AI_ROLE_OF[q.k]]++;
     for (const [p, c] of S.cap) {
-      if (p === player || c[0] >= c[1] || ((p + S.month) & 1) !== 0) continue;
-      if (dip.warsOf(p) <= 0) continue;
+      if (p === player || !real[p] || c[0] >= c[1] || ((p + S.month) & 1) !== 0) continue;
       const capSid = b.capitalOf(p);
       if (!capSid || this.buildsAt(capSid) > 0) continue;
       const st = b.raw(capSid);
       if (!st || st.polity !== p) continue;
+      // Most lacking role (count / share), shock only from a Cidade's stage up; fall back down the list.
+      const n0 = rc[p * 3];
+      const n1 = rc[p * 3 + 1];
+      const n2 = rc[p * 3 + 2];
+      const order = [0, 1, 2].sort((x, y) => [n0, n1, n2][x] / AI_ROLE_SHARE[x] - [n0, n1, n2][y] / AI_ROLE_SHARE[y] || x - y);
+      let pick: UnitTypeId | null = null;
+      for (const role of order) if ((pick = this.aiRolePick(p, role, st.stage, st.mobile))) break;
+      if (pick && this.buildUnit(p, capSid, pick, day).ok) rc[p * 3 + AI_ROLE_OF[UNIT_CODE[pick]]]++;
+    }
+    for (const s of S.order) {
+      const p = S.polity[s];
+      rc[p * 3] = rc[p * 3 + 1] = rc[p * 3 + 2] = 0;
+    }
+    for (const q of S.builds) rc[q.polity * 3] = rc[q.polity * 3 + 1] = rc[q.polity * 3 + 2] = 0;
+    // Garrisons at peace: a critical town of an AI realm with no host of its own recruits one cheap
+    // unit (two bands of Guerreiros below a Vila: a garrison counts from 100 men).
+    const crit = this.critBuf;
+    crit.length = 0;
+    for (const p of b.polityList()) {
+      if (p.died || p.id === player || real[p.id]) continue;
+      for (const st of p.settlements)
+        if (st.alive && !st.mobile && st.polity === p.id && st.lowMonths >= AI_GARRISON_MONTHS && 100 - st.loyalty >= REVOLT_CRIT) crit.push(p.id, st.id);
+    }
+    let last = 0;
+    for (let i = 0; i < crit.length; i += 2) {
+      const p = crit[i];
+      const sid = crit[i + 1];
+      if (p === last || ((p + S.month) & 1) !== 0) continue;
+      const st = b.raw(sid);
+      if (!st || this.buildsAt(sid) > 0) continue;
+      // Guarded: a host of p stands there, or is marching / queued to march there (rising.ts aiGarrison).
+      let guarded = false;
+      for (const s of S.order) {
+        if (S.polity[s] !== p || S.kind[s] !== 0) continue;
+        const r = S.routes[s];
+        if (kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) <= GARRISON_KM || (r && kmBetween(wrapLon(r.destLon), r.destLat, st.lon, st.lat) <= GARRISON_KM)) {
+          guarded = true;
+          break;
+        }
+      }
+      for (let q = 0; !guarded && q < S.queue.length; q++) {
+        const o = S.queue[q].slot;
+        if (S.polity[o] === p && S.kind[o] === 0 && kmBetween(S.queue[q].toLon, S.queue[q].toLat, st.lon, st.lat) <= GARRISON_KM) guarded = true;
+      }
+      if (guarded) continue;
+      last = p; // one town per realm per month
       const r = this.econOf(p);
-      // Camps and Aldeias raise Guerreiros (the only unit below a Vila, GDD §6c 2026-12-02).
-      const pick: UnitTypeId = st.stage < 2 ? "guerreiros" : st.stage >= 3 && (S.month + p) % 3 === 0 ? "cavaleiros" : (S.month + p) % 2 === 0 ? "arqueiros" : "lanceiros";
-      const def = UNIT_DEFS[pick];
-      if (r.riqueza < def.riqueza * 2 || r.mao < def.mao * 1.5) continue;
-      this.buildUnit(p, capSid, pick, day);
+      const kind: UnitTypeId = st.stage < 2 ? "guerreiros" : "lanceiros";
+      const def = UNIT_DEFS[kind];
+      const n = st.stage < 2 ? 2 : 1;
+      if (r.riqueza < def.riqueza * n * 3 || r.mao < def.mao * n * 2 || r.riquezaNet < def.upkeepMonth * n) continue;
+      const c = S.cap.get(p);
+      if (c && c[0] >= c[1]) continue;
+      for (let k = 0; k < n; k++) if (this.buildUnit(p, sid, kind, day).ok) this.garrisonStats.ordered++;
     }
     // Over the supply limit: an idle host at home sends one unit back to the fields (keeps the
-    // realm's hosts inside what its towns sustain instead of bleeding in red).
-    // One pass over the hosts finds each over-limit realm's first eligible host (same pick as a
-    // per-realm scan: disbandUnit only shortens that host's own unit list).
+    // realm's hosts inside what its towns sustain instead of bleeding in red). A realm out of real
+    // wars that is bleeding coins sends a whole idle host home (never a garrison standing at one of its
+    // critical towns); over the limit only, it still sends one unit per month.
+    // One pass over the hosts finds each such realm's first eligible host.
+    // over bits: 1 over the supply limit, 2 bleeding (out of real wars), 4 has a critical town.
     const owner = this.ctx.field.owner;
     const over = this.eMark;
     let any = false;
-    for (const [p, c] of S.cap)
-      if (p !== player && c[0] > c[1]) {
-        over[p] = 1;
-        any = true;
-      }
-    if (!any) return;
-    const pick = this.overPick;
-    pick.clear();
-    for (const s of S.order) {
-      const p = S.polity[s];
-      if (over[p] !== 1 || pick.has(p)) continue;
-      if (S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.targetSettlement[s] || owner[S.cell[s]] !== p) continue;
-      const us = S.units.get(S.id[s]);
-      if (!us || us.length < 2) continue;
-      pick.set(p, s);
-    }
     for (const [p, c] of S.cap) {
-      if (over[p] !== 1) continue;
-      over[p] = 0;
-      const s = pick.get(p);
-      if (s === undefined) continue;
-      const us = S.units.get(S.id[s])!;
-      if (this.disbandUnit(p, us[us.length - 1].id, day).ok) c[0]--;
+      if (p === player) continue;
+      if (c[0] > c[1]) over[p] = 1;
+      if (!real[p]) {
+        const r = this.econOf(p);
+        if (r.riquezaNet < 0 && r.riqueza < AI_DISBAND_RIQUEZA) over[p] |= 2;
+      }
+      if (over[p]) any = true;
     }
+    if (any) {
+      for (let i = 0; i < crit.length; i += 2) if (over[crit[i]]) over[crit[i]] |= 4;
+      const pick = this.overPick;
+      pick.clear();
+      for (const s of S.order) {
+        const p = S.polity[s];
+        if (!over[p] || pick.has(p)) continue;
+        if (S.kind[s] !== 0 || S.battle[s] || S.routes[s] || S.targetSettlement[s] || owner[S.cell[s]] !== p) continue;
+        const us = S.units.get(S.id[s]);
+        if (!us || (real[p] && us.length < 2)) continue;
+        if (over[p] & 4 && this.atCritTown(p, s)) continue;
+        pick.set(p, s);
+      }
+      for (const [p, c] of S.cap) {
+        if (!over[p]) continue;
+        const bleed = (over[p] & 2) !== 0;
+        over[p] = 0;
+        const s = pick.get(p);
+        if (s === undefined) continue;
+        const us = S.units.get(S.id[s])!;
+        if (!bleed) {
+          if (this.disbandUnit(p, us[us.length - 1].id, day).ok) c[0]--;
+        } else {
+          let m = 0;
+          for (const u of us) if (UNIT_DEFS[UNIT_OF_CODE[u.k]].military) m++;
+          if (this.disband(p, S.id[s], day).ok) {
+            c[0] -= m;
+            this.garrisonStats.disbanded++;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < warring.length; i++) real[warring[i]] = 0;
+  }
+
+  /** Host slot s of realm p stands at one of p's critical towns (aiUnits disband guard). */
+  private atCritTown(p: number, s: number): boolean {
+    const S = this.S;
+    const b = this.bridge!;
+    const crit = this.critBuf;
+    for (let i = 0; i < crit.length; i += 2) {
+      if (crit[i] !== p) continue;
+      const st = b.raw(crit[i + 1]);
+      if (st && kmBetween(S.lon[s], S.lat[s], st.lon, st.lat) <= GARRISON_KM) return true;
+    }
+    return false;
+  }
+
+  /** Harness only (never read by the sim, not saved): AI garrison recruits ordered, idle hosts sent home. */
+  readonly garrisonStats = { ordered: 0, disbanded: 0 };
+
+  /**
+   * AI move pre-check (tactics; GDD §6h.1): `polity` may march to (lon, lat) today — the border lets
+   * it in and its realm is not warded off the site (the same checks `move` refuses with
+   * closedBorder / cooldown). Pure.
+   */
+  aiMayMove(polity: number, lon: number, lat: number, day: number): boolean {
+    if (!this.mayEnter(polity, lon, lat)) return false;
+    return !this.S.wards.length || this.wardAt(polity, lon, lat, day) < 0 || this.ctx.field.owner[simCellOf(wrapLon(lon), lat)] === polity;
   }
 
   // ---- read side (view only) ----

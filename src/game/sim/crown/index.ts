@@ -79,6 +79,8 @@ const SILENCE_OATH_DAY = (START_YEAR_AS - 1) * DAYS_PER_YEAR;
 type Res = Omit<OrderResult, "seq" | "beforeDay">;
 const rej = (reason: OrderRejectReason): Res => ({ ok: false, reason });
 const OK: Res = { ok: true };
+/** Harness-only counters (never saved, never read by the sim): AI orders refused, by "kind:reason". */
+export const aiOrderStats = { refused: {} as Record<string, number> };
 
 /** Headless-bot order sequence numbers live far from the client's (1, 2, …). */
 const BOT_SEQ0 = 1_000_000_000;
@@ -699,7 +701,12 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     const p = playerPolity();
     if (p && order.polityId === p && !forPlayer) return rej("notYours");
     if (!sh.isAlive(order.polityId)) return rej("invalid");
-    return apply(order, day, false);
+    const r = apply(order, day, false);
+    if (!r.ok && order.polityId !== p) {
+      const k = `${order.kind}:${r.reason}`;
+      aiOrderStats.refused[k] = (aiOrderStats.refused[k] ?? 0) + 1;
+    }
+    return r;
   }
 
   function apply(order: Order, day: number, byPlayer: boolean): Res {

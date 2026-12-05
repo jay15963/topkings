@@ -21,9 +21,14 @@ import type { Diplomacy, PeaceCause, WarRec } from "./diplomacy";
 export const RISING_MAX_DAYS = 5 * 365;
 /** Rebels with no host left are crushed once every rebel town is held or besieged by the crown (after this many days). */
 export const RISING_CRUSH_MIN_DAYS = 30;
-/** AI garrison: a host goes to a town this restless (critical months) within this many km, once a quarter. */
-const GARRISON_MIN_MONTHS = 12;
+/**
+ * AI garrison (GDD §6h.1, 2026-12-05): a host goes to a town this restless (critical months) within this
+ * many km, checked monthly (was 12 months, quarterly: most critical towns stood bare).
+ */
+const GARRISON_MIN_MONTHS = 6;
 const GARRISON_MAX_KM = 900;
+/** A host this close to a town is its garrison (war engine GARRISON_KM). */
+const GARRISON_AT_KM = 22;
 
 interface RisingWar {
   spawnRebelHost?(polity: number, sid: number, men: number, day: number): number;
@@ -140,15 +145,18 @@ export class Risings {
     this.sh.dirtyPolities();
   }
   /**
-   * AI garrison (GDD §6f "a IA usa as mesmas ferramentas"): an AI realm at peace sends one idle host to
-   * its most restless town without a garrison, once a quarter (realm id phased).
+   * AI garrison (GDD §6f "a IA usa as mesmas ferramentas"; §6h.1): an AI realm out of real wars sends
+   * one idle host to its most restless town without a garrison, checked monthly. A host already there
+   * or marching there counts; a host guarding another critical town is not taken from it.
    */
   aiGarrison(day: number, month: number, armies: readonly AiArmy[], skip: PolityId): void {
+    void month;
     const b = this.b;
     if (!b || !this.submit || !armies.length) return;
     const pols = b.polityList();
+    const busy = ARMY_FLAG.moving | ARMY_FLAG.inBattle | ARMY_FLAG.besieging | ARMY_FLAG.embarked | ARMY_FLAG.retreating;
     for (const p of pols) {
-      if (p.died || p.id === skip || (p.id + month) % 3 !== 0 || this.dip.warsOf(p.id) > 0 || !p.capital) continue;
+      if (p.died || p.id === skip || !p.capital || this.dip.warsOf(p.id) > 0 && this.inRealWar(p.id)) continue;
       let town: { id: number; lon: number; lat: number; loyalty: number; lowMonths: number } | null = null;
       for (const s of p.settlements) {
         if (!s.alive || s.mobile || s === p.capital || s.lowMonths < GARRISON_MIN_MONTHS || 100 - s.loyalty < REVOLT_CRIT) continue;
@@ -158,18 +166,32 @@ export class Risings {
       let best: AiArmy | null = null;
       let bk = GARRISON_MAX_KM;
       for (const a of armies) {
-        if (a.polityId !== p.id || a.kind !== "army" || (a.flags & (ARMY_FLAG.moving | ARMY_FLAG.inBattle | ARMY_FLAG.besieging | ARMY_FLAG.embarked | ARMY_FLAG.retreating)) !== 0) continue;
-        const km = kmBetween(a.lon, a.lat, town.lon, town.lat);
-        if (km < 15) {
-          best = null; // already garrisoned
+        if (a.polityId !== p.id || a.kind !== "army") continue;
+        // Already there, or on the way.
+        if (kmBetween(a.lon, a.lat, town.lon, town.lat) < GARRISON_AT_KM || (a.flags & ARMY_FLAG.moving && Number.isFinite(a.destLon) && kmBetween(a.destLon, a.destLat, town.lon, town.lat) < GARRISON_AT_KM)) {
+          best = null;
           break;
         }
-        if (km < bk) {
+        if ((a.flags & busy) !== 0) continue;
+        const km = kmBetween(a.lon, a.lat, town.lon, town.lat);
+        if (km < bk && !this.guarding(p.settlements, a, town)) {
           bk = km;
           best = a;
         }
       }
       if (best) this.submit({ kind: "move", polityId: p.id, armyId: best.id, toLon: town.lon, toLat: town.lat }, day);
     }
+  }
+
+  /** A host stands at another critical town of its realm (its garrison: leave it there). */
+  private guarding(towns: readonly { alive: boolean; mobile: boolean; lon: number; lat: number; loyalty: number; lowMonths: number }[], a: AiArmy, except: object): boolean {
+    for (const s of towns)
+      if (s !== except && s.alive && !s.mobile && 100 - s.loyalty >= REVOLT_CRIT && s.lowMonths >= 1 && kmBetween(a.lon, a.lat, s.lon, s.lat) < GARRISON_AT_KM) return true;
+    return false;
+  }
+
+  private inRealWar(p: PolityId): boolean {
+    for (const w of this.dip.wars) if (w.mode === "real" && (w.attackers.includes(p) || w.defenders.includes(p))) return true;
+    return false;
   }
 }

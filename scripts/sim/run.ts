@@ -35,7 +35,16 @@ import { Simulation, type SnapshotPool } from "../../src/game/sim/Simulation";
 import { CHECKPOINT_STEP_MS, CheckpointError, checkpointTimings } from "../../src/game/sim/save/checkpoint";
 import { botGateStats, colonyAiStats } from "../../src/game/sim/ai/strategy";
 import { landAiStats } from "../../src/game/sim/world/fog";
+import { aiOrderStats } from "../../src/game/sim/crown/index";
+import { UNIT_OF_CODE } from "../../src/game/sim/war/units";
+import { SHIP_KINDS } from "../../src/game/sim/war/naval";
+import { IDEAS } from "../../src/game/sim/ideas/catalog";
+import { unitAllowed } from "../../src/game/sim/ideas/research";
+import { REVOLT_CRIT } from "../../src/game/sim/society/tuning";
+import { MAX_LOTS } from "../../src/game/sim/economy/types";
+import { BUILDINGS } from "../../src/game/sim/economy/catalog";
 import {
+  ARMY_FLAG,
   CIV_BIRTH_KINDS,
   POLITY_STAGES,
   SILENCE_DAY,
@@ -190,6 +199,7 @@ async function run(o: RunOpts): Promise<RunResult> {
     if (outFile) lines.push(JSON.stringify({ yearAS, checksum: h }));
     if (printAll && verbose) console.log(`  checksum ${yearAS} a.S. ${h.toString(16).padStart(8, "0")}`);
   };
+  const audit = makeAiAudit(sim);
   const st = sim.staticInfo();
   if (verbose) {
     console.log(
@@ -288,6 +298,7 @@ async function run(o: RunOpts): Promise<RunResult> {
     let to = Math.min(endDay, sim.day + sliceDays);
     if (o.saveAtDay !== undefined && !checkpoint && !checkpointError && sim.day < o.saveAtDay) to = Math.min(to, o.saveAtDay);
     sim.advance(to, 1e9, now);
+    audit.sample();
     // M4 experiment: keep "--econ-tax G:RATE" on the current player realm (heirs move the dynasty).
     if (econTax) {
       const pp = sim.crown.playerPolity;
@@ -375,6 +386,7 @@ async function run(o: RunOpts): Promise<RunResult> {
       console.log(`   stage pop: ${parts.join(" · ")} · start kingdoms ${sk.join(", ")}`);
     }
     for (const line of economyLines(sim)) console.log(line); // M4
+    for (const line of audit.lines()) console.log(line); // 2026-12-05 AI audit
     const est = (sim.society as { engine?: { arrivalStats?: { insideInterior?: number } } }).engine?.arrivalStats;
     if (est?.insideInterior) {
       console.log(`   ASSERT FAILED: ${est.insideInterior} inside-arrival cells were not host edge cells`);
@@ -592,6 +604,170 @@ if (resume) {
       if (ratio > 1.25) console.log(`   WARN: the resumed world runs ×${fmt(ratio, 2)} slower than the same world simulated (restored objects not in fast mode?)`);
     }
   }
+}
+
+/**
+ * AI audit lines (2026-12-05 "Auditoria da IA", GDD §6h.1): what the AI realms really built, fought and
+ * signed over the run. Read-only: it wraps the war engine's and navy's build completions (counting only,
+ * the original runs unchanged) and samples the war state every 10 days. Never touches the sim state.
+ */
+interface AuditBuildQ {
+  sid: number;
+  polity: number;
+  k: number;
+}
+interface AuditEngine {
+  S: { order: Iterable<number>; polity: ArrayLike<number>; kind: ArrayLike<number>; men: ArrayLike<number>; flags: ArrayLike<number>; routes: ArrayLike<unknown>; lon: ArrayLike<number>; lat: ArrayLike<number> };
+  bridge: {
+    raw(sid: number): { polity: number } | null;
+    polityList(): readonly { id: number; died?: boolean; capital: unknown }[];
+    settlementObjsOf(p: number): readonly { alive: boolean; mobile: boolean; loyalty: number; lowMonths: number; lon: number; lat: number }[];
+    stageOf(p: number): string | null;
+  } | null;
+  completeBuild(q: AuditBuildQ, day: number): void;
+  navy: { S: { fleets: { polity: number; ships: { k: number }[] }[] }; host: { town(sid: number): { polity: number } | null }; completeBuild(q: AuditBuildQ, day: number): void };
+}
+function makeAiAudit(sim: Simulation) {
+  aiOrderStats.refused = {};
+  const eng = (sim.war as unknown as { engine?: AuditEngine }).engine;
+  const units: Record<string, number> = {};
+  const ships: Record<string, number> = {};
+  if (eng) {
+    const ub = eng.completeBuild.bind(eng);
+    eng.completeBuild = (q, day) => {
+      const t = eng.bridge?.raw(q.sid);
+      if (t && t.polity === q.polity && q.polity !== sim.crown.playerPolity) units[UNIT_OF_CODE[q.k]] = (units[UNIT_OF_CODE[q.k]] ?? 0) + 1;
+      ub(q, day);
+    };
+    const nv = eng.navy;
+    const sb = nv.completeBuild.bind(nv);
+    nv.completeBuild = (q, day) => {
+      const t = nv.host.town(q.sid);
+      if (t && t.polity === q.polity && q.polity !== sim.crown.playerPolity) ships[SHIP_KINDS[q.k]] = (ships[SHIP_KINDS[q.k]] ?? 0) + 1;
+      sb(q, day);
+    };
+  }
+  const BUSY = ARMY_FLAG.moving | ARMY_FLAG.inBattle | ARMY_FLAG.besieging | ARMY_FLAG.embarked | ARMY_FLAG.retreating;
+  const wars = new Map<number, { real: boolean; battles: number }>();
+  let hostIdle = 0;
+  let hostAll = 0;
+  let critAll = 0;
+  let critGuarded = 0;
+  let next = 0;
+  let nextYear = 0;
+  const sample = () => {
+    if (!eng || sim.day < next) return;
+    next = sim.day + 10;
+    const player = sim.crown.playerPolity;
+    const realP = new Set<number>();
+    for (const w of sim.crown.wars()) {
+      wars.set(w.id, { real: w.mode === "real", battles: w.battles });
+      if (w.mode === "real") for (const q of [...w.attackers, ...w.defenders]) realP.add(q);
+    }
+    const S = eng.S;
+    for (const s of S.order) {
+      if (S.kind[s] !== 0 || S.men[s] < 100 || S.polity[s] === player || !realP.has(S.polity[s])) continue;
+      hostAll++;
+      if (!(S.flags[s] & BUSY) && !S.routes[s]) hostIdle++;
+    }
+    const b = eng.bridge;
+    if (!b || sim.day < nextYear) return;
+    nextYear = sim.day + 365;
+    const hosts = new Map<number, number[]>();
+    for (const s of S.order) if (S.kind[s] === 0 && S.men[s] >= 100) (hosts.get(S.polity[s]) ?? hosts.set(S.polity[s], []).get(S.polity[s])!).push(s);
+    for (const p of b.polityList()) {
+      if (p.died || p.id === player) continue;
+      const hs = hosts.get(p.id) ?? [];
+      for (const t of b.settlementObjsOf(p.id)) {
+        if (!t.alive || t.mobile || t === p.capital || t.lowMonths < 6 || 100 - t.loyalty < REVOLT_CRIT) continue;
+        critAll++;
+        if (hs.some((s) => kmBetween(S.lon[s], S.lat[s], t.lon, t.lat) <= 22)) critGuarded++;
+      }
+    }
+  };
+  const lines = (): string[] => {
+    const out: string[] = [];
+    const warn: string[] = [];
+    if (!eng?.bridge) return out;
+    const b = eng.bridge;
+    const player = sim.crown.playerPolity;
+    const e = sim.economy;
+    const pct = (a: number, n: number) => `${fmt(n ? (100 * a) / n : 0, 0)}%`;
+    const kv = (r: Record<string, number>) => Object.entries(r).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${k} ${v}`).join(" · ") || "none";
+    // Ideas: known by AI realms (any) and mean per stage vs the player.
+    let knownAny = 0;
+    const galeIdx = IDEAS.find((d) => d.key === "gale")?.index ?? -1;
+    let galeRealms = 0;
+    const perStage = new Map<string, number[]>();
+    for (const p of b.polityList()) {
+      if (p.died || p.id === player) continue;
+      const k = sim.ideas.known(p.id) >>> 0;
+      knownAny |= k;
+      if (galeIdx >= 0 && k & (1 << galeIdx)) galeRealms++;
+      const st = b.stageOf(p.id) ?? "?";
+      let n = 0;
+      for (let x = k; x; x &= x - 1) n++;
+      (perStage.get(st) ?? perStage.set(st, []).get(st)!).push(n);
+    }
+    const unitParts: string[] = [];
+    for (const kind of UNIT_OF_CODE) {
+      if (kind === "colono" || kind === "explorador") continue;
+      const n = units[kind] ?? 0;
+      const unlocked = unitAllowed(knownAny, kind);
+      unitParts.push(`${kind} ${n}${unlocked ? "" : " (locked)"}`);
+      if (unlocked && n === 0) warn.push(`unlocked unit kind ${kind} never built by the AI`);
+    }
+    out.push(`   AI units built (${Math.round(sim.day / 365)} y, by kind): ${unitParts.join(" · ")} · colono ${units.colono ?? 0} · explorador ${units.explorador ?? 0}`);
+    // Buildings standing in AI towns (econ-core slots of tier 1+ realms).
+    const st = e.state();
+    const bk: Record<string, number> = {};
+    let towns = 0;
+    let empty = 0;
+    for (let i = 0; i < st.n; i++) {
+      if (st.sid[i] < 0 || st.pol[i] === player) continue;
+      const rv = e.realmView(st.pol[i]);
+      if (!rv || rv.tier < 1) continue;
+      towns++;
+      let used = 0;
+      for (let l = 0; l < MAX_LOTS; l++) {
+        const v = st.lotBuilding[i * MAX_LOTS + l];
+        if (v < 0) continue;
+        used++;
+        bk[BUILDINGS[v].key] = (bk[BUILDINGS[v].key] ?? 0) + 1;
+      }
+      if (!used) empty++;
+    }
+    const shipsNow: Record<string, number> = {};
+    for (const f of eng.navy.S.fleets) if (f.polity !== player) for (const sh of f.ships) shipsNow[SHIP_KINDS[sh.k]] = (shipsNow[SHIP_KINDS[sh.k]] ?? 0) + 1;
+    out.push(`   AI ships built: ${kv(ships)} · afloat now: ${kv(shipsNow)} · estaleiros standing ${bk.estaleiro ?? 0} · AI realms knowing Galé ${galeRealms}`);
+    if (!ships.gale && galeRealms >= 10) warn.push(`no Galé built though ${galeRealms} AI realms know the Galé idea`);
+    out.push(`   AI buildings standing (${towns} towns of tier 1+ realms, ${pct(empty, towns)} with no building): ${kv(bk)}`);
+    for (const k of ["escola", "mercado", "porto"]) if (!bk[k]) warn.push(`no ${k} standing in any AI town`);
+    let realW = 0;
+    let realNo = 0;
+    for (const w of wars.values()) if (w.real) {
+      realW++;
+      if (!w.battles) realNo++;
+    }
+    out.push(`   AI at real war: hosts idle ${pct(hostIdle, hostAll)} of ${hostAll} host-samples (sampled every ≥ 10 days) · real wars without a battle ${realNo}/${realW} (${pct(realNo, realW)})`);
+    if (hostAll && hostIdle / hostAll > 0.35) warn.push(`idle real-war hosts ${pct(hostIdle, hostAll)} > 35%`);
+    if (realW && realNo / realW > 0.3) warn.push(`real wars without a battle ${pct(realNo, realW)} > 30%`);
+    const refused: Record<string, number> = {};
+    for (const [k, v] of Object.entries(aiOrderStats.refused)) refused[`crown ${k}`] = v;
+    for (const [k, v] of Object.entries(e.stats.aiRefusedBy ?? {})) refused[`obra ${k}`] = v;
+    out.push(`   AI orders refused (top 5): ${Object.entries(refused).sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(" · ") || "none"}`);
+    out.push(`   AI critical-revolt towns garrisoned (yearly samples, 6+ critical months): ${critGuarded}/${critAll} (${pct(critGuarded, critAll)})`);
+    const ex = e as unknown as { crownRouteCount?: () => number };
+    out.push(`   trade: treaties signed ${e.stats.treatiesSigned} · Rotas da Coroa ${ex.crownRouteCount ? ex.crownRouteCount() : 0} · famines ${e.stats.famines}`);
+    if (e.stats.treatiesSigned < 10) warn.push(`only ${e.stats.treatiesSigned} trade treaties signed (< 10)`);
+    const pk = player ? sim.ideas.known(player) >>> 0 : 0;
+    let pn = 0;
+    for (let x = pk; x; x &= x - 1) pn++;
+    out.push(`   ideas known (mean per AI realm by stage): ${POLITY_STAGES.filter((s) => perStage.has(s)).map((s) => `${s} ${fmt(mean(perStage.get(s)!), 1)} (${perStage.get(s)!.length})`).join(" · ")} · player ${player ? pn : "—"}`);
+    for (const w of warn) out.push(`   WARN: AI audit: ${w}`);
+    return out;
+  };
+  return { sample, lines };
 }
 
 /** M4 econ-integration harness lines: perf, goods produced/consumed, prices, budget, famines, sinks. */

@@ -261,8 +261,8 @@ export class Strategy {
     }
     if (inReal) this.raise(p, day, isPlayer);
     else if (!dip.warsOf(p.id)) this.colonize(p, day, isPlayer);
-    // ---- disband at peace when the treasury is empty ----
-    if (!dip.warsOf(p.id) && !this.intents.has(p.id)) {
+    // ---- disband at peace (abstract wars count: they raise no host) when the treasury is empty ----
+    if (!inReal && !this.intents.has(p.id)) {
       const eco = sh.ctx.war.economy(p.id);
       if (eco && eco.riqueza < 0)
         for (const a of h.armiesToday(day)) if (a.polityId === p.id && a.kind === "army") this.emit({ kind: "disband", polityId: p.id, armyId: a.id }, day, isPlayer);

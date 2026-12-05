@@ -628,6 +628,8 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
     const st = deps.stageOf(p);
     return st ? STAGE_IDX[st] : 0;
   };
+  const IDX_ESCRITA = IDEAS.findIndex((d) => d.key === "escrita");
+  const AI_NEED_MUL = IDEAS.map((d) => (d.key === "escrita" ? 0.7 : d.key === "cobre" || d.key === "bronze" || d.key === "ferro" ? 0.85 : 1));
   /** AI choice: the cheapest remaining Idea after its diffusion bonus, with a stable per-realm taste. */
   function aiPick(r: ResearchRec, avail: number, stIdx: number): number {
     let best = -1;
@@ -638,6 +640,9 @@ export function createIdeas(deps: IdeasDeps): IdeasApi {
       const taste = 0.75 + ((fnvWord(fnvWord(0x811c9dc5, r.p), b) >>> 0) % 1000) / 2000;
       let score = (left / (1 + bonusOf(r.p, b))) * taste;
       if (IDEAS[b].unlocks && stIdx >= 2) score *= 0.85;
+      // Audit 2026-12-05: needs weigh in — writing (Escola, papel) for a chiefdom+, the metals that
+      // arm and tool every realm. Coastal / at-war needs are queued by the navy AI (ai/navy.ts researchNeed).
+      score *= AI_NEED_MUL[b] < 1 && stIdx >= (b === IDX_ESCRITA ? 2 : 1) ? AI_NEED_MUL[b] : 1;
       if (score < bestScore) {
         bestScore = score;
         best = b;

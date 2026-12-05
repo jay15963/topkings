@@ -117,9 +117,15 @@ export class Tactics {
     const owner = h.sh.ctx.field.owner;
     const me = a.polityId;
     const myPow = power(a);
+    // GDD §6h.1: never aim where the move would be refused (closed border, warded site) — pick another
+    // target instead of standing; never aim at a town already held by its own side (siege "invalid").
+    const eng = (h.sh.ctx.war as unknown as { engine?: { aiMayMove?(p: number, lon: number, lat: number, day: number): boolean } }).engine;
+    const mayGo = (lon: number, lat: number) => !eng?.aiMayMove || eng.aiMayMove(me, lon, lat, day);
+    const occ = h.sh.ctx.war.occupation;
+    const held = (cell: number) => occ[cell] !== 0 && !enemies.includes(occ[cell]);
     // (0) a broken host (routed remnant, bled white, morale gone) does not seek battle: it goes home to
     // the nearest own settlement, disbands there if it is a remnant, else holds in Defender.
-    if (a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
+    if ((a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) && a.men < 0.9 * a.menMax) || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
     // (1) defend own land.
     let threat: AiArmy | null = null;
     let threatKm = Infinity;
@@ -133,7 +139,7 @@ export class Tactics {
         threatKm = km;
       }
       if ((o.flags & ARMY_FLAG.retreating) !== 0) continue;
-      if (km <= ATTACK_DAYS * speed && myPow >= ATTACK_RATIO * power(o) && km < preyKm) {
+      if (km <= ATTACK_DAYS * speed && myPow >= ATTACK_RATIO * power(o) && km < preyKm && mayGo(o.lon, o.lat)) {
         prey = o;
         preyKm = km;
       }
@@ -170,13 +176,13 @@ export class Tactics {
       const cap = b.capitalOf(e);
       for (const sid of b.settlementsOf(e)) {
         const s = b.settlement(sid);
-        if (!s) continue;
+        if (!s || held(s.cell)) continue;
         const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
         const isWalled = s.stage >= 2;
         // Capital first: it counts as 40 % nearer.
         const eff = sid === cap ? km * 0.6 : km;
         if (isWalled && km > SIEGE_DAYS * speed) continue;
-        if (eff < tgtKm) {
+        if (eff < tgtKm && mayGo(s.lon, s.lat)) {
           tgt = sid;
           tgtKm = eff;
           tgtLon = s.lon;
@@ -186,11 +192,12 @@ export class Tactics {
       }
     }
     if (!tgt) {
-      // (5) nothing in reach: march on the nearest enemy capital (hosts must meet: no idle fronts).
+      // (5) nothing in reach: march on the nearest enemy capital not yet held (hosts must meet: no idle
+      // fronts), else on the nearest enemy host anywhere, else on any enemy town still free.
       for (const e of enemies) {
         const cap = b.capitalOf(e);
         const s = cap ? b.settlement(cap) : null;
-        if (!s) continue;
+        if (!s || held(s.cell) || !mayGo(s.lon, s.lat)) continue;
         const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
         if (km < tgtKm) {
           tgt = cap;
@@ -199,6 +206,32 @@ export class Tactics {
           tgtLat = s.lat;
           walled = s.stage >= 2;
         }
+      }
+      if (!tgt) {
+        let foe: AiArmy | null = null;
+        let foeKm = Infinity;
+        for (const o of armies) {
+          if (o.kind !== "army" || !enemies.includes(o.polityId) || (o.flags & ARMY_FLAG.embarked) !== 0) continue;
+          const km = kmBetween(a.lon, a.lat, o.lon, o.lat);
+          if (km < foeKm && mayGo(o.lon, o.lat)) {
+            foe = o;
+            foeKm = km;
+          }
+        }
+        if (foe) return this.moveTo(a, foe.lon, foe.lat, day, ctl);
+        for (const e of enemies)
+          for (const sid of b.settlementsOf(e)) {
+            const s = b.settlement(sid);
+            if (!s || held(s.cell) || !mayGo(s.lon, s.lat)) continue;
+            const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
+            if (km < tgtKm) {
+              tgt = sid;
+              tgtKm = km;
+              tgtLon = s.lon;
+              tgtLat = s.lat;
+              walled = s.stage >= 2;
+            }
+          }
       }
       if (!tgt) return false;
     }
@@ -231,7 +264,7 @@ export class Tactics {
     }
     if (!best) return false;
     if (bestKm > AT_KM) return this.moveTo(a, lon, lat, day, ctl);
-    if (a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) && h.sh.ctx.field.owner[simCellOf(a.lon, a.lat)] === me)
+    if (a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) && a.men < 0.9 * a.menMax && h.sh.ctx.field.owner[simCellOf(a.lon, a.lat)] === me)
       return this.send(ctl, { kind: "disband", polityId: me, armyId: a.id }, day);
     if (a.posture !== "defender") return this.send(ctl, { kind: "setPosture", polityId: me, armyId: a.id, posture: "defender" }, day);
     return false;
