@@ -17,6 +17,9 @@
  *        R+256G = dlon code, B+256A = dlat code (0 = none), see ./index.ts encodeRing.
  * tRev   RGBA8 NEAREST 1024×512: R revolt % × 2, G+256B town key, A bits (1 town, 2 imminent, 4 risen,
  *        8 capital, 16 calm after a crushed rising).
+ * tSuit  RGBA8 NEAREST 1024×512: R founding class for the selected colonist (0 none, 1 red no, 2 yellow
+ *        poor land, 3 green good land), G land quality 0..255; painted under the red 100 km discs,
+ *        which also count as red (Civ-style founding wash, user request 2026-12-05).
  */
 import { WORLD_GLSL } from "../core/glsl";
 
@@ -35,6 +38,8 @@ uniform mat4 uInvViewProj;
 uniform sampler2D tTerr;
 uniform sampler2D tRing;
 uniform sampler2D tRev;
+uniform sampler2D tSuit;
+uniform float uSuitK;      // colonist founding wash (green good, yellow poor, red no) 0..1
 uniform float uRevK;       // Revolta map mode 0..1
 uniform float uTerrK;      // territory fill/outline (focus or preview) 0..1
 uniform float uInternalK;  // internal borders between own towns 0..1
@@ -110,11 +115,11 @@ void main() {
   #define T_OVER(col, a) { float _a = clamp(a, 0.0, 1.0); rgb = rgb * (1.0 - _a) + (col) * _a; alpha = alpha + _a * (1.0 - alpha); }
 
   // ---- red no-founding discs (union of 100 km circles, exact from the nearest towns) ----
-  if (uRingsK > 0.002) {
+  float dMin = 1e9;
+  vec2 dVec = vec2(1.0, 0.0);
+  if (uRingsK > 0.002 || uSuitK > 0.002) {
     vec2 cp = lonLatToUv(ll) * vec2(1024.0, 512.0);
     ivec2 c0 = ivec2(floor(cp));
-    float dMin = 1e9;
-    vec2 dVec = vec2(1.0, 0.0);
     for (int k = 0; k < 9; k++) {
       ivec2 c = tWrap(c0 + ivec2(k % 3 - 1, k / 3 - 1));
       vec4 r = texelFetch(tRing, c, 0);
@@ -127,6 +132,70 @@ void main() {
       float dk = length(d);
       if (dk < dMin) { dMin = dk; dVec = d; }
     }
+  }
+
+  // the same domain warp as the realm borders (territories, the Revolta wash, the founding wash)
+  vec2 warp = vec2(0.0);
+  if (uTerrK > 0.002 || uInternalK > 0.002 || uRevK > 0.002 || uSuitK > 0.002) {
+    warp = (vec2(worldNoise(xz, 0.25, 401), worldNoise(xz, 0.25, 409)) - 0.5) * 1.15;
+    warp += (vec2(worldNoise(xz, 2.0, 419), worldNoise(xz, 2.0, 421)) - 0.5) * 0.34 * smoothstep(24.0, 5.0, kmpp);
+    warp += (vec2(worldNoise(xz, 16.0, 431), worldNoise(xz, 16.0, 433)) - 0.5) * 0.07 * smoothstep(2.5, 0.5, kmpp);
+  }
+
+  // ---- founding wash for the selected colonist: green good land, yellow poor, red no ----
+  if (uSuitK > 0.002) {
+    vec2 p = lonLatToUv(ll) * vec2(1024.0, 512.0) - 0.5 + warp;
+    vec2 ip = floor(p);
+    vec2 f = p - ip;
+    ivec2 i0 = ivec2(ip);
+    float wR = 0.0, wY = 0.0, wG = 0.0, qG = 0.0;
+    for (int k = 0; k < 4; k++) {
+      vec4 v = texelFetch(tSuit, tWrap(i0 + ivec2(k & 1, k >> 1)), 0);
+      float w = ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y);
+      float cls = floor(v.r * 255.0 + 0.5);
+      wR += cls == 1.0 ? w : 0.0;
+      wY += cls == 2.0 ? w : 0.0;
+      wG += cls == 3.0 ? w : 0.0;
+      qG += cls >= 2.0 ? w * v.g : 0.0;
+    }
+    // inside a town's 100 km disc nothing may be founded: that land counts as red
+    float aaD = kmpp * 1.2;
+    float disc = dMin < 1e8 ? 1.0 - smoothstep(100.0 - aaD, 100.0 + aaD, dMin) : 0.0;
+    wR += (wY + wG) * disc;
+    wY *= 1.0 - disc;
+    wG *= 1.0 - disc;
+    float cov = wR + wY + wG;
+    // class edges (uniform control flow for fwidth): a fine ink line where good land meets the rest
+    float eG = wG - 0.5;
+    float fG = max(fwidth(eG), 1e-5);
+    float eR = wR - 0.5;
+    float fR = max(fwidth(eR), 1e-5);
+    if (cov > 1e-4) {
+      vec3 S_GRN = vec3(0.16, 0.86, 0.40);
+      vec3 S_YEL = vec3(0.96, 0.78, 0.16);
+      vec3 S_RED = vec3(0.86, 0.15, 0.10);
+      float q = qG / max(wY + wG, 1e-4);
+      // richer land, deeper green; the poorest yellow leans toward ochre
+      vec3 grn = mix(S_GRN * 0.92, S_GRN * 1.12, smoothstep(0.5, 1.0, q));
+      vec3 yel = mix(vec3(0.90, 0.58, 0.12), S_YEL, smoothstep(0.1, 0.5, q));
+      vec3 col = (wR * S_RED + wY * yel + wG * grn) / cov;
+      float a = (wR * 0.42 + wY * 0.40 + wG * 0.38) / cov;
+      float breathe = 0.92 + 0.08 * sin(time * 1.4 + grain * 5.0);
+      float on = smoothstep(0.15, 0.55, cov) * land;
+      T_OVER(col * (0.86 + 0.28 * grain), a * breathe * on * uSuitK);
+      // red: a faint diagonal hatch so "no" reads at a glance even over red-brown land
+      float hatchPx = 10.0 * pxW;
+      float hs = fract((gl_FragCoord.x - gl_FragCoord.y) / hatchPx);
+      float hatch = (1.0 - smoothstep(0.16, 0.30, abs(hs - 0.5))) * smoothstep(0.4, 0.9, wR / cov);
+      T_OVER(S_RED * 0.75, hatch * 0.16 * on * uSuitK);
+      float lnG = 1.0 - smoothstep(0.6 * pxW, 1.5 * pxW, abs(eG) / fG);
+      T_OVER(vec3(0.07, 0.30, 0.09), lnG * 0.55 * on * uSuitK);
+      float lnR = 1.0 - smoothstep(0.6 * pxW, 1.5 * pxW, abs(eR) / fR);
+      T_OVER(vec3(0.42, 0.05, 0.03), lnR * 0.45 * on * uSuitK);
+    }
+  }
+
+  if (uRingsK > 0.002) {
     if (dMin < 1e8) {
       float aa = kmpp * 1.2;
       float inside = 1.0 - smoothstep(100.0 - aa, 100.0 + aa, dMin);
@@ -141,14 +210,6 @@ void main() {
       T_OVER(T_RED * 1.1, halo * uRingsK);
       T_OVER(mix(T_RED, T_RED_INK, 0.35), rim * 0.85 * uRingsK);
     }
-  }
-
-  // the same domain warp as the realm borders (territories and the Revolta wash)
-  vec2 warp = vec2(0.0);
-  if (uTerrK > 0.002 || uInternalK > 0.002 || uRevK > 0.002) {
-    warp = (vec2(worldNoise(xz, 0.25, 401), worldNoise(xz, 0.25, 409)) - 0.5) * 1.15;
-    warp += (vec2(worldNoise(xz, 2.0, 419), worldNoise(xz, 2.0, 421)) - 0.5) * 0.34 * smoothstep(24.0, 5.0, kmpp);
-    warp += (vec2(worldNoise(xz, 16.0, 431), worldNoise(xz, 16.0, 433)) - 0.5) * 0.07 * smoothstep(2.5, 0.5, kmpp);
   }
 
   // ---- Revolta map mode: each city territory green → red by its revolt % ----

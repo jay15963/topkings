@@ -146,6 +146,6 @@ Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval,
 - **Verificação:** 300 anos `--crown bot --verify`: DETERMINISM e REPLAY OK (37 reinos); save/resume estrito OK; 12 seeds sondadas na margem do Nilo 24–31°N sem recusa.
 - **Aberto:**
   - Lago Nasser (22,6–23,9°N): o raster do sim não tem rio nem lago ali, então a margem oeste do lago desenhado ainda é Ermo.
-  - As zonas vermelhas de "não fundar" não desenham Ermo nem guarda (só a dica do cursor sabe); precisaria de outro canal no shader.
+  - ~~As zonas vermelhas de "não fundar" não desenham Ermo nem guarda~~ — resolvido em 2026-12-05: com o colono selecionado a terra fica verde/amarela/vermelha (Ermo, guarda, gelo e terra de outro reino em vermelho). Visto com colono simulado no mapa; a cor só aparece na terra já revelada (as nuvens cobrem o resto).
   - Os Rascunhos do Saara mudam de lugar em mundos novos (o Ermo encolheu 106 células); saves antigos mantêm os seus.
   - `blockedByRascunho` ficou sem uso.

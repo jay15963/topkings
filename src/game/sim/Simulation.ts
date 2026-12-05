@@ -950,7 +950,7 @@ export class Simulation {
   }
 
   staticInfo(): SimStatic {
-    return { seed: this.seedText, startDay: this.startDay, ...this.society.staticInfo(), noFound: this.society.territory?.noFoundMask() ?? null };
+    return { seed: this.seedText, startDay: this.startDay, ...this.society.staticInfo(), noFound: this.society.territory?.noFoundMask() ?? null, landFood: this.society.territory?.landFoodMask() ?? null };
   }
 
   private ownerChanges = new Int32Array(4096);

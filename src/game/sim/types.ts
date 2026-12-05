@@ -1012,6 +1012,8 @@ export interface SimStatic {
   followCandidates: { polityId: PolityId; lon: number; lat: number; name: string; fertility: number }[];
   /** No-found cells (SocietyTerritoryApi.noFoundMask): 0 open, 1 Ermo, 2 a Rascunho's guard; null without a territory API. */
   noFound?: Uint8Array | null;
+  /** Land food per cell (SocietyTerritoryApi.landFoodMask): 0 not playable, else 1 + round(food3 × 28). */
+  landFood?: Uint8Array | null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1217,6 +1219,8 @@ export interface SocietyTerritoryApi {
   cityArea(id: SettlementId): import("./society/territory").CityAreaView | null;
   /** No-found cells (SIM_CELLS copy): 0 open, 1 Ermo, 2 a Rascunho's guard. */
   noFoundMask(): Uint8Array;
+  /** Land food per cell (SIM_CELLS copy): 0 not playable, else 1 + round(food3 × 28). */
+  landFoodMask(): Uint8Array;
 }
 
 /** What sim-world gives sim-society. */

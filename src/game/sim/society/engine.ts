@@ -529,6 +529,17 @@ export class SocietyEngine {
     for (const r of this.rascunhos) this.blockAround(r.lon, r.lat, T.RASCUNHO_BLOCK_KM);
   }
 
+  /**
+   * Land food of every cell for the colonist overlay: 0 = not playable (water, ice), else
+   * 1 + round(food3 × 28) (food3 = 3×3 fertility × dry land, 0…9: the town capacity input).
+   */
+  landFoodMask(): Uint8Array {
+    const g = this.world.grid;
+    const out = new Uint8Array(SIM_CELLS);
+    for (let c = 0; c < SIM_CELLS; c++) if (g.playable[c] && g.land[c] >= 140) out[c] = Math.min(255, 1 + Math.round(this.food3[c] * 28));
+    return out;
+  }
+
   /** Copy of the no-found mask for the client hint: 0 open, 1 Ermo, 2 a Rascunho's guard. */
   noFoundMask(): Uint8Array {
     const g = this.world.grid;

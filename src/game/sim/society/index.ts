@@ -39,6 +39,7 @@ export function createSociety(world: SimWorldApi): SocietyApi & { engine: Societ
       check: (polity, lon, lat) => e.checkFound(polity, lon, lat),
       cityArea: (id) => e.cityArea(id),
       noFoundMask: () => e.noFoundMask(),
+      landFoodMask: () => e.landFoodMask(),
     },
     revolt: {
       rev: () => e.revoltRev,

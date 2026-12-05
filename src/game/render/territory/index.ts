@@ -20,6 +20,7 @@ import { SETTLEMENT_FLAG, SIM_CELLS, SIM_H, SIM_W, simCellOf, simLatOf, simLonOf
 import type { ArmyInfo } from "../../sim/crownTypes";
 import { CITY_MIN_KM, CITY_SAFE_KM, FOUND_REFUSAL_TEXT, NODE_CLEAR_KM, foundRefusalText } from "../../sim/society/territory";
 import { getCityArea, getFoundOverlay, overlaySerial } from "./store";
+import { FOOD_PEOPLE, STAGE_SQRT, TOWN_CAP_MULT, eraFactor } from "../../sim/society/tuning";
 import { TERR_FRAG, TERR_VERT } from "./shaders";
 
 /** Towns are stamped into tRing on cells whose centre is within this distance. */
@@ -30,6 +31,13 @@ const RING_LAT = 4;
 /** Internal borders between own towns show below this view width (km). */
 const INTERNAL_MAX_WIDTH_KM = 3600;
 const MAX_NODES = 16;
+/** People a colony brings (a new aldeia): land that feeds fewer is "poor" (yellow). */
+const COLONY_PEOPLE = 1000;
+
+/** People an aldeia on a cell of landFood code `lf` (SimStatic.landFood, ≥ 1) can keep in `yearAS`. */
+export function aldeiaCapOf(lf: number, yearAS: number): number {
+  return ((lf - 1) / 28) * FOOD_PEOPLE * eraFactor(yearAS) * TOWN_CAP_MULT * STAGE_SQRT[1];
+}
 
 function kmBetween(lon1: number, lat1: number, lon2: number, lat2: number): number {
   let dl = lon2 - lon1;
@@ -70,6 +78,16 @@ class TerritoryLayer implements RenderLayer {
   private revBlock: CityRevoltBlock | null = null;
   private revSerial = 0;
   private revKey = new Float64Array([-1, -1]);
+  // colonist founding wash (Civ-style: green good, yellow poor, red no)
+  private suitData = new Uint8Array(SIM_CELLS * 4);
+  private suitTex: THREE.DataTexture;
+  /** Inputs of the last tSuit build: plane serial, player, town serial, decade, static serial. */
+  private suitKey = new Float64Array([-1, -1, -1, -1, -1]);
+  private suitStatic: unknown = null;
+  private suitStaticSerial = 0;
+  private sinceSuit = 1e9;
+  private kSuit = 0;
+  private yearAS = 4000;
   private sinceRev = 1e9;
   private kRev = 0;
   // sim data kept across snapshots
@@ -142,6 +160,7 @@ class TerritoryLayer implements RenderLayer {
     this.terrTex = tex(this.terrData);
     this.ringTex = tex(this.ringData);
     this.revTex = tex(this.revData);
+    this.suitTex = tex(this.suitData);
     const nodes: THREE.Vector4[] = [];
     for (let i = 0; i < MAX_NODES; i++) nodes.push(new THREE.Vector4());
     const u = ctx.uniforms as unknown as Record<string, THREE.IUniform>;
@@ -152,6 +171,8 @@ class TerritoryLayer implements RenderLayer {
         tTerr: { value: this.terrTex },
         tRing: { value: this.ringTex },
         tRev: { value: this.revTex },
+        tSuit: { value: this.suitTex },
+        uSuitK: { value: 0 },
         uRevK: { value: 0 },
         uTerrK: { value: 0 },
         uInternalK: { value: 0 },
@@ -192,6 +213,7 @@ class TerritoryLayer implements RenderLayer {
   // ------------------------------------------------------------------ data
 
   private ingest(snap: SimSnapshot): void {
+    this.yearAS = snap.yearAS;
     if (snap.cityTerritory && snap.cityTerritory !== this.plane && snap.cityTerritory.length === SIM_CELLS) {
       this.plane = snap.cityTerritory;
       this.planeSerial++;
@@ -288,6 +310,47 @@ class TerritoryLayer implements RenderLayer {
       }
     }
     this.terrTex.needsUpdate = true;
+  }
+
+  /**
+   * tSuit: where the selected colonist may found and how good the land is. R class (0 none,
+   * 1 red: water's edge excluded — ice, Ermo, a Rascunho's guard or another realm's town land;
+   * 2 yellow: the land keeps fewer than the colony's 1,000 people; 3 green), G quality 0…255
+   * (aldeia capacity / 2,000). The 100 km discs round towns come from tRing in the shader.
+   */
+  private buildSuit(player: number): void {
+    const d = this.suitData;
+    d.fill(0);
+    const st = this.ctx.sim.static;
+    const lfm = st?.landFood;
+    const nf = st?.noFound;
+    if (!lfm || lfm.length !== SIM_CELLS) {
+      this.suitTex.needsUpdate = true;
+      return;
+    }
+    const plane = this.plane;
+    const pol = this.polOfTown;
+    const perCode = aldeiaCapOf(29, this.yearAS); // capacity per food3 unit (code 29 = food3 1)
+    for (let c = 0; c < SIM_CELLS; c++) {
+      const lf = lfm[c];
+      const i = c * 4;
+      let cls: number;
+      let q = 0;
+      if (lf === 0 || (nf && nf[c])) cls = 1;
+      else {
+        const id = plane ? plane[c] : 0;
+        const owner = id ? pol.get(id) : undefined;
+        if (owner !== undefined && owner !== player) cls = 1;
+        else {
+          const cap = ((lf - 1) / 28) * perCode;
+          cls = cap >= COLONY_PEOPLE ? 3 : 2;
+          q = Math.min(255, Math.round((cap / 2000) * 255));
+        }
+      }
+      d[i] = cls;
+      d[i + 1] = q;
+    }
+    this.suitTex.needsUpdate = true;
   }
 
   /** tRev: revolt % and flags of the town owning every cell (Revolta map mode). */
@@ -403,6 +466,8 @@ class TerritoryLayer implements RenderLayer {
     const terrTarget = area || previewOn ? 1 : 0;
     const internalTarget = player && sim.mapMode === "reinos" && f.view.widthKm < INTERNAL_MAX_WIDTH_KM ? 1 - Math.max(0, (f.view.widthKm - INTERNAL_MAX_WIDTH_KM * 0.6) / (INTERNAL_MAX_WIDTH_KM * 0.4)) : 0;
     const ringsTarget = col && !area ? 1 : 0;
+    const suitTarget = ringsTarget && this.ctx.sim.static?.landFood ? 1 : 0;
+    this.kSuit = ease(this.kSuit, suitTarget, 4);
     const focusTarget = area || col ? 1 : 0;
     this.kTerr = ease(this.kTerr, terrTarget, 4);
     this.kInternal = ease(this.kInternal, internalTarget, 3);
@@ -436,6 +501,26 @@ class TerritoryLayer implements RenderLayer {
         k[1] = this.revSerial;
         this.sinceRev = 0;
         this.buildRev();
+      }
+    }
+    this.sinceSuit += f.dt;
+    if (suitTarget || this.kSuit > 0) {
+      const st = this.ctx.sim.static;
+      if (st !== this.suitStatic) {
+        this.suitStatic = st;
+        this.suitStaticSerial++;
+      }
+      const k = this.suitKey;
+      const decade = Math.floor(this.yearAS / 10);
+      const stale = k[0] !== this.planeSerial || k[1] !== player || k[2] !== this.townSerial || k[3] !== decade || k[4] !== this.suitStaticSerial;
+      if (stale && (this.sinceSuit > 0.5 || k[4] !== this.suitStaticSerial)) {
+        k[0] = this.planeSerial;
+        k[1] = player;
+        k[2] = this.townSerial;
+        k[3] = decade;
+        k[4] = this.suitStaticSerial;
+        this.sinceSuit = 0;
+        this.buildSuit(player);
       }
     }
     if ((ringsTarget || this.kRings > 0) && this.builtRingSerial !== this.townSerial) {
@@ -480,7 +565,8 @@ class TerritoryLayer implements RenderLayer {
     u.uInternalK.value = this.kInternal;
     u.uRingsK.value = this.kRings;
     u.uRevK.value = this.kRev;
-    this.mesh.visible = this.kTerr > 0 || this.kInternal > 0 || this.kRings > 0 || this.kFocus > 0 || this.kRev > 0;
+    u.uSuitK.value = this.kSuit;
+    this.mesh.visible = this.kTerr > 0 || this.kInternal > 0 || this.kRings > 0 || this.kFocus > 0 || this.kRev > 0 || this.kSuit > 0;
 
     this.updateHint(f, col, player);
   }
@@ -488,7 +574,7 @@ class TerritoryLayer implements RenderLayer {
   // ------------------------------------------------------------------ cursor hint
 
   /** May the player found where the cursor is? Mirrors the sim's rules (the sim decides). */
-  private hintAt(lon: number, lat: number, player: number, f: FrameInfo): { ok: boolean; text: string } {
+  private hintAt(lon: number, lat: number, player: number, f: FrameInfo): { ok: boolean; text: string; poor?: boolean } {
     const ground = this.ctx.assets.groundKmAt(lon, lat, f.view.widthKm, f.uniforms.uSeabedScale.value);
     if (!(ground > 0) || lat > 79 || lat < -57) return { ok: false, text: FOUND_REFUSAL_TEXT.land };
     const c = simCellOf(lon, lat);
@@ -529,6 +615,13 @@ class TerritoryLayer implements RenderLayer {
       if (!this.depLive[i] || Math.abs(this.depLat[i] - lat) > 0.2) continue;
       if (kmBetween(lon, lat, this.depLon[i], this.depLat[i]) < NODE_CLEAR_KM) return { ok: false, text: FOUND_REFUSAL_TEXT.onNode };
     }
+    const lf = st?.landFood ? st.landFood[c] : 0;
+    if (lf > 0) {
+      const cap = Math.round(aldeiaCapOf(lf, this.yearAS) / 50) * 50;
+      if (cap < COLONY_PEOPLE)
+        return { ok: true, poor: true, text: `Terra pobre: dá para fundar, mas a terra em volta sustenta só ~${cap.toLocaleString("pt-BR")} pessoas; a aldeia de 1.000 encolhe até lá, a menos que as fazendas dela a alimentem.` };
+      return { ok: true, text: `Boa terra: a terra em volta sustenta ~${cap.toLocaleString("pt-BR")} pessoas. Leve os colonos até aqui e aperte Colonizar.` };
+    }
     return { ok: true, text: "Aqui se pode fundar uma cidade: leve os colonos até aqui e aperte Colonizar." };
   }
 
@@ -564,12 +657,13 @@ class TerritoryLayer implements RenderLayer {
     const r = this.hintAt(this.ll.lon, this.ll.lat, player, f);
     const el = this.ensureHint(cv);
     if (!el) return;
-    const text = (r.ok ? "◈ " : "✕ ") + r.text;
+    const text = (r.ok ? (r.poor ? "◇ " : "◈ ") : "✕ ") + r.text;
     if (text !== this.hintText) {
       this.hintText = text;
       el.textContent = text;
-      el.style.borderColor = r.ok ? "rgba(244, 199, 122, 0.75)" : "rgba(214, 74, 46, 0.8)";
-      el.style.color = r.ok ? "#f6e2b4" : "#ffc9b8";
+      // the founding wash's own colours: green good land, amber poor land, red no
+      el.style.borderColor = !r.ok ? "rgba(214, 74, 46, 0.8)" : r.poor ? "rgba(236, 184, 52, 0.85)" : "rgba(98, 190, 92, 0.85)";
+      el.style.color = !r.ok ? "#ffc9b8" : r.poor ? "#ffe7a6" : "#d9f5c8";
     }
     const pr = cv.parentElement?.getBoundingClientRect();
     el.style.transform = `translate(${Math.round(this.mouseX - (pr?.left ?? 0) + 18)}px, ${Math.round(this.mouseY - (pr?.top ?? 0) + 20)}px)`;
