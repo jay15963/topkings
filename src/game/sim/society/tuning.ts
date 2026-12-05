@@ -330,6 +330,10 @@ export const MINGUANTE_FADE_PER_MONTH = 0.025;
 
 // ---- Rascunhos ----
 export const RASCUNHO_BLOCK_KM = 260;
+/** Banks of a river of this level or more (cell + 8 neighbours) stay outside the guard... */
+export const RASCUNHO_BANK_RIVER = 6;
+/** ...beyond this distance from the Rascunho (user report 2026-12-04). */
+export const RASCUNHO_BANK_KM = 120;
 
 // ---- Povos que chegam (GDD §4, decision 2026-11-29) ----
 /** No new peoples arrive at or after this a.S. year (the Silêncio is Year 0). */

@@ -18,7 +18,7 @@ import { unproject } from "../core/projection";
 import { REVOLT_FLAG, type CityRevoltBlock } from "../../sim/society/revolt";
 import { SETTLEMENT_FLAG, SIM_CELLS, SIM_H, SIM_W, simCellOf, simLatOf, simLonOf, type SimSnapshot } from "../../sim/types";
 import type { ArmyInfo } from "../../sim/crownTypes";
-import { CITY_MIN_KM, CITY_SAFE_KM, FOUND_REFUSAL_TEXT, NODE_CLEAR_KM } from "../../sim/society/territory";
+import { CITY_MIN_KM, CITY_SAFE_KM, FOUND_REFUSAL_TEXT, NODE_CLEAR_KM, foundRefusalText } from "../../sim/society/territory";
 import { getCityArea, getFoundOverlay, overlaySerial } from "./store";
 import { TERR_FRAG, TERR_VERT } from "./shaders";
 
@@ -492,6 +492,22 @@ class TerritoryLayer implements RenderLayer {
     const ground = this.ctx.assets.groundKmAt(lon, lat, f.view.widthKm, f.uniforms.uSeabedScale.value);
     if (!(ground > 0) || lat > 79 || lat < -57) return { ok: false, text: FOUND_REFUSAL_TEXT.land };
     const c = simCellOf(lon, lat);
+    // Ermo / Rascunho guard: the sim's own no-found mask (SimStatic.noFound), same order as its check.
+    const st = this.ctx.sim.static;
+    const nf = st?.noFound ? st.noFound[c] : 0;
+    if (nf === 1) return { ok: false, text: FOUND_REFUSAL_TEXT.ermo };
+    if (nf === 2) {
+      let nearName = "";
+      let nearKm = Infinity;
+      for (const r of st?.rascunhos ?? []) {
+        const km = kmBetween(lon, lat, r.lon, r.lat);
+        if (km < nearKm) {
+          nearKm = km;
+          nearName = r.name;
+        }
+      }
+      return { ok: false, text: foundRefusalText({ ok: false, reason: "rascunho", nearId: 0, nearName, nearKm, nodeIndex: -1 }) };
+    }
     const id = this.plane ? this.plane[c] : 0;
     const owner = id ? this.polOfTown.get(id) : undefined;
     if (owner !== undefined && owner !== player) return { ok: false, text: FOUND_REFUSAL_TEXT.foreign };

@@ -360,7 +360,9 @@ function deriveGrid(b: BaseChannels, veios: VeioJson, nascentesJson: NascenteJso
       else if ((kp === 1 || kp === 2) && x >= lonCol(-78) && x <= lonCol(-46) && lat >= -14 && lat <= 5 && e < 500) er = 1;
       else if ((kp === 1 || kp === 2) && x >= lonCol(10) && x <= lonCol(30) && lat >= -6 && lat <= 5) er = 2;
       else if ((kp === 23 || kp === 24 || kp === 27 || kp === 28) && x >= lonCol(60) && x <= lonCol(140) && lat >= 55 && lat <= 68) er = 3;
-      else if (kp === 4 && x >= lonCol(-12) && x <= lonCol(32) && lat >= 16 && lat <= 29) er = 4;
+      // The desert Ermo spares a 2-cell band (Chebyshev) along rivers of level 4+: the sim raster
+      // runs 1-2 cells off the drawn (smoothed) river, and its banks must stay foundable.
+      else if (kp === 4 && x >= lonCol(-12) && x <= lonCol(32) && lat >= 16 && lat <= 29 && !riverWithin(river, c, 2, 4)) er = 4;
       ermo[c] = er;
     }
   }
@@ -409,4 +411,16 @@ export function cellDistKm(cellKmX: Float32Array, a: number, b: number): number 
   const ex = dx * kx;
   const ey = dy * SIM_CELL_KM_Y;
   return Math.sqrt(ex * ex + ey * ey);
+}
+
+/** True when cell `c` or a cell within `r` cells of it (Chebyshev, x wraps) carries a river of level >= `minLevel`. */
+export function riverWithin(river: Uint8Array, c: number, r: number, minLevel: number): boolean {
+  const x = c % SIM_W;
+  const y = (c - x) / SIM_W;
+  for (let dy = -r; dy <= r; dy++) {
+    const yy = y + dy;
+    if (yy < 0 || yy >= SIM_H) continue;
+    for (let dx = -r; dx <= r; dx++) if (river[yy * SIM_W + ((x + dx + SIM_W) % SIM_W)] >= minLevel) return true;
+  }
+  return false;
 }

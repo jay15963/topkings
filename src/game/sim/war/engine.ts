@@ -83,7 +83,7 @@ import {
   type WarAlert,
   type WarContext,
 } from "../types";
-import { foundRefusalText } from "../society/territory";
+import { foundRefusalText, type FoundRefusal } from "../society/territory";
 import type { WarBridge } from "../society/bridge";
 import type { Polity } from "../society/model";
 import { GraphReader, GraphWriter } from "../society/codec";
@@ -557,6 +557,16 @@ export interface WarLumeHooks {
 const DETOUR_MAX_WORK = 250_000;
 /** Largest pocket the detour's fail-fast flood explores from each end (cells). */
 const DETOUR_POCKET = 24_000;
+
+/** Founding refusal (society/territory.ts) → order rejection reason. */
+const FOUND_REJECT: Record<FoundRefusal, OrderRejectReason> = {
+  land: "foundLand",
+  ermo: "foundErmo",
+  rascunho: "foundRascunho",
+  foreign: "foundForeign",
+  nearCity: "foundNearCity",
+  onNode: "foundOnNode",
+};
 
 export class WarEngine {
   readonly ctx: WarContext;
@@ -2996,7 +3006,10 @@ export class WarEngine {
     const g = this.ctx.world.grid;
     const c = simCellOf(wrapLon(toLon), toLat);
     if (!g.playable[c]) return { ok: false, reason: g.land[c] < 128 ? "openSea" : "unreachable" };
-    if (g.ermo[c]) return { ok: false, reason: "blockedByRascunho" };
+    // Ermo / Rascunho guard: the society's own founding verdict (same mask the Colonizar check uses).
+    const chk = b.checkFound?.(polity, wrapLon(toLon), toLat);
+    if (chk && (chk.reason === "ermo" || chk.reason === "rascunho")) return { ok: false, reason: FOUND_REJECT[chk.reason] };
+    if (!chk && g.ermo[c]) return { ok: false, reason: "foundErmo" };
     const s = this.spawn(1, polity, COLONIST_MEN, st.cell, st.lon, st.lat, day, sid, 1, colonistsName(b.shortName(polity) || "Sem-Nome"), 0);
     if (s < 0) return { ok: false, reason: "limit" };
     const why = this.requestMove(s, toLon, toLat, day);
@@ -3030,7 +3043,7 @@ export class WarEngine {
     if (sid) return { sid, reason: "invalid", text: "" };
     const chk = b.checkFound?.(pol, S.lon[s], S.lat[s]);
     const r = chk?.reason ?? "land";
-    const reason: OrderRejectReason = r === "nearCity" ? "foundNearCity" : r === "onNode" ? "foundOnNode" : r === "foreign" ? "foundForeign" : "foundLand";
+    const reason = FOUND_REJECT[r];
     const text = chk ? foundRefusalText(chk) || ORDER_REJECT_TEXT[reason] : ORDER_REJECT_TEXT[reason];
     return { sid: 0, reason, text };
   }

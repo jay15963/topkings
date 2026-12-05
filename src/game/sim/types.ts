@@ -1010,6 +1010,8 @@ export interface SimStatic {
   startDay: number;
   /** The candidate bands for "Escolha um bando para acompanhar" ("Escolher por mim" = first, most fertile). */
   followCandidates: { polityId: PolityId; lon: number; lat: number; name: string; fertility: number }[];
+  /** No-found cells (SocietyTerritoryApi.noFoundMask): 0 open, 1 Ermo, 2 a Rascunho's guard; null without a territory API. */
+  noFound?: Uint8Array | null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1213,6 +1215,8 @@ export interface SocietyTerritoryApi {
   /** The founding rules only (cheap): allowed + reason. */
   check(polity: PolityId, lon: number, lat: number): import("./society/territory").FoundCheck;
   cityArea(id: SettlementId): import("./society/territory").CityAreaView | null;
+  /** No-found cells (SIM_CELLS copy): 0 open, 1 Ermo, 2 a Rascunho's guard. */
+  noFoundMask(): Uint8Array;
 }
 
 /** What sim-world gives sim-society. */

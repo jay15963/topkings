@@ -705,6 +705,8 @@ export function createSocietyCodec(e: SocietyEngine): StateCodec & { saveSlices(
         if (ArrayBuffer.isView(cur) && ArrayBuffer.isView(v) && (cur as Typed).length === (v as Typed).length) (cur as Typed).set(v as Typed);
         else self[k] = v;
       }
+      // The no-found mask is not saved: rebuild it from the LOADED Rascunhos (same as init for the same state).
+      e.rebuildBlocked();
     },
   };
 }

@@ -139,3 +139,13 @@ Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval,
   - Os conjuntos de "quem conhece quem" não entram no checksum anual (foi por isso que a divergência do bot passou despercebida); somar isso mudaria todos os checksums.
   - O clique na região da feira só abre o cartão no modo de mapa **Feiras** (nos outros modos o clique em terra própria abre o cartão do reino). A tendência da feira só começa a contar quando o jogo abre (o sim manda histórico só do reino inteiro).
   - Feira estrangeira: só o mercado (oferta/demanda), sem produção/consumo.
+
+## 2026-12-04 (noite) — Fundar na margem de rio
+
+- **Feito:** no Ermo do deserto, a faixa de 2 células de um rio (nível 4+) deixa de ser Ermo (o rio da simulação corre 1–2 células fora do desenhado); a guarda de 260 km dos Rascunhos não cobre a margem de grande rio (nível 6+, 2 células) a mais de 120 km; recusa separada em água/gelo, Ermo e guarda (com nome e distância), já na ordem de Mover; a dica do cursor usa a mesma máscara da simulação (enviada uma vez ao abrir o mundo); a máscara se refaz dos Rascunhos do save ao carregar.
+- **Verificação:** 300 anos `--crown bot --verify`: DETERMINISM e REPLAY OK (37 reinos); save/resume estrito OK; 12 seeds sondadas na margem do Nilo 24–31°N sem recusa.
+- **Aberto:**
+  - Lago Nasser (22,6–23,9°N): o raster do sim não tem rio nem lago ali, então a margem oeste do lago desenhado ainda é Ermo.
+  - As zonas vermelhas de "não fundar" não desenham Ermo nem guarda (só a dica do cursor sabe); precisaria de outro canal no shader.
+  - Os Rascunhos do Saara mudam de lugar em mundos novos (o Ermo encolheu 106 células); saves antigos mantêm os seus.
+  - `blockedByRascunho` ficou sem uso.

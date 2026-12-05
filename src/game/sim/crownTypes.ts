@@ -708,7 +708,9 @@ export type OrderRejectReason =
   | "foundNearCity"
   | "foundOnNode"
   | "foundForeign"
-  | "foundLand";
+  | "foundLand"
+  | "foundErmo"
+  | "foundRascunho";
 
 /** pt-BR text for each rejection (UI shows it as a small ink note under the order bar). */
 export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
@@ -753,10 +755,13 @@ export const ORDER_REJECT_TEXT: Record<OrderRejectReason, string> = {
   routeLimit: "Limite de 12 Rotas da Coroa alcançado: cancele uma para criar outra.",
   targetBand: "Bandos nômades não fazem diplomacia: só reinos assentados (com aldeia ou cidade).",
   selfBand: "Seu povo ainda é um bando nômade: assente uma aldeia para fazer diplomacia.",
+  // The founding refusals (society/territory.ts FOUND_REFUSAL_TEXT reads these: no import back, types ↔ territory cycle).
   foundNearCity: "Perto demais de outra cidade (menos de 100 km).",
   foundOnNode: "Em cima de uma jazida: funde um pouco mais longe.",
   foundForeign: "Terra de outro reino: só se funda em terra livre ou do próprio reino.",
-  foundLand: "Essa terra não comporta uma cidade (água, gelo ou a guarda de um Rascunho).",
+  foundLand: "Essa terra não comporta uma cidade: é água ou gelo.",
+  foundErmo: "Terra de um Ermo: a selva, a taiga ou o deserto bravo não sustentam cidade. No deserto, a faixa de uns 70 km ao longo de um rio fica fora do Ermo.",
+  foundRascunho: "Guarda de um Rascunho (260 km): ninguém funda cidade perto dele. Só a margem de um grande rio, a mais de 120 km dele, fica fora da guarda.",
 };
 
 export interface OrderResult {

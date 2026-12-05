@@ -63,6 +63,7 @@ import { applyChanges, createRootLanguage, ethnicForms, personName, rootSeedFor,
 import type { Culture, LineageStats, NascenteRec, Nume, Polity, Settlement } from "./model";
 import { acceptableRoot, colonyRoot, composeName, countPt, deName, fitTitle, joinPt, plural, popPt, porName, vb, withArticle, yearPhrase, type ComposedName, type NameStyle } from "./naming";
 import * as T from "./tuning";
+import { riverWithin } from "../world/grid";
 import { PUSH, REVOLT_FLAG, REVOLT_LABEL, REVOLT_TERM, REVOLT_TERMS, type CityRevoltBlock, type PushCause, type RevoltFactor, type RevoltHooks, type RevoltView, type RisingRec } from "./revolt";
 
 const DAYS_PER_YEAR = 365;
@@ -245,6 +246,14 @@ export class SocietyEngine {
       cityOf: this.cityOf,
       occ: this.occ,
       blocked: this.blocked,
+      rascunhoNear: (lon, lat) => {
+        let best: { name: string; km: number } | null = null;
+        for (const r of this.rascunhos) {
+          const km = kmBetween(lon, lat, r.lon, r.lat);
+          if (!best || km < best.km) best = { name: r.name, km };
+        }
+        return best;
+      },
       settlement: (id) => this.liveSettlement(id),
       polity: (id) => this.livePolity(id),
       changed: (n) => {
@@ -270,7 +279,7 @@ export class SocietyEngine {
     this.precomputeGrids();
     this.initNascentes();
     this.initErmos();
-    for (const r of this.rascunhos) this.blockAround(r.lon, r.lat, T.RASCUNHO_BLOCK_KM);
+    this.rebuildBlocked();
     if (!this.playable.length) return; // empty grid (stub world): nothing to seed
     const rng = this.rngFor("seed");
     const dens = this.density;
@@ -485,7 +494,6 @@ export class SocietyEngine {
     const list: number[] = [];
     for (let c = 0; c < SIM_CELLS; c++) {
       if (g.playable[c]) list.push(c);
-      if (g.ermo[c]) this.blocked[c] = 1;
     }
     this.playable = Int32Array.from(list);
     const df = computeDensityFields(g);
@@ -509,7 +517,28 @@ export class SocietyEngine {
     }
   }
 
+  /**
+   * No-found cells: every Ermo cell plus each Rascunho's guard. Rebuilt from the current Rascunho
+   * list (init, and after a save load, whose Rascunhos replace the freshly placed ones), so both
+   * paths give the same mask for the same state.
+   */
+  rebuildBlocked(): void {
+    const g = this.world.grid;
+    this.blocked.fill(0);
+    for (let c = 0; c < SIM_CELLS; c++) if (g.ermo[c]) this.blocked[c] = 1;
+    for (const r of this.rascunhos) this.blockAround(r.lon, r.lat, T.RASCUNHO_BLOCK_KM);
+  }
+
+  /** Copy of the no-found mask for the client hint: 0 open, 1 Ermo, 2 a Rascunho's guard. */
+  noFoundMask(): Uint8Array {
+    const g = this.world.grid;
+    const out = new Uint8Array(SIM_CELLS);
+    for (let c = 0; c < SIM_CELLS; c++) if (this.blocked[c]) out[c] = g.ermo[c] ? 1 : 2;
+    return out;
+  }
+
   private blockAround(lon: number, lat: number, km: number): void {
+    const g = this.world.grid;
     const rCells = Math.ceil(km / 39) + 1;
     const c0 = simCellOf(lon, lat);
     const x0 = c0 % SIM_W;
@@ -519,7 +548,11 @@ export class SocietyEngine {
       if (y < 0 || y >= SIM_H) continue;
       for (let dx = -rCells * 3; dx <= rCells * 3; dx++) {
         const c = y * SIM_W + ((x0 + dx + SIM_W * 4) % SIM_W);
-        if (kmBetween(lon, lat, simLonOf(c), simLatOf(c)) <= km) this.blocked[c] = 1;
+        const d = kmBetween(lon, lat, simLonOf(c), simLatOf(c));
+        if (d > km) continue;
+        // Banks of great rivers (level 6+, within 2 cells: the raster runs 1-2 cells off the drawn river) stay open beyond RASCUNHO_BANK_KM.
+        if (d > T.RASCUNHO_BANK_KM && riverWithin(g.river, c, 2, T.RASCUNHO_BANK_RIVER)) continue;
+        this.blocked[c] = 1;
       }
     }
   }

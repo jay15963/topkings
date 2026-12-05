@@ -19,6 +19,7 @@
  */
 import { SIM_CELLS, SIM_H, SIM_W, simCellOf, simLatOf, simLonOf, type InfluenceField, type SimGrid } from "../types";
 import type { Polity, Settlement } from "./model";
+import { ORDER_REJECT_TEXT } from "../crownTypes";
 import { kmBetween, offsetKm } from "./dmath";
 
 /** No new town within this distance of another (GDD §6f). */
@@ -41,20 +42,23 @@ export function territoryKm(pop: number): number {
   return r <= 0 ? 0 : r > TERRITORY_MAX_KM ? TERRITORY_MAX_KM : r;
 }
 
-export type FoundRefusal = "land" | "foreign" | "nearCity" | "onNode";
+export type FoundRefusal = "land" | "ermo" | "rascunho" | "foreign" | "nearCity" | "onNode";
 
 /** pt-BR reason for each refusal (alerts, tooltips). */
 export const FOUND_REFUSAL_TEXT: Record<FoundRefusal, string> = {
-  land: "Essa terra não comporta uma cidade (água, gelo ou a guarda de um Rascunho).",
-  foreign: "Terra de outro reino: só se funda em terra livre ou do próprio reino.",
-  nearCity: "Perto demais de outra cidade (menos de 100 km).",
-  onNode: "Em cima de uma jazida: funde um pouco mais longe.",
+  land: ORDER_REJECT_TEXT.foundLand,
+  ermo: ORDER_REJECT_TEXT.foundErmo,
+  rascunho: ORDER_REJECT_TEXT.foundRascunho,
+  foreign: ORDER_REJECT_TEXT.foundForeign,
+  nearCity: ORDER_REJECT_TEXT.foundNearCity,
+  onNode: ORDER_REJECT_TEXT.foundOnNode,
 };
 
 /** pt-BR text of a refusal ("" when allowed); names the town that is too close. */
 export function foundRefusalText(chk: FoundCheck): string {
   if (!chk.reason) return "";
   if (chk.reason === "nearCity" && chk.nearName) return `Perto demais de ${chk.nearName} (${Math.round(chk.nearKm)} km; o mínimo entre cidades é 100 km).`;
+  if (chk.reason === "rascunho" && chk.nearName) return `Guarda de ${chk.nearName} (${Math.round(chk.nearKm)} km daqui): ninguém funda cidade perto de um Rascunho. Só a margem de um grande rio, a mais de 120 km dele, fica fora da guarda.`;
   return FOUND_REFUSAL_TEXT[chk.reason];
 }
 
@@ -84,6 +88,8 @@ export interface TerritoryHost {
   readonly cityOf: Int32Array;
   readonly occ: Int32Array;
   readonly blocked: Uint8Array;
+  /** Nearest Rascunho to a point (name, km), for the guard refusal; null when none. */
+  rascunhoNear?(lon: number, lat: number): { name: string; km: number } | null;
   settlement(id: number): Settlement | null;
   polity(id: number): Polity | null;
   /** `n` city-cell entries changed (snapshot revision + checksum). */
@@ -202,8 +208,20 @@ export class CityTerritory {
     const g = this.h.grid;
     const c = simCellOf(lon, lat);
     const res: FoundCheck = { ok: false, reason: null, nearId: 0, nearName: "", nearKm: 0, nodeIndex: -1 };
-    if (!g.playable[c] || this.h.blocked[c] || g.land[c] < 140) {
+    if (!g.playable[c] || g.land[c] < 140) {
       res.reason = "land";
+      return res;
+    }
+    if (this.h.blocked[c]) {
+      if (g.ermo[c]) res.reason = "ermo";
+      else {
+        res.reason = "rascunho";
+        const r = this.h.rascunhoNear?.(lon, lat);
+        if (r) {
+          res.nearName = r.name;
+          res.nearKm = r.km;
+        }
+      }
       return res;
     }
     const o = this.h.field.owner[c];
@@ -534,7 +552,7 @@ export class CityTerritory {
       safeKm: CITY_SAFE_KM,
       minKm: CITY_MIN_KM,
     };
-    if (chk.reason === "land" || chk.reason === "foreign") return res;
+    if (chk.reason === "land" || chk.reason === "ermo" || chk.reason === "rascunho" || chk.reason === "foreign") return res;
     const taken = new Map<number, number>();
     const cells = this.plan(polity, lon, lat, pop, taken);
     res.cells = cells;
