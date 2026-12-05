@@ -109,8 +109,11 @@ export interface CrownImpl extends CrownApi {
   /** Headless bot: the war AI plays the player's realm (orders queued, applied logged before the next day). */
   setBot(on: boolean): void;
   readonly bot: boolean;
-  /** Apply the bot's queued orders before `beforeDay` (Simulation, end of each day). */
-  flushBot(beforeDay: number): void;
+  /**
+   * Apply the bot's queued orders before `beforeDay` (Simulation, end of each day). `after` runs after
+   * each applied order (Simulation.afterOrder), exactly as the replay path does for the same order.
+   */
+  flushBot(beforeDay: number, after?: (order: Order) => void): void;
   /** Queue a bot order for the player's realm (logged when flushed). */
   submitBot(order: Order): void;
   /** A decision for the player appeared since the last call (exact halt; fixed pause). */
@@ -1326,11 +1329,14 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     get bot() {
       return bot;
     },
-    flushBot(beforeDay) {
+    flushBot(beforeDay, after) {
       if (!botQueue.length) return;
       const q = botQueue;
       botQueue = [];
-      for (const order of q) crown.submit({ seq: botSeq++, order }, beforeDay);
+      for (const order of q) {
+        crown.submit({ seq: botSeq++, order }, beforeDay);
+        after?.(order);
+      }
     },
     takeDecisionHalt() {
       const any = dip.decisionPending || dyn.decisionPending || div.decisionPending || events.decisionPending;

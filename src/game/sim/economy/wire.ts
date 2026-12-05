@@ -194,6 +194,8 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
       }
     },
   });
+  // A detailed town's own food keeps its people (society demography cap floor).
+  bridge?.setCapFed?.((sid, pop) => econ.fedCap(sid, pop));
   const revealBit = deposits.map((d) => ideaBit(d.revealIdea));
   const initReserve = deposits.map((d) => d.reserve);
   let depSentDay = -1e9;

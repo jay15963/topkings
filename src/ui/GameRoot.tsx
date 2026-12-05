@@ -16,9 +16,9 @@ import { SPEED_DAYS_PER_SECOND, type Speed } from "@/game/core/types";
 import { WorldRenderer } from "@/game/render/WorldRenderer";
 import { loadWorld, type WorldData } from "@/game/world/WorldData";
 import { OmenScheduler } from "@/game/demo/omens";
-import { arrivalSfx, noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
+import { arrivalSfx, isFollowedEvent, noticeForEvent, sfxForEvent, SfxGate, type FollowContext } from "@/game/demo/simEvents";
 import { SimClient, type SimClientOptions } from "@/game/sim/SimClient";
-import { ARMY_FLAG, BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, type ChronicleEvent, type SimSnapshot } from "@/game/sim/types";
+import { ARMY_FLAG, BIRTH_EVENT_TYPES, SILENCE_DAY, SIM_CELLS, SIM_H, SIM_W, simCellOf, type ChronicleEvent, type SimSnapshot } from "@/game/sim/types";
 import { MAX_LEAD_DAYS, MAX_LEAD_DAYS_CONTACT, MAX_LEAD_DAYS_FOCUS } from "@/game/sim/protocol";
 import { formatYear } from "@/game/time/calendar";
 import { installModalPause } from "./hud/modalPause";
@@ -80,6 +80,12 @@ const REVEAL_FULL_CELLS = 3000;
  * cloud sea just opened: Σ max(0, new − old)/255 weighted by cos(lat) (cells shrink toward the poles).
  * Only openings count — a follow change or leaving "Revelar o mundo" shrinks the mask silently.
  */
+/** Explored-mask value from which a place counts as seen (0 cloud … 255 clear; the rim fades). */
+const SEEN_MIN = 64;
+
+/** World-wide events (sky, era, Lume): announced wherever they are placed. */
+const GLOBAL_EVENT_TYPES: ReadonlySet<string> = new Set(["lacuna", "minguante", "silence", "elipse", "seculoCalado", "eraOmen", "oracleSilenced", "saara"]);
+
 class RevealMeter {
   private prev: Uint8Array | null = null;
   private pending = 0;
@@ -88,6 +94,19 @@ class RevealMeter {
 
   constructor() {
     for (let y = 0; y < SIM_H; y++) this.rowW[y] = Math.cos((((y + 0.5) / SIM_H) * 2 - 1) * (Math.PI / 2));
+  }
+
+  /**
+   * True when the followed lineage can see lon/lat (explored, not under the cloud sea). Before any
+   * mask arrives (no follow, spectator) everything counts as seen.
+   */
+  seenAt(lon: number, lat: number): boolean {
+    return !this.prev || this.prev[simCellOf(lon, lat)] >= SEEN_MIN;
+  }
+
+  /** True once a mask has arrived (a ruling player's events wait for it). */
+  get hasMask(): boolean {
+    return this.prev !== null;
   }
 
   /** Fold a new mask in (copied: the buffer goes back to the worker's pool). */
@@ -333,6 +352,8 @@ export default function GameRoot() {
     // GDD §6f: attached before the first snapshot so no settlement-name delta is missed.
     const revoltStore = attachRevolt(bus);
     const revealMeter = new RevealMeter();
+    // Polities the player's realm has met (SimSnapshot.known, sent when present; null = no filter).
+    let knownPolities: Set<number> | null = null;
     let silenceT = -1;
     // M2a: player realm (0 = M1 spectator mode), war intensity for the music, battle in progress.
     let crown = { player: 0, fighting: false, war: 0, contact: false };
@@ -397,6 +418,7 @@ export default function GameRoot() {
           const events = s.events;
           const transfers = s.transfers;
           if (s.fog) revealMeter.feed(s.fog);
+          if (Array.isArray(s.known)) knownPolities = new Set(s.known);
           renderer?.pushSimSnapshot(s);
           if (s.follow.polityId !== followPolity || s.follow.lineageId !== followLineage) {
             followPolity = s.follow.polityId;
@@ -418,19 +440,28 @@ export default function GameRoot() {
           rememberArrivalPeople(s.arrivals);
           for (const e of events) {
             capitalizePeopleNames(e);
+            // Nothing the player cannot see is announced (user request 2026-12-04): news from under
+            // the cloud sea that does not touch the followed lineage stays out of notices and sounds.
+            // Sky and era phenomena are seen by everyone; a realm the player has not met is not named.
+            const hidden =
+              !followCtx.lineage || GLOBAL_EVENT_TYPES.has(e.type) || isFollowedEvent(e, followCtx)
+                ? false
+                : !revealMeter.hasMask || !revealMeter.seenAt(e.place.lon, e.place.lat) || (knownPolities !== null && e.actors.some((a) => a > 0 && !knownPolities!.has(a)));
             bus.emit("chronicleEvent", e);
             if (recentEvents.push(e) > 2 * SAVE_CHRONICLE_MAX) recentEvents.splice(0, SAVE_CHRONICLE_MAX);
             if (BIRTH_EVENT_TYPES.includes(e.type)) bus.emit("civBorn", e);
             const m3x = m3SfxForEvent(e, followCtx.lineage);
             const sfx = m3x ? null : sfxForEvent(e, followCtx);
-            if (m3x) {
+            if (hidden) {
+              // Under the clouds: Crônica only, silent.
+            } else if (m3x) {
               if (sfxGate.allow(nowS, e, followCtx)) audio.playExtra(m3x);
             } else if (sfx && sfxGate.allow(nowS, e, followCtx)) audio.play(sfx);
             else if (!sfx) {
               const extra = arrivalSfx(e, followCtx);
               if (extra) audio.playExtra(extra);
             }
-            const n = noticeForEvent(e, followCtx);
+            const n = hidden ? null : noticeForEvent(e, followCtx);
             // The "Nasce um povo" ceremony already holds the clock (silent pause): its Chronicle
             // notice must not pause a second time when the player presses "Começar".
             if (n && e.type === "dynastyFounded") n.category = "distant";

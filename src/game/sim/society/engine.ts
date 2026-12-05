@@ -211,6 +211,8 @@ export class SocietyEngine {
   warTerms: ((polity: number, settlement: number, cell: number) => number) | null = null;
   /** City focus capacity multiplier (Crescer ×1.1), installed by the war module. */
   capFocus: ((settlement: number) => number) | null = null;
+  /** Economy floor for a town's capacity (detailed realms: the people its own food keeps). */
+  capFed: ((settlement: number, pop: number) => number) | null = null;
   // ---- GDD §6f Revolta ----
   /** Risings (levantes), creation order; resolved ones are pruned after RISING_KEEP_YEARS. */
   risings: RisingRec[] = [];
@@ -2276,6 +2278,11 @@ export class SocietyEngine {
         }
         // M2 city focus Crescer: capacity ×1.1 (GDD §6); the hook exists only once a dynasty rules.
         if (this.capFocus) capPop *= this.capFocus(s.id);
+        // A town fed by its own farms and celeiro is not starved by the poor land around its cell.
+        if (this.capFed && !s.mobile) {
+          const fed = this.capFed(s.id, s.pop);
+          if (fed > capPop) capPop = fed;
+        }
         s.cap = capPop;
         let pop = s.pop + r * s.pop * (1 - s.pop / capPop);
         if (pop > capPop) pop -= (pop - capPop) * T.FAMINE_SHRINK * 4;

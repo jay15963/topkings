@@ -436,6 +436,9 @@ export interface EconState {
   mark: Int32Array;
 }
 
+/** Goods that feed people (fedCap). */
+const FOOD_GOODS = [GOOD.grao, GOOD.peixe, GOOD.gado, GOOD.frutas, GOOD.pao];
+
 function allocState(cap: number, prev: EconState | null): EconState {
   const G = GOOD_COUNT;
   const L = MAX_LOTS;
@@ -2539,6 +2542,30 @@ export function createEconomy(parts: EconParts = {}) {
     noteBuildingDone(p: PolityId, b: number, level: number): void {
       if (level !== 1) return;
       if (b === buildingIdOf("porto") || b === buildingIdOf("mercado")) webTouch(p);
+    },
+    /**
+     * People a detailed town's own food keeps alive (society demography cap floor, user request
+     * 2026-12-04): a fed town of a detailed realm (no famine, at least a month of food in the celeiro,
+     * makes at least what it eats) holds its people even where the land around the cell is poor, and
+     * grows with what its farms make beyond what it eats (×1.5 at most). 0 = no say.
+     */
+    fedCap(sid: SettlementId, pop: number): number {
+      const slot = slotFor(sid);
+      // Only towns of detailed realms: tier-0 slots keep frozen last-month figures.
+      if (slot < 0 || !coreHook || (realms.get(st.pol[slot])?.tier ?? 0) < 1 || st.famine[slot] > 0) return 0;
+      const o = slot * GOOD_COUNT;
+      let made = 0;
+      let eaten = 0;
+      let held = 0;
+      for (const g of FOOD_GOODS) {
+        made += st.produced[o + g];
+        eaten += st.consumed[o + g];
+        held += st.stock[o + g];
+      }
+      if (eaten <= 0 || held < eaten) return 0;
+      // A town that eats more than it makes (fed by Feira imports) gets no floor: its land decides.
+      const r = made / eaten;
+      return r < 1 ? 0 : pop * (r > 1.5 ? 1.5 : r);
     },
     /**
      * Build-goods sourcing input for a crown order (construction.ts planSourcing): the realm's live towns

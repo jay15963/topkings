@@ -12,9 +12,10 @@ import { attachSimHud, fmtYear } from "../simHud";
 import { haptic } from "../hudStore";
 import { Donut, LineChart, Meter, PairBars, Sparkline, StackedArea, type Series } from "./charts";
 import GoodIcon from "./GoodIcon";
-import { BUILDINGS_UI, GOODS_UI, GROUP_ORDER, KIND_COLOR, KIND_LABEL, TAX_LEVEL_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
+import { BUILDINGS_UI, GOODS_UI, KIND_COLOR, KIND_LABEL, TAX_LEVEL_LABEL, fmtMoney, fmtNum, ideaLabel } from "./meta";
 import { LEDGER_TABS, type EconStore, type LedgerTab } from "./econStore";
 import { RangePicker } from "./Windows";
+import { StockTable, feiraTrend, goodSeries, sumTowns } from "./StockView";
 import styles from "./Economy.module.css";
 import { attachM5, SECTOR_EFFECT, SECTOR_LABEL, useM5, type BudgetSector } from "../diplo/m5View";
 import { Tip } from "../codex/Tip";
@@ -157,13 +158,6 @@ function monthLabel(store: EconStore) {
   return (i: number) => (h ? `${fmtYear(yearASFromDay(h.day[i]))} · mês ${Math.floor(h.day[i] / 30) % 12 + 1}` : "");
 }
 
-function goodSeries(arr: Float32Array | undefined, n: number, good: number): Float32Array {
-  const out = new Float32Array(n);
-  if (!arr) return out;
-  for (let i = 0; i < n; i++) out[i] = arr[i * GOOD_COUNT + good];
-  return out;
-}
-
 function Card({ title, children, wide, tall, first }: { title: string; children: React.ReactNode; wide?: boolean; tall?: boolean; first?: boolean }) {
   return (
     <div className={styles.card} data-wide={wide} data-tall={tall} data-first={first}>
@@ -261,52 +255,50 @@ function Kpi({ label, value, spark, color, meter }: { label: string; value: stri
 // ------------------------------------------------------------------ II. Estoque
 
 function Stock({ store, s }: { store: EconStore; s: EconSnapshot }) {
+  // Scope: 0 = the whole realm, > 0 = one town (settlement id), < 0 = one Feira (−(id + 1)).
   const [scope, setScope] = useState(0);
-  const city = store.cities.find((c) => c.settlementId === scope);
-  const stock = city ? city.stock : s.stock;
-  const prod = city ? city.produced : s.produced;
-  const cons = city ? city.consumed : s.consumed;
+  const feiras = ownFeiras(s, store.teia).filter((f) => store.feiraTowns(f.id).length > 0);
+  const feiraId = scope < 0 ? -scope - 1 : -1;
+  const feira = feiraId >= 0 ? feiras.find((f) => f.id === feiraId) : undefined;
+  const city = scope > 0 ? store.cities.find((c) => c.settlementId === scope) : undefined;
+  const sum = feira ? sumTowns(store.feiraTowns(feira.id)) : null;
+  const stock = sum ? sum.stock : city ? city.stock : s.stock;
+  const prod = sum ? sum.prod : city ? city.produced : s.produced;
+  const cons = sum ? sum.cons : city ? city.consumed : s.consumed;
   const h = store.history;
   const n = h?.n ?? 0;
+  const samples = feira ? store.feiraHist.get(feira.id) : undefined;
   return (
     <div>
       <div className={styles.toolbar}>
         <label>
           Mostrar:
-          <select value={scope} onChange={(e) => setScope(Number(e.target.value))}>
+          <select value={feira || city ? scope : 0} onChange={(e) => setScope(Number(e.target.value))}>
             <option value={0}>Reino inteiro</option>
-            {store.cities.map((c) => (
-              <option key={c.settlementId} value={c.settlementId}>{c.name}</option>
-            ))}
+            {feiras.length > 1 && (
+              <optgroup label="Feiras">
+                {feiras.map((f) => (
+                  <option key={`f${f.id}`} value={-(f.id + 1)}>{f.name}</option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Cidades">
+              {store.cities.map((c) => (
+                <option key={c.settlementId} value={c.settlementId}>{c.name}</option>
+              ))}
+            </optgroup>
           </select>
         </label>
-        <span className={styles.muted}>Unidades por mês. Tendência: estoque do reino em 10 anos.</span>
+        {feira && (
+          <button type="button" className={styles.reachBtn} onClick={() => store.openWindow({ kind: "feira", id: feira.id, view: "estoque" })}>
+            Abrir a {feira.name} ›
+          </button>
+        )}
+        <span className={styles.muted}>
+          Unidades por mês. Tendência: {feira ? `estoque da feira desde que o jogo abriu (${samples?.length ?? 0} ${(samples?.length ?? 0) === 1 ? "mês" : "meses"})` : "estoque do reino em 10 anos"}.
+        </span>
       </div>
-      <table className={`${styles.table} ${styles.stockTable}`}>
-        <thead>
-          <tr><th>Bem</th><th>Estoque</th><th>Produção</th><th>Consumo</th><th>Saldo</th><th>Meses</th><th>Tendência</th></tr>
-        </thead>
-        {GROUP_ORDER.map((grp) => (
-          <tbody key={grp}>
-            <tr className={styles.groupRow}><td colSpan={7}>{GOOD_GROUP_LABEL[grp]}</td></tr>
-            {GOODS_UI.filter((g) => g.group === grp).map((g) => {
-              const bal = prod[g.id] - cons[g.id];
-              const months = cons[g.id] > 0.01 ? stock[g.id] / cons[g.id] : Infinity;
-              return (
-                <tr key={g.id} className={styles.rowLink} onClick={() => { store.setGood(g.id); store.openWindow({ kind: "good", id: g.id }); }}>
-                  <td className={styles.goodCell}><GoodIcon good={g.id} />{g.name}</td>
-                  <td>{fmtNum(stock[g.id], stock[g.id] < 10 ? 1 : 0)}</td>
-                  <td>{fmtNum(prod[g.id], 1)}</td>
-                  <td>{fmtNum(cons[g.id], 1)}</td>
-                  <td className={bal >= 0 ? styles.good : styles.bad}>{bal >= 0 ? "+" : "−"}{fmtNum(Math.abs(bal), 1)}</td>
-                  <td className={months < 2 ? styles.bad : undefined}>{Number.isFinite(months) ? fmtNum(months, 1) : "∞"}</td>
-                  <td>{h && <Sparkline values={goodSeries(h.stock, n, g.id)} color={g.color === "#f0ead6" || g.color === "#e8e4da" ? "#8a7a5a" : g.color} />}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        ))}
-      </table>
+      <StockTable store={store} stock={stock} prod={prod} cons={cons} trend={(g) => (feira ? feiraTrend(samples, g) : h ? goodSeries(h.stock, n, g) : null)} />
     </div>
   );
 }

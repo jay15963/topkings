@@ -673,8 +673,10 @@ export class Simulation {
     }
     // M2a: decisions for the player (peace offer to answer, "Seguir o herdeiro?") are a fixed pause.
     if (this.crown.takeDecisionHalt() && this.crown.playerPolity) this.halt(d, 0);
-    // M2a: the headless bot's orders of today are applied (logged) before tomorrow, like a replay.
-    if (this.crown.bot) this.crown.flushBot(d + 1);
+    // M2a: the headless bot's orders of today are applied (logged) before tomorrow, like a replay: each
+    // one runs afterOrder like a replayed order (a bot-named house meets its neighbours, new towns get
+    // their economy slot), or the bot game and its replay drift apart in state the checksum does not see.
+    if (this.crown.bot) this.crown.flushBot(d + 1, (o) => this.afterOrder(o.kind));
     // M2b: deeds recorded by the war module during the day (and the bot's orders) reach the Chronicle today.
     this.drainLume(d);
     if (this.crown.playerPolity) this.daysSinceSnapshot++;

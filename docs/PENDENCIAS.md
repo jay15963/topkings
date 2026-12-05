@@ -128,3 +128,14 @@ Integração de 2026-12-02 (marinha, rotas marítimas, IA naval, economia naval,
 - **Feito:** medalhão de fila de unidades/navios ao lado da placa; painel **Obras** com progresso real e prazo; motivo da jazida vindo da própria simulação ("já é explorada por <cidade>", lista calculada na hora para cidade recém-fundada); geografia de cidade-estado sem punir costa reta; guarnição lida na hora (vale com o jogo pausado); fileira de avisos do tamanho da tela (19 a 1600 px, 4 no celular deitado).
 - **Verificação:** `--crown bot --verify` 300 anos: DETERMINISM e REPLAY OK; 41 reinos, 290 chefias; 102 levantes (65 esmagados, 37 vitoriosos); 0,61 ms/dia; economia 0,14 ms/dia (ainda falha, rede de Feiras).
 - **Aberto:** a causa exata do caso de Lupi (sal a 97 km "ao alcance" mas obra recusada) não foi reproduzida sem a tela; agora o cartão mostra o mesmo veredito da ordem, então não pode mais contradizer. O medalhão de fila só aparece para cidades suas; filas da IA não são mostradas. O painel Obras não mostra obras de artesãos e letrados (só lotes).
+
+## 2026-12-04 (tarde) — Avisos do que se vê, comida sustenta gente, cartão da feira
+
+- **Feito:** avisos e sons só do que o jogador vê (nuvens + povos conhecidos; fenômenos do céu e das eras para todos); piso de população pela comida da própria cidade em reinos detalhados (as aldeias iniciais de 1.200 em terra pobre não encolhem mais com celeiro cheio); clique na região de uma feira (modo Feiras) abre o cartão dela na página **Estoque**, com a mesma tabela do estoque nacional (componente único `StockTable`); ordens do bot de teste agora rodam `afterOrder` como no replay (o bot e o replay divergiam em quem conhece quem desde o dia 1, sem o checksum ver).
+- **Verificação:** `--crown bot --verify` 300 anos: DETERMINISM e REPLAY OK; 41 reinos, 283 chefias; 123 levantes; 0,57–0,63 ms/dia.
+- **Aberto:**
+  - As aldeias que já encolheram (≈950) voltam a crescer devagar (≈0,3–0,5% ao ano com sobra de comida); não há "devolução" da gente perdida.
+  - A Crônica ainda lista acontecimentos sob as nuvens (só avisos e sons foram filtrados).
+  - Os conjuntos de "quem conhece quem" não entram no checksum anual (foi por isso que a divergência do bot passou despercebida); somar isso mudaria todos os checksums.
+  - O clique na região da feira só abre o cartão no modo de mapa **Feiras** (nos outros modos o clique em terra própria abre o cartão do reino). A tendência da feira só começa a contar quando o jogo abre (o sim manda histórico só do reino inteiro).
+  - Feira estrangeira: só o mercado (oferta/demanda), sem produção/consumo.

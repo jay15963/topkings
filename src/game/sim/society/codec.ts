@@ -536,6 +536,7 @@ const SOCIETY_SKIP = new Set([
   "loreSeed",
   "warTerms",
   "capFocus",
+  "capFed",
   "density",
   "rugged",
   "food3",

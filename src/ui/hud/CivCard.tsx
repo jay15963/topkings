@@ -29,7 +29,7 @@ import { attachSimHud, fmtAge, fmtPeople, fmtYear, useSimState, useSimWorld } fr
 import { attachCrown, useCrownView } from "./crown/crownStore";
 import RealmSection, { RealmDock } from "./crown/RealmSection";
 import { attachEcon } from "./economy/econStore";
-import { CITY_TAP_MAX_KM, CITY_TAP_PX, mapTapBusy, nearestSettlement, routeRealmTap, teiaTap } from "./mapClick";
+import { CITY_TAP_MAX_KM, CITY_TAP_PX, feiraRegionTap, mapTapBusy, nearestSettlement, routeRealmTap, teiaTap } from "./mapClick";
 import styles from "./CivCard.module.css";
 
 export interface CivCardProps {
@@ -170,8 +170,10 @@ export default function CivCard({ bus, sim }: CivCardProps) {
             attachEcon(bus).openWindow({ kind: "feira", id: feira });
             return;
           }
-          // Spectator: the old charter, with the tapped settlement on its cartouche.
+          // Spectator in the Feiras mode: land with no town under it opens the Feira of that region.
           const sid = near ? r.hit.settlementId || nearestSettlement(store.settlements, lon, lat, CITY_TAP_PX * kmPerPx) : 0;
+          if (!sid && feiraRegionTap(bus, r.hit.lon, r.hit.lat)) return;
+          // Spectator: the old charter, with the tapped settlement on its cartouche.
           const live = sid ? readSettlement(sim.latest?.settlements, sid) : null;
           const c: CityView | null = sid
             ? {

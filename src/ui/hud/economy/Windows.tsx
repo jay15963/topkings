@@ -9,7 +9,9 @@
  *  - Building: the catalog's method comparison table (inputs, outputs, workers, tools, estimated
  *    profit per level at current Feira prices and wages), with the Idea locks; from a lot it can
  *    switch the method.
- *  - Feira: all 30 prices with trend, supply × demand scatter (balance diagonal) and the table.
+ *  - Feira: two pages — Estoque (the national stock table, summed over the towns of this Feira; a
+ *    foreign Feira shows its store with supply/demand when the sim sends it) and Mercado (all 30
+ *    prices with trend, supply × demand scatter with the balance diagonal, and the table).
  * Everything reads the EconStore and the sim catalog (src/game/sim/economy/catalog.ts).
  */
 import NavyHud from "../navy/NavyHud";
@@ -21,13 +23,14 @@ import { fmtYear } from "../simHud";
 import { LineChart, PairBars, Sparkline, type Series } from "./charts";
 import GoodIcon from "./GoodIcon";
 import { GOODS_UI, KIND_COLOR, KIND_LABEL, buildCostLabel, fmtMoney, fmtNum, ideaLabel } from "./meta";
-import { HISTORY_RANGES, type EconStore, type EconWindow } from "./econStore";
+import { HISTORY_RANGES, econSfx, type EconStore, type EconWindow, type FeiraPage } from "./econStore";
+import { StockTable, feiraTrend, sumTowns } from "./StockView";
 import styles from "./Economy.module.css";
 import { attachM5 } from "../diplo/m5View";
 import { attachSimHud } from "../simHud";
 import { Tip } from "../codex/Tip";
 import CountUp from "./CountUp";
-import type { FeiraView, TeiaNodeView } from "@/game/sim/economy/types";
+import type { CityEconView, FeiraView, TeiaNodeView } from "@/game/sim/economy/types";
 
 // ------------------------------------------------------------------ shared helpers
 
@@ -140,7 +143,7 @@ function EconFolios({ store }: { store: EconStore }) {
           </button>
           {w.kind === "good" && <GoodWindow store={store} s={s} g={w.id} />}
           {w.kind === "building" && <BuildingWindow store={store} s={s} w={w} />}
-          {w.kind === "feira" && <FeiraWindow store={store} s={s} id={w.id} />}
+          {w.kind === "feira" && <FeiraWindow store={store} s={s} id={w.id} view={w.view} />}
         </section>
       ))}
     </div>
@@ -432,15 +435,26 @@ export function realmShort(store: EconStore, polityId: number, me: number): stri
   return p?.shortName || p?.name || "reino";
 }
 
-function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: number }) {
+function FeiraWindow({ store, s, id, view }: { store: EconStore; s: EconSnapshot; id: number; view?: FeiraPage }) {
   const node = store.teia?.nodes.find((n) => n.id === id) ?? null;
   const exact = s.feiras.find((x) => x.id === id);
   const f = exact ?? (node ? undefined : s.feiras[0]);
   const [hover, setHover] = useState(-1);
+  const [page, setPage] = useState<FeiraPage>(view ?? "mercado");
   const capital = s.feiras[0]?.id === f?.id;
   // A Feira of the web we have no prices for (far away): the centrality folio only.
   if (!f && node) return <TeiaNodeFolio store={store} s={s} n={node} />;
   if (!f) return <p className={styles.muted}>Feira desfeita.</p>;
+  const own = f.polityId === s.polityId;
+  const towns = own ? store.feiraTowns(f.id) : [];
+  // Own Feira: its towns' celeiros; a foreign one: only the store the sim lets us see (prices band).
+  const hasStock = own ? towns.length > 0 : !!f.stock;
+  const shown: FeiraPage = page === "estoque" && hasStock ? "estoque" : "mercado";
+  const pick = (p: FeiraPage) => {
+    if (p === shown) return;
+    econSfx(store.bus, "rustle");
+    setPage(p);
+  };
   const maxV = Math.max(1, ...Array.from(f.supply), ...Array.from(f.demand));
   const L = (v: number) => Math.log10(1 + v) / Math.log10(1 + maxV);
   const totalS = f.supply.reduce((a, v, g) => a + v * f.price[g], 0);
@@ -450,7 +464,9 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
       <header className={styles.folioHead}>
         <span className={styles.feiraBadge} style={{ background: hex(f.color) }} />
         <div>
-          <span className={styles.ledgerKicker}>Feira · {f.members} cidades · {realmShort(store, f.polityId, s.polityId)}</span>
+          <span className={styles.ledgerKicker}>
+            <Tip term="feiras">Feira</Tip> · {own && towns.length ? towns.length : f.members} {(own && towns.length ? towns.length : f.members) === 1 ? "cidade" : "cidades"} · {realmShort(store, f.polityId, s.polityId)}
+          </span>
           <h2>{f.name}</h2>
           <span className={styles.muted}>oferta {fmtMoney(totalS)} · demanda {fmtMoney(totalD)} por mês em valor</span>
           <button
@@ -467,8 +483,106 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
             ✦ Ver na Teia
           </button>
         </div>
-        <RangePicker store={store} />
+        <nav className={`${styles.segmented} ${styles.feiraPages}`} role="group" aria-label="Página da feira">
+          <button
+            type="button"
+            aria-pressed={shown === "estoque"}
+            disabled={!hasStock}
+            title={hasStock ? "O estoque desta feira: os celeiros das suas cidades somados" : "O estoque desta feira estrangeira não chega até nós"}
+            onClick={() => pick("estoque")}
+          >
+            Estoque
+          </button>
+          <button type="button" aria-pressed={shown === "mercado"} onClick={() => pick("mercado")}>
+            Mercado
+          </button>
+        </nav>
+        {shown === "mercado" && <RangePicker store={store} />}
       </header>
+      {shown === "estoque" ? (
+        <FeiraStock store={store} f={f} own={own} towns={towns} />
+      ) : (
+        <FeiraMarket store={store} s={s} f={f} node={node} capital={capital} hover={hover} setHover={setHover} L={L} />
+      )}
+    </>
+  );
+}
+
+/** Page Estoque of the Feira card: the national stock table, for the towns of this Feira only. */
+function FeiraStock({ store, f, own, towns }: { store: EconStore; f: FeiraView; own: boolean; towns: CityEconView[] }) {
+  const sum = own ? sumTowns(towns) : null;
+  const samples = own ? store.feiraHist.get(f.id) : undefined;
+  const k = samples?.length ?? 0;
+  return (
+    <div className={`${styles.folioBody} ${styles.feiraPage}`} data-single>
+      <div className={styles.folioCol}>
+        {own && (
+          <>
+            <h4>Cidades desta feira</h4>
+            <div className={styles.chips}>
+              {towns.map((c) => (
+                <button
+                  type="button"
+                  key={c.settlementId}
+                  className={styles.chip}
+                  style={{ ["--k" as string]: hex(f.color) }}
+                  title={`Abrir ${c.name}`}
+                  onClick={() => {
+                    store.closeWindow();
+                    store.setCity(c.settlementId);
+                  }}
+                >
+                  {c.name} · {fmtNum(c.strataPop[0] + c.strataPop[1] + c.strataPop[2])}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <div className={styles.toolbar}>
+          {own ? (
+            <Tip text="O mesmo quadro do estoque do reino ([[livro-de-contas|Livro de Contas]] → Estoque), somando só os [[celeiro|celeiros]] das cidades desta [[feiras|feira]]. Obras usam primeiro esse estoque da mesma feira, sem frete: veja [[estoque-nacional]]. Clique num bem para abrir a janela dele.">
+              <span className={styles.muted}>
+                Unidades por mês, só desta feira. Tendência: desde que o jogo abriu ({k} {k === 1 ? "mês" : "meses"}).
+              </span>
+            </Tip>
+          ) : (
+            <Tip text="Feira estrangeira: vemos o que está no depósito dela e o que ofereceu e procurou no último mês, não os celeiros de cada cidade. Veja [[feiras]].">
+              <span className={styles.muted}>Feira estrangeira: depósito, oferta e demanda do último mês.</span>
+            </Tip>
+          )}
+        </div>
+        {sum ? (
+          <StockTable store={store} stock={sum.stock} prod={sum.prod} cons={sum.cons} trend={(g) => feiraTrend(samples, g)} />
+        ) : (
+          f.stock && <StockTable store={store} stock={f.stock} prod={f.supply} cons={f.demand} trend={() => null} prodLabel="Oferta" consLabel="Demanda" />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Page Mercado of the Feira card: centrality, supply × demand scatter and the 30 prices. */
+function FeiraMarket({
+  store,
+  s,
+  f,
+  node,
+  capital,
+  hover,
+  setHover,
+  L,
+}: {
+  store: EconStore;
+  s: EconSnapshot;
+  f: FeiraView;
+  node: TeiaNodeView | null;
+  capital: boolean;
+  hover: number;
+  setHover: (g: number) => void;
+  L: (v: number) => number;
+}) {
+  return (
+    <div className={`${styles.feiraPage} ${styles.feiraPageWrap}`}>
       <TeiaBlock store={store} s={s} f={f} node={node} />
       <div className={styles.folioBody}>
         <div className={styles.folioCol}>
@@ -550,7 +664,7 @@ function FeiraWindow({ store, s, id }: { store: EconStore; s: EconSnapshot; id: 
           </div>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

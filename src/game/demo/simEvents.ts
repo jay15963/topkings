@@ -35,6 +35,11 @@ function isOurs(e: ChronicleEvent, f: FollowContext): boolean {
   return f.lineage !== 0 && e.lineages.includes(f.lineage);
 }
 
+/** True when the event touches the followed lineage (always visible to the player). */
+export function isFollowedEvent(e: ChronicleEvent, f: FollowContext): boolean {
+  return isOurs(e, f);
+}
+
 function nearUs(e: ChronicleEvent, f: FollowContext): boolean {
   for (const c of f.capitals) if (greatCircleKm(c.lon, c.lat, e.place.lon, e.place.lat) <= NEAR_BIRTH_KM) return true;
   return false;

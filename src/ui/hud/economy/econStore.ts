@@ -9,7 +9,7 @@
 import { useSyncExternalStore } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { SfxName } from "@/game/core/types";
-import type { CityEconView, CrownRouteView, DepositView, EconHistory, EconOrder, EconSnapshot, TeiaView } from "@/game/sim/economy/types";
+import type { CityEconView, CrownRouteView, DepositView, EconHistory, EconMapScalars, EconOrder, EconSnapshot, TeiaView } from "@/game/sim/economy/types";
 import { ORDER_REJECT_TEXT, type Order } from "@/game/sim/types";
 import type { CrownStore } from "../crown/crownStore";
 import { FakeEcon } from "./fake";
@@ -32,7 +32,15 @@ export const LEDGER_TABS: { key: LedgerTab; label: string }[] = [
 export type EconSfx = "ledger" | "coins" | "buildDone" | "treatySeal" | "famine" | "letter" | "folio";
 
 /** Detail windows (Paradox-style): a good, a building type (with its method table) or a Feira. */
-export type EconWindow = { kind: "good"; id: number } | { kind: "building"; id: number; settlementId?: number; lot?: number } | { kind: "feira"; id: number };
+export type EconWindow =
+  | { kind: "good"; id: number }
+  | { kind: "building"; id: number; settlementId?: number; lot?: number }
+  /** `view`: which page of the Feira card opens first (the map region tap opens its stock). */
+  | { kind: "feira"; id: number; view?: FeiraPage };
+/** Pages of the Feira card: its stock (same table as the national stock) or its market prices. */
+export type FeiraPage = "estoque" | "mercado";
+/** Most monthly stock samples the HUD keeps per Feira (10 years, like the realm history). */
+const FEIRA_HIST_MAX = 120;
 /** History ranges in months for every chart. */
 export const HISTORY_RANGES: readonly number[] = [10, 50, 120];
 
@@ -52,6 +60,14 @@ export class EconStore {
   history: EconHistory | null = null;
   /** M5 Teia: the last non-null web of Feiras (the snapshot sends null while unchanged). */
   teia: TeiaView | null = null;
+  /** The last non-null per-settlement map scalars (Feira of every visible town; null while unchanged). */
+  map: EconMapScalars | null = null;
+  /**
+   * Stock of each own Feira (sum of its towns' celeiros), one sample per economic month while the game
+   * runs: the sim sends only the realm's series, so the Feira card's trend is gathered here.
+   */
+  feiraHist = new Map<number, Float32Array[]>();
+  private feiraHistMonth = -1;
   /** Camera width in km (the Teia medallion tap needs km per pixel). */
   viewKm = 40000;
   fake: FakeEcon | null = null;
@@ -123,6 +139,8 @@ export class EconStore {
     if (e.deposits) this.deposits = e.deposits;
     if (e.history) this.history = e.history;
     if (e.teia) this.teia = e.teia;
+    if (e.map) this.map = e.map;
+    if (e.month !== this.feiraHistMonth && this.cities.length) this.sampleFeiras(e.month);
     // A Rota da Coroa that stopped moving: a soft ink note (the Chronicle tells the reason too).
     if (prev?.crownRoutes && e.crownRoutes) {
       for (const r of e.crownRoutes) {
@@ -151,6 +169,34 @@ export class EconStore {
       }
     }
     this.scheduleData();
+  }
+
+  /** One monthly stock sample per own Feira (towns' celeiros summed), for the Feira card's trend. */
+  private sampleFeiras(month: number): void {
+    if (this.snap && this.prevViewer !== this.snap.polityId) {
+      this.feiraHist.clear();
+      this.prevViewer = this.snap.polityId;
+    }
+    this.feiraHistMonth = month;
+    const sums = new Map<number, Float32Array>();
+    for (const c of this.cities) {
+      const id = cityFeira(c);
+      let a = sums.get(id);
+      if (!a) sums.set(id, (a = new Float32Array(GOODS_UI.length)));
+      for (let g = 0; g < a.length; g++) a[g] += c.stock[g] ?? 0;
+    }
+    for (const [id, a] of sums) {
+      const h = this.feiraHist.get(id) ?? [];
+      h.push(a);
+      if (h.length > FEIRA_HIST_MAX) h.splice(0, h.length - FEIRA_HIST_MAX);
+      this.feiraHist.set(id, h);
+    }
+  }
+  private prevViewer = -1;
+
+  /** Our towns that trade in Feira `id` (the Feira card's stock is their celeiros summed). */
+  feiraTowns(id: number): CityEconView[] {
+    return this.cities.filter((c) => cityFeira(c) === id);
   }
 
   /** Chronicle hooks (famine) call this. */
@@ -287,6 +333,11 @@ export class EconStore {
     this.offs.forEach((o) => o());
     this.stopFake();
   }
+}
+
+/** The Feira a town trades in: its Teia node (M5), else the market slot the sim reports. */
+export function cityFeira(c: CityEconView): number {
+  return c.feiraNode ?? c.feira;
 }
 
 function methodName(b: number, m: number): string {

@@ -2,7 +2,8 @@
 /**
  * The tap chooser (user request 2026-12-04): when one tap lands on several clickable things at once
  * (hosts, fleets, a town), a small parchment list opens at the finger and the player picks which one
- * the tap meant. One thing under the tap (or an order flow armed) goes straight on as `mapTap`.
+ * the tap meant. One thing under the tap (or an order flow armed) goes straight on as `mapTap`. In the
+ * map mode Feiras the Feira region under the tap joins the list last (lowest priority).
  */
 import { useEffect, useState } from "react";
 import type { Bus } from "@/game/core/bus";
@@ -10,7 +11,7 @@ import { attachCrown } from "./crown/crownStore";
 import { attachNavy } from "./navy/navyView";
 import { attachEcon } from "./economy/econStore";
 import { attachSimHud } from "./simHud";
-import { CITY_TAP_MAX_KM, CITY_TAP_PX, mapTapBusy, nearestSettlement } from "./mapClick";
+import { CITY_TAP_MAX_KM, CITY_TAP_PX, feiraRegionAt, mapTapBusy, nearestSettlement } from "./mapClick";
 import styles from "./TapChooser.module.css";
 
 const widths = new WeakMap<Bus, { km: number; off: () => void }>();
@@ -103,6 +104,25 @@ export default function TapChooser({ bus }: { bus: Bus }) {
           own,
           pick: () => bus.emit("mapTap", { lon: sLon, lat: sLat, clientX, clientY, unitId: 0 }),
         });
+      }
+      // Map mode Feiras: the Feira region under the tap is the last choice (towns and units come first).
+      if (items.length >= 2 && hud.mapMode === "feiras") {
+        const fe = feiraRegionAt(bus, lon, lat);
+        const fv = fe >= 0 ? econ.snap?.feiras.find((f) => f.id === fe) ?? null : null;
+        const nd = fe >= 0 ? econ.teia?.nodes.find((x) => x.id === fe) ?? null : null;
+        const name = fv?.name ?? nd?.name;
+        const pol = fv?.polityId ?? nd?.polityId ?? 0;
+        if (fe >= 0 && name) {
+          const own = pol === me;
+          items.push({
+            key: `m${fe}`,
+            icon: "⚖",
+            label: name,
+            sub: own ? "Estoque da feira" : `Feira · ${hud.polity(pol)?.name ?? "estrangeira"}`,
+            own,
+            pick: () => econ.openWindow({ kind: "feira", id: fe, view: "estoque" }),
+          });
+        }
       }
       if (items.length <= 1) {
         if (items[0]) items[0].pick();

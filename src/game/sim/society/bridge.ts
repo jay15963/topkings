@@ -46,6 +46,8 @@ export interface WarBridge extends SocietyBridge {
   setWarTerms(fn: ((polity: PolityId, settlement: SettlementId, cell: number) => number) | null): void;
   /** Install the city-focus capacity multiplier (Crescer ×1.1). */
   setCapFocus(fn: ((settlement: SettlementId) => number) | null): void;
+  /** Economy floor for a town's capacity: people its own food keeps (0 = no say). */
+  setCapFed?(fn: ((settlement: SettlementId, pop: number) => number) | null): void;
   readonly warsEnabled: boolean;
   isPlayerControlled(polity: PolityId): boolean;
   /**
@@ -162,6 +164,9 @@ export function createSocietyBridge(e: SocietyEngine): WarBridge {
     },
     setCapFocus(fn) {
       e.capFocus = fn;
+    },
+    setCapFed(fn) {
+      e.capFed = fn;
     },
     get warsEnabled() {
       return e.warsEnabled;
