@@ -11,7 +11,7 @@ import { useState } from "react";
 import type { Bus } from "@/game/core/bus";
 import { IDEAS, IDEA_KIND_LABEL, type IdeaDef } from "@/game/sim/ideas/catalog";
 import { POLITY_STAGES, POLITY_STAGE_LABEL } from "@/game/sim/types";
-import { CHIEFDOM_SETTLEMENTS, KINGDOM_SETTLEMENTS } from "@/game/sim/society/tuning";
+import { CHIEFDOM_POP, KINGDOM_POP } from "@/game/sim/society/tuning";
 import type { CrownStore } from "../crown/crownStore";
 import { Term, Tip } from "../codex/Tip";
 import { M5Store, useM5 } from "../diplo/m5View";
@@ -66,9 +66,9 @@ function lockReason(d: IdeaDef, blocked: "stage" | "lume" | "lean" | undefined):
     const st = POLITY_STAGES[Math.max(0, Math.min(POLITY_STAGES.length - 1, d.minStage))];
     const how =
       st === "chiefdom"
-        ? `O povo vira Chefia com ${CHIEFDOM_SETTLEMENTS} assentamentos.`
+        ? `O povo vira Chefia ao somar ${(CHIEFDOM_POP / 1000).toFixed(0)} mil pessoas.`
         : st === "kingdom"
-          ? `O povo vira Reino com ${KINGDOM_SETTLEMENTS} assentamentos.`
+          ? `O povo vira Reino ao somar ${(KINGDOM_POP / 1000).toFixed(0)} mil pessoas, com capital Vila e escrita.`
           : st === "tribe"
             ? "O bando vira Tribo ao se fixar numa aldeia."
             : "O reino vira Império ao crescer muito além de um Reino.";

@@ -139,11 +139,16 @@ export const TREK_SPEED_KM_DAY = 12;
 
 // ---- Polity stages (GDD §4 "Estágios") ----
 export const TRIBE_POP = 2000;
-export const CHIEFDOM_POP = 20000;
-export const CHIEFDOM_SETTLEMENTS = 3;
+/**
+ * GDD §6g (2026-12-04): chiefdom and kingdom are reached by the people's TOTAL population (towns +
+ * countryside, the "Gente" figure), not by a count of towns (the 100 km rule made 10 towns rare).
+ */
+export const CHIEFDOM_POP = 30000;
 export const CHIEFDOM_LEGITIMACY = 40;
 export const KINGDOM_TOWN_POP = 5000;
-export const KINGDOM_SETTLEMENTS = 10;
+export const KINGDOM_POP = 110000;
+/** A stage falls back only after this many years in a row below DEMOTE_FRAC of its threshold. */
+export const DEMOTE_FRAC = 0.7;
 export const KINGDOM_WRITING_YEARS = 200;
 export const EMPIRE_POP = 1_000_000;
 export const EMPIRE_CULTURES = 2;

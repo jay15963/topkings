@@ -1686,7 +1686,7 @@ export class SocietyEngine {
       day,
       parent: m,
       culture: cult.id,
-      stage: grp.length >= T.CHIEFDOM_SETTLEMENTS ? "chiefdom" : "tribe",
+      stage: grp.reduce((t, g) => t + g.pop, 0) >= T.CHIEFDOM_POP / 2 ? "chiefdom" : "tribe",
       birth: "secession",
       style: "free",
       root: origin.name,
@@ -2707,11 +2707,11 @@ export class SocietyEngine {
       const anyMobile = p.settlements.some((s) => s.mobile);
       let next = p.stage;
       if (p.stage === "band" && !anyMobile && p.pop >= T.TRIBE_POP && big >= SETTLEMENT_STAGE_POP[1]) next = "tribe";
-      else if (p.stage === "tribe" && n >= T.CHIEFDOM_SETTLEMENTS && p.pop >= T.CHIEFDOM_POP && p.legitimacy >= T.CHIEFDOM_LEGITIMACY) next = "chiefdom";
+      else if (p.stage === "tribe" && p.pop >= T.CHIEFDOM_POP && p.legitimacy >= T.CHIEFDOM_LEGITIMACY) next = "chiefdom";
       else if (
         p.stage === "chiefdom" &&
+        p.pop >= T.KINGDOM_POP &&
         big >= T.KINGDOM_TOWN_POP &&
-        n >= T.KINGDOM_SETTLEMENTS &&
         p.literate &&
         p.legitimacy >= T.KINGDOM_LEGITIMACY &&
         (age >= T.KINGDOM_MIN_AGE_YEARS || (p.parentId !== 0 && POLITY_STAGE_INDEX[this.pol.get(p.parentId)?.stage ?? "band"] >= 3))
@@ -2719,8 +2719,18 @@ export class SocietyEngine {
         next = "kingdom";
       else if (p.stage === "kingdom" && p.pop >= T.EMPIRE_POP && (p.cultures >= T.EMPIRE_CULTURES || n >= T.EMPIRE_SUBJECT_SETTLEMENTS)) next = "empire";
       else if (p.stage === "empire" && p.pop < T.EMPIRE_POP * 0.55) next = "kingdom";
-      else if (p.stage === "kingdom" && (this.startKingdoms.has(p.id) ? n < 2 : n < 4 || p.pop < 35_000)) next = "chiefdom";
-      else if (p.stage === "chiefdom" && (n < 2 || p.pop < 9_000)) next = "tribe";
+      // GDD §6g: a kingdom or chiefdom falls back only after 25 years in a row below 70% of its
+      // population threshold (a bad decade does not undo a realm).
+      // The starting kingdoms (and the player's people) are born kingdoms well below the threshold:
+      // they fall back only when left with a single town.
+      const start = p.stage === "kingdom" && this.startKingdoms.has(p.id);
+      const floor = start ? 0 : p.stage === "kingdom" ? T.KINGDOM_POP : p.stage === "chiefdom" ? T.CHIEFDOM_POP : 0;
+      const low = floor > 0 && p.pop < T.DEMOTE_FRAC * floor;
+      if (start && n < 2) next = "chiefdom";
+      if (!low) p.lowSince = 0;
+      else if (!p.lowSince) p.lowSince = day || 1;
+      if (next === p.stage && low && (day - p.lowSince!) / DAYS_PER_YEAR >= T.STAGE_MIN_YEARS)
+        next = p.stage === "kingdom" ? "chiefdom" : "tribe";
       if (next !== p.stage && (day - p.stageDay) / DAYS_PER_YEAR >= T.STAGE_MIN_YEARS) this.changeStage(p, next, day, year);
     }
   }
@@ -3129,7 +3139,7 @@ export class SocietyEngine {
       this.world.field.assign(cells, cells.length, u.id, 40);
       for (const m of group) this.killPolity(m, day);
       this.aggregate(u);
-      if (u.pop >= T.CHIEFDOM_POP && u.settlements.length >= T.CHIEFDOM_SETTLEMENTS) {
+      if (u.pop >= T.CHIEFDOM_POP) {
         u.stage = "chiefdom";
         this.rename(u);
       }
@@ -3268,7 +3278,7 @@ export class SocietyEngine {
       day,
       parent: m,
       culture: cult.id,
-      stage: grp.length >= T.CHIEFDOM_SETTLEMENTS ? "chiefdom" : "tribe",
+      stage: grp.reduce((t, g) => t + g.pop, 0) >= T.CHIEFDOM_POP / 2 ? "chiefdom" : "tribe",
       birth: "secession",
       style: "free",
       root: capS.name,

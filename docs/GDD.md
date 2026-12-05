@@ -137,7 +137,7 @@ Mapa de fertilidade (clima × proximidade de rio × costa × (1 − declive)); P
 **Aglomerado do Velho Mundo (decisão 2026-11-29, pedido do usuário):** a densidade de povos **não é uniforme**. O arco Mediterrâneo–Crescente Fértil–Europa deve formar um **aglomerado denso de civilizações pequenas e vizinhas** — Grécia e Egeu, Itália, Ibéria, Gália, Germânia, Grã-Bretanha e Irlanda, Escandinávia, Bálcãs, Anatólia, Levante, Mesopotâmia/Suméria, Pérsia, Nilo e Norte da África — e um pouco mais denso também na Ásia (Índia/Indo, China/Yangtzé–Amarelo, Sudeste Asiático, Japão/Coreia). Como se faz, sem nomes nem nações reais: (1) **berços garantidos** nos grandes vales (Nilo, Tigre-Eufrates, Indo, Amarelo, Yangtzé); (2) **peso regional de semeadura** (mais bandos iniciais e culturas-berço nessas regiões, espaçamento menor que os ~250 km padrão); (3) **fragmentação geográfica**: penínsulas, ilhas, costas recortadas e montanhas encarecem a expansão e favorecem secessões, então o mapa político ali vira um mosaico de reinos médios em vez de um império gigante; (4) o resto do mundo continua vivo, só menos denso. Meta de leitura no Atlas de 2000 a.S. a 300 a.S.: **dezenas de nomes** só na Europa + Oriente Médio + Norte da África.
 
 ### Estágios
-Bando → Tribo (1–4 aldeias, 2k+ pop, 6 dias) → Chefia (3+ assentamentos, 20k pop, líder com prestígio ≥40, 10 dias) → Reino (vila de 5k+, 8+ assentamentos, escrita, 18 dias) → Império (1M pop e 2+ culturas ou 3+ reinos súditos, 35 dias).
+Bando → Tribo (aldeia fixa, 2k+ pop, 6 dias) → Chefia (**30 mil pessoas no total**, líder com prestígio ≥40, 10 dias) → Reino (**110 mil pessoas no total**, capital Vila de 5k+, escrita, 18 dias) → Império (1M pop e 2+ culturas ou 3+ reinos súditos, 35 dias). Desde 2026-12-04 (§6g) o estágio segue a população total, não o número de cidades.
 
 ### Nove formas de nascer
 1. **Êxodo** de um bando superpovoado (150–600 km).
@@ -360,6 +360,18 @@ Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios
   - **Rotas da Coroa** ligando a cidade à capital contam como ligação (como rio/Veio).
   - A IA usa as mesmas ferramentas.
 - **Números da implementação (ajustáveis):** amarelo a partir de 55% de revolta, vermelho a partir de 75% (lealdade < 25); o levante vem após **5 anos** no vermelho; adesão com revolta ≥ 60% (≥ 50% se for a mesma gente dos rebeldes), a até 160 km e sem guarnição; esmagado, o levante deixa as cidades calmas por **20 anos**; a coroa desiste (independência) após **5 anos** de guerra; numa guerra distante (sem hostes) a coroa tenta esmagar o levante uma vez por mês, com chance maior quanto mais gente tiver. Corte: alcance × 0,7 (orçamento 0) a × 1,3 (100%), × 1 no padrão (60%). Casa do Governador: Vila ou maior, sem Ideia, pedra 80 / madeira 40 / ferramentas 15 / obra 150, nível único. Guarnição: hoste própria parada a até ~22 km da cidade. Alívio de imposto: a cidade paga 40% da capitação e do imposto de produção. A IA liga o alívio com revolta ≥ 66% e desliga com ≤ 40%, pede a Casa do Governador em Vilas longe da capital e manda uma hoste ociosa para a cidade mais inquieta.
+
+## 6g. Estágios pela população total — decisão do usuário, 2026-12-04
+
+- **Pedido:** o povo evolui de Bando até Reino pela **população total da civilização** (cidades + campo, o número "Gente"/"Povo"), como já acontece com as cidades, e não pelo número de cidades. Motivo: com a regra dos 100 km entre cidades, 10 assentamentos ficaram raríssimos (só ~15 reinos em 300 anos).
+- **Tribo:** igual (assentado, 2 mil pessoas).
+- **Chefia:** **30 mil pessoas** no total + legitimidade 40. Sai a exigência de 3 assentamentos.
+- **Reino:** **110 mil pessoas** no total + capital Vila de 5 mil + **escrita** (mantida, decisão do usuário) + legitimidade 45 + 100 anos de idade (ou filho de reino). Sai a exigência de 10 assentamentos.
+- **Império:** igual (1 milhão de pessoas e 2+ culturas ou 30+ assentamentos súditos).
+- **Rebaixamento pela mesma régua:** Reino ou Chefia só cai um estágio depois de **25 anos seguidos abaixo de 70%** do seu limite (77 mil para Reino, 21 mil para Chefia).
+- **Reinos do início e o povo do jogador** nascem Reino com bem menos gente (22–48 mil): só voltam a Chefia se ficarem com uma única cidade.
+- **Secessões e levantes** nascem Chefia se as cidades que saem somam ao menos metade do limite de Chefia (15 mil); senão, Tribo. A união tribal vira Chefia ao somar 30 mil.
+- **Calibragem (sim 300 anos, seed A7F3):** 40 reinos vivos ao fim (meta ~40); com 80 mil eram 86, com 100 mil 52, com 120 mil 28.
 
 ## 7. Guerra (M2)
 

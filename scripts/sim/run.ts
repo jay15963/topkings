@@ -356,6 +356,16 @@ async function run(o: RunOpts): Promise<RunResult> {
     console.log(`   births: ${JSON.stringify(stats.births)} → civ births ${civ} (≥ 30)`);
     console.log(`   alive: ${JSON.stringify(stats.polities)} · settlements by stage ${JSON.stringify(stats.settlements)} · events ${eventsSeen} · transfers ${transfersSeen}`);
     console.log(`   ${arrivalLine(sim)}`);
+    {
+      // GDD §6g: total population per stage (calibrates CHIEFDOM_POP / KINGDOM_POP) + the start kingdoms.
+      const eng = (sim.society as { engine?: { alive?: { stage: string; pop: number; id: number }[]; startKingdoms?: Set<number> } }).engine;
+      const by = new Map<string, number[]>();
+      for (const p of eng?.alive ?? []) (by.get(p.stage) ?? by.set(p.stage, []).get(p.stage)!).push(p.pop);
+      const q = (a: number[], f: number) => (a.length ? Math.round(a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(f * a.length))] / 1000) : 0);
+      const parts = [...by].map(([k, a]) => `${k} p10/p50/p90 ${q(a, 0.1)}k/${q(a, 0.5)}k/${q(a, 0.9)}k`);
+      const sk = [...(eng?.startKingdoms ?? [])].map((id) => eng!.alive!.find((p) => p.id === id)).map((p) => (p ? `${p.stage} ${Math.round(p.pop / 1000)}k` : "dead"));
+      console.log(`   stage pop: ${parts.join(" · ")} · start kingdoms ${sk.join(", ")}`);
+    }
     for (const line of economyLines(sim)) console.log(line); // M4
     const est = (sim.society as { engine?: { arrivalStats?: { insideInterior?: number } } }).engine?.arrivalStats;
     if (est?.insideInterior) {

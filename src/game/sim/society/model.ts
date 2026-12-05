@@ -125,6 +125,8 @@ export interface Polity {
   unrestDay: number;
   /** Day of the last stage change (hysteresis). */
   stageDay: number;
+  /** Day the people fell below DEMOTE_FRAC of its stage threshold (0/undefined = not below). */
+  lowSince?: number;
   secessionsWeathered: number;
   /** Expansion drive (×emitter power, yearly): legitimacy, people, Lume, a slow seeded ambition cycle. */
   vigor: number;

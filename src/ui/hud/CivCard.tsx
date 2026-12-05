@@ -426,7 +426,7 @@ export default function CivCard({ bus, sim }: CivCardProps) {
           </div>
           <div>
             <dt>Gente</dt>
-            <dd>{fmtPeople(p.pop)}</dd>
+            <dd title="Gente das cidades e do campo. É este total que faz o povo subir de estágio: Chefia com 30 mil, Reino com 110 mil (e capital Vila com escrita).">{fmtPeople(p.pop)}</dd>
           </div>
           <div>
             <dt>Terras</dt>
