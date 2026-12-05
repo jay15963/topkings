@@ -336,12 +336,23 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
     if (m >= 0) st.lotMethod[li] = m;
   }
   const nLots = lotsFor(s.stage);
-  let freeLot = -1;
-  for (let l = 0; l < nLots; l++)
-    if (st.lotBuilding[lo + l] < 0) {
-      freeLot = l;
-      break;
+  // GDD §6h.1 (audit 2026-12-05): in AI towns one lot in three is kept for the crown's institutions
+  // (ai/economy.ts townBuild); private investors never take the last free lots still owed to them.
+  const owed = isPlayer ? 0 : Math.floor(nLots / 3);
+  const firstFree = (): number => {
+    let first = -1;
+    let free = 0;
+    let inst = 0;
+    for (let l = 0; l < nLots; l++) {
+      const b = st.lotBuilding[lo + l];
+      if (b < 0) {
+        free++;
+        if (first < 0) first = l;
+      } else if (T.kind[b] === 2) inst++;
     }
+    return free > owed - inst ? first : -1;
+  };
+  let freeLot = firstFree();
   // Perf: nobody can afford even the labour of the cheapest level → skip the building scan.
   const sv1 = st.savings[slot * S + 1];
   const sv2 = st.savings[slot * S + 2];
@@ -416,14 +427,7 @@ export function investSlot(st: EconCore, slot: number, s: EconSettlementView, id
     }
     if (bestB >= 0) {
       const r = startBuild(st, slot, s, bestLot, bestB, bestDep, owner, ctx);
-      if (r === null && st.lotBuilding[lo + bestLot] === bestB && freeLot === bestLot) {
-        freeLot = -1;
-        for (let l = 0; l < nLots; l++)
-          if (st.lotBuilding[lo + l] < 0) {
-            freeLot = l;
-            break;
-          }
-      }
+      if (r === null && st.lotBuilding[lo + bestLot] === bestB && freeLot === bestLot) freeLot = firstFree();
     }
   }
 }

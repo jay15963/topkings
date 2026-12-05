@@ -110,6 +110,12 @@ const SEA_WAR_CHANCE = 0.08;
 /** Share a defending last-stand realm commits (every hand). */
 const LAST_STAND_SHARE = 1;
 /**
+ * GDD §6h.1 "Guerra sem frente": a real war between AI realms in which no host of either side and no
+ * capital stands on the same land as an enemy town, with no naval expedition under way, ends in a white
+ * peace after this many days (hosts waited out years beside the sea; most never fought).
+ */
+const NO_FRONT_DAYS = 120;
+/**
  * Age of the polity list the strategy may read. MUST stay 0: the list cache is not saved in
  * checkpoints, so any staleness would make a resumed run decide on different data (save/resume
  * determinism). society.polities() costs ~0.2 ms per month instead.
@@ -184,6 +190,14 @@ export class Strategy {
     const wars = dip.wars.slice();
     for (const w of wars) {
       if (w.mode !== "real" || !dip.war(w.id)) continue;
+      // Risings keep their own end rules (crushed / RISING_MAX_DAYS): a white peace would free the rebels.
+      if (!w.rising && day - w.startDay >= NO_FRONT_DAYS && !w.attackers.includes(h.playerPolity) && !w.defenders.includes(h.playerPolity)) {
+        if (!armies) armies = h.armiesToday(day);
+        if (this.noFront(w, armies)) {
+          dip.end(w, "white", [], day, h.playerPolity, false);
+          continue;
+        }
+      }
       for (const p of [w.attackers[0], w.defenders[0]]) {
         const isPlayer = p === h.playerPolity;
         if ((isPlayer && !h.bot && !h.realmDelegated) || !h.sh.isAlive(p)) continue;
@@ -202,6 +216,32 @@ export class Strategy {
         if (terms) this.emit({ kind: "offerPeace", polityId: p, warId: w.id, terms }, day, isPlayer);
       }
     }
+  }
+
+  /** Neither side can reach the other by land (hosts and capitals), and no naval errand is under way. */
+  private noFront(w: { attackers: PolityId[]; defenders: PolityId[] }, armies: readonly AiArmy[]): boolean {
+    const b = this.host.sh.bridge;
+    const eng = (this.host.sh.ctx.war as unknown as { engine?: { aiSameLand?(aLon: number, aLat: number, bLon: number, bLat: number): boolean } }).engine;
+    if (!b || !eng?.aiSameLand) return false;
+    const near = (lon: number, lat: number, foes: readonly PolityId[]) => {
+      for (const e of foes)
+        for (const sid of b.settlementsOf(e)) {
+          const s = b.settlement(sid);
+          if (s && eng.aiSameLand!(lon, lat, s.lon, s.lat)) return true;
+        }
+      return false;
+    };
+    for (const [mine, foes] of [[w.attackers, w.defenders], [w.defenders, w.attackers]] as const) {
+      for (const a of armies) {
+        if (a.kind !== "army" || !mine.includes(a.polityId)) continue;
+        if (this.navy?.reserved(a.id) || a.flags & ARMY_FLAG.embarked || near(a.lon, a.lat, foes)) return false;
+      }
+      for (const p of mine) {
+        const cap = b.settlement(b.capitalOf(p));
+        if (cap && near(cap.lon, cap.lat, foes)) return false;
+      }
+    }
+    return true;
   }
 
   /** A host of `side` stands within its ZOC of a settlement of the other side (a cession would move it). */
@@ -254,9 +294,13 @@ export class Strategy {
       const pick = isPlayer ? this.pickBotTarget(p, day) : this.pickTarget(p, day) || this.pickReachTarget(p, day) || this.pickSeaTarget(p, day);
       if (pick) {
         const mode = dip.lodMode(p.id, pick, h.playerPolity, day);
-        this.intents.set(p.id, { target: pick, day, mode });
-        // Sorted map: re-insert in id order so every iteration (codec, checksum) is fixed.
-        this.intents = new Map([...this.intents].sort((a, b) => a[0] - b[0]));
+        // GDD §6h.1: a real war needs a front — land the hosts can walk to, or a fleet across the water
+        // (a border across a strait made real wars where no host could ever meet the enemy).
+        if (mode !== "real" || this.canReach(p, pick, day)) {
+          this.intents.set(p.id, { target: pick, day, mode });
+          // Sorted map: re-insert in id order so every iteration (codec, checksum) is fixed.
+          this.intents = new Map([...this.intents].sort((a, b) => a[0] - b[0]));
+        }
       }
     }
     if (inReal) this.raise(p, day, isPlayer);
@@ -467,6 +511,15 @@ export class Strategy {
     const cap = b.capitalOf(p.id);
     if (!cap) return;
     this.emit({ kind: "raiseArmy", polityId: p.id, settlementId: cap, men }, day, isPlayer);
+  }
+
+  /** A host of `p` can reach `target`: their capitals share walkable land, or `p` may strike by sea. */
+  private canReach(p: PolityInfo, target: PolityId, day: number): boolean {
+    const h = this.host;
+    const t = h.sh.polity(target, day);
+    const eng = (h.sh.ctx.war as unknown as { engine?: { aiSameLand?(aLon: number, aLat: number, bLon: number, bLat: number): boolean } }).engine;
+    if (!t || !eng?.aiSameLand || eng.aiSameLand(p.capitalLon, p.capitalLat, t.capitalLon, t.capitalLat)) return true;
+    return !!h.seaWars && (this.navy?.seaReach(p.id, target, day) ?? false);
   }
 
   /** `p` defends a real war and is the dynasty's realm or a small one (≤ 2 settlements). */

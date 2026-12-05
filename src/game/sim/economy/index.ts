@@ -2614,9 +2614,10 @@ export function createEconomy(parts: EconParts = {}) {
     },
     /**
      * The goods of level `level` of building `key` are at hand for a crown build in the town: its own
-     * celeiro, else with the other towns of its Feira (planSourcing without the national stock).
+     * celeiro, else with the other towns of its Feira (planSourcing; `national`: own towns of other
+     * Feiras too, as a `national` buildInLot order draws them).
      */
-    goodsReady(slot: number, key: string, level: number): boolean {
+    goodsReady(slot: number, key: string, level: number, national = false): boolean {
       if (slot < 0 || slot >= st.n || st.sid[slot] < 0) return false;
       const def = buildingByKey(key);
       if (!def) return false;
@@ -2627,7 +2628,7 @@ export function createEconomy(parts: EconParts = {}) {
       for (let k = 0; k < goods.length && own; k++) if (st.stock[o + goods[k].good] < goods[k].qty - 1e-6) own = false;
       if (own) return true;
       const src = api.sourcing(st.pol[slot], st.sid[slot]);
-      return !!src && planSourcing(src.target, goods, src.towns, src.webKm, false).ok;
+      return !!src && planSourcing(src.target, goods, src.towns, src.webKm, national).ok;
     },
     /** A level finished (econ-core): a Porto or Mercado of a full-detail realm re-shapes the Teia. */
     noteBuildingDone(p: PolityId, b: number, level: number): void {

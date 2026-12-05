@@ -45,6 +45,14 @@ const AT_KM = 12;
 /** A host below this share of its raised strength, or this morale, regroups at home (no new battles). */
 const WEAK_SHARE = 0.35;
 const WEAK_MORALE = 0.35;
+/**
+ * A bled host (below WEAK_SHARE) that has rested back to this morale takes the field again (it stood in
+ * Defender at home for good: dead men never come back to a host, so its share never recovered).
+ */
+const RALLY_MORALE = 0.7;
+/** A marching host keeps its route while its end lies within this many km, or this share of the way, of the new target. */
+const KEEP_KM = 25;
+const KEEP_SHARE = 0.25;
 
 const power = (a: AiArmy) => a.men * a.quality * a.morale;
 
@@ -119,13 +127,15 @@ export class Tactics {
     const myPow = power(a);
     // GDD §6h.1: never aim where the move would be refused (closed border, warded site) — pick another
     // target instead of standing; never aim at a town already held by its own side (siege "invalid").
-    const eng = (h.sh.ctx.war as unknown as { engine?: { aiMayMove?(p: number, lon: number, lat: number, day: number): boolean } }).engine;
-    const mayGo = (lon: number, lat: number) => !eng?.aiMayMove || eng.aiMayMove(me, lon, lat, day);
+    const eng = (h.sh.ctx.war as unknown as { engine?: { aiMayMove?(p: number, lon: number, lat: number, day: number): boolean; aiSameLand?(aLon: number, aLat: number, bLon: number, bLat: number): boolean } }).engine;
+    // Never aim across the water either (no land path: the move was refused as "unreachable" and the
+    // host stood re-planning it every few days); overseas targets are the navy AI's expeditions.
+    const mayGo = (lon: number, lat: number) => (!eng?.aiSameLand || eng.aiSameLand(a.lon, a.lat, lon, lat)) && (!eng?.aiMayMove || eng.aiMayMove(me, lon, lat, day));
     const occ = h.sh.ctx.war.occupation;
     const held = (cell: number) => occ[cell] !== 0 && !enemies.includes(occ[cell]);
     // (0) a broken host (routed remnant, bled white, morale gone) does not seek battle: it goes home to
     // the nearest own settlement, disbands there if it is a remnant, else holds in Defender.
-    if ((a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) && a.men < 0.9 * a.menMax) || a.men < WEAK_SHARE * a.menMax || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
+    if ((a.men < minHostMen(h.sh.bridge?.stageOf(me), MIN_ARMY_MEN) && a.men < 0.9 * a.menMax) || (a.men < WEAK_SHARE * a.menMax && a.morale < RALLY_MORALE) || a.morale < WEAK_MORALE) return this.regroup(a, day, ctl);
     // (1) defend own land.
     let threat: AiArmy | null = null;
     let threatKm = Infinity;
@@ -171,7 +181,6 @@ export class Tactics {
     let tgtKm = Infinity;
     let tgtLon = 0;
     let tgtLat = 0;
-    let walled = false;
     for (const e of enemies) {
       const cap = b.capitalOf(e);
       for (const sid of b.settlementsOf(e)) {
@@ -187,7 +196,6 @@ export class Tactics {
           tgtKm = eff;
           tgtLon = s.lon;
           tgtLat = s.lat;
-          walled = isWalled;
         }
       }
     }
@@ -204,7 +212,6 @@ export class Tactics {
           tgtKm = km;
           tgtLon = s.lon;
           tgtLat = s.lat;
-          walled = s.stage >= 2;
         }
       }
       if (!tgt) {
@@ -229,13 +236,15 @@ export class Tactics {
               tgtKm = km;
               tgtLon = s.lon;
               tgtLat = s.lat;
-              walled = s.stage >= 2;
             }
           }
       }
       if (!tgt) return false;
     }
-    if (walled && kmBetween(a.lon, a.lat, tgtLon, tgtLat) <= AT_KM && !(a.flags & ARMY_FLAG.besieging)) {
+    // At the town: invest it, walled or not (an unwalled town falls if nobody defends it). The engine's
+    // auto-investment only runs while a hostile host is in the field, so a host stood beside the open
+    // town of a realm with no host left.
+    if (kmBetween(a.lon, a.lat, tgtLon, tgtLat) <= AT_KM && !(a.flags & ARMY_FLAG.besieging)) {
       if (this.send(ctl, { kind: "siege", polityId: me, armyId: a.id, settlementId: tgt }, day)) return true;
     }
     return this.moveTo(a, tgtLon, tgtLat, day, ctl);
@@ -273,6 +282,9 @@ export class Tactics {
   private moveTo(a: AiArmy, lon: number, lat: number, day: number, ctl: "ai" | "aiPlayer" | "bot"): boolean {
     // Already heading there (same destination cell): nothing to do.
     if (a.etaDays >= 0 && Number.isFinite(a.destLon) && simCellOf(a.destLon, a.destLat) === simCellOf(lon, lat)) return false;
+    // Chasing a moving host: keep the march while its end is still near the target (a new order
+    // re-queues the route plan at the back of the queue and the host stands until it is planned).
+    if (a.etaDays >= 0 && Number.isFinite(a.destLon) && kmBetween(a.destLon, a.destLat, lon, lat) <= Math.max(KEEP_KM, KEEP_SHARE * kmBetween(a.lon, a.lat, lon, lat))) return false;
     if (a.posture !== "marcha") this.send(ctl, { kind: "setPosture", polityId: a.polityId, armyId: a.id, posture: "marcha" }, day);
     return this.send(ctl, { kind: "move", polityId: a.polityId, armyId: a.id, toLon: lon, toLat: lat }, day);
   }

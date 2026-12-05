@@ -9,7 +9,8 @@
  * Deterministic: queue / war list order, sim state only; the state lives in the society (RisingRec)
  * and on the WarRec (`rising`), both saved.
  */
-import { ARMY_FLAG, type Order, type PolityId } from "../types";
+import { ARMY_FLAG, MIN_ARMY_MEN, type Order, type PolityId } from "../types";
+import { minHostMen } from "../war/units";
 import type { WarBridge } from "../society/bridge";
 import type { AiArmy } from "../ai/host";
 import { kmBetween } from "../society/dmath";
@@ -29,9 +30,16 @@ const GARRISON_MIN_MONTHS = 6;
 const GARRISON_MAX_KM = 900;
 /** A host this close to a town is its garrison (war engine GARRISON_KM). */
 const GARRISON_AT_KM = 22;
+/** Milícia (GDD §6h.1): a host-less realm at real war arms this share of a threatened town, up to MILITIA_MAX men. */
+const MILITIA_SHARE = 0.2;
+const MILITIA_MAX = 5000;
+/** Smallest militia (a tribal host counts from 40 men; the audit counts hosts from 100). */
+const MILITIA_MIN = 100;
+/** An enemy host this close to a town threatens it (km). */
+const MILITIA_KM = 60;
 
 interface RisingWar {
-  spawnRebelHost?(polity: number, sid: number, men: number, day: number): number;
+  spawnRebelHost?(polity: number, sid: number, men: number, day: number, floor?: number, drawn?: number): number;
   hostCount?(polity: number): number;
   besieger?(sid: number): number;
   occupation: Uint16Array;
@@ -44,7 +52,7 @@ export class Risings {
   declare: ((att: PolityId, def: PolityId, day: number, rebel: boolean) => WarRec | null) | null = null;
   /** AI order path (unlogged). */
   submit: ((order: Order, day: number) => void) | null = null;
-  readonly stats = { risings: 0, crushed: 0, won: 0, hosts: 0 };
+  readonly stats = { risings: 0, crushed: 0, won: 0, hosts: 0, militia: 0 };
 
   constructor(sh: CrownShared, dip: Diplomacy) {
     this.sh = sh;
@@ -132,6 +140,50 @@ export class Risings {
     return true;
   }
 
+  /**
+   * GDD §6h.1 "Milícia" (2026-12-05): monthly, an AI realm in a real war with no host at all whose town
+   * is besieged by an enemy, or has an enemy host within MILITIA_KM, calls its people to arms there
+   * (MILITIA_SHARE of the town, up to MILITIA_MAX, drawn from its people; none below the realm's smallest host, nor MILITIA_MIN).
+   * Tribes and small realms were overrun without a single battle. The player's realm is never driven.
+   */
+  militia(day: number, armies: readonly AiArmy[], skip: PolityId): void {
+    const b = this.b;
+    const war = this.war;
+    if (!b || !war.spawnRebelHost || !war.hostCount) return;
+    for (const w of this.dip.wars) {
+      if (w.mode !== "real") continue;
+      for (const [mine, foes] of [[w.attackers, w.defenders], [w.defenders, w.attackers]] as const)
+        for (const p of mine) {
+          if (p === skip || !this.sh.isAlive(p) || war.hostCount(p) > 0) continue;
+          // Never below the realm's smallest host (sweepIdle melts a smaller one at home).
+          const floor = Math.max(MILITIA_MIN, minHostMen(b.stageOf(p), MIN_ARMY_MEN));
+          let best = 0;
+          let bestPop = 0;
+          for (const sid of b.settlementsOf(p)) {
+            const s = b.settlement(sid);
+            if (!s || s.polityId !== p || s.pop * MILITIA_SHARE < floor || s.pop <= bestPop) continue;
+            const by = war.besieger ? war.besieger(sid) : 0;
+            let threat = by !== 0 && foes.includes(by);
+            for (let i = 0; !threat && i < armies.length; i++) {
+              const a = armies[i];
+              threat = a.kind === "army" && foes.includes(a.polityId) && kmBetween(a.lon, a.lat, s.lon, s.lat) <= MILITIA_KM;
+            }
+            if (threat) {
+              best = sid;
+              bestPop = s.pop;
+            }
+          }
+          if (!best) continue;
+          const men = Math.min(MILITIA_MAX, Math.floor(bestPop * MILITIA_SHARE));
+          // The engine itself (the war API wrapper keeps the rebels' MIN_ARMY_MEN floor): a tribe's militia is small.
+          const eng = (war as unknown as { engine?: RisingWar }).engine;
+          if (!(eng?.spawnRebelHost ?? war.spawnRebelHost).call(eng ?? war, p, best, men, day, floor, men)) continue;
+          b.addPop(best, -men);
+          this.stats.militia++;
+        }
+    }
+  }
+
   /** dip.onWarEnded: the crown won → crushed (towns back, calm); otherwise the rising stands. */
   ended(w: WarRec, cause: PeaceCause): void {
     const r = w.rising;
@@ -151,6 +203,7 @@ export class Risings {
    */
   aiGarrison(day: number, month: number, armies: readonly AiArmy[], skip: PolityId): void {
     void month;
+    this.militia(day, armies, skip);
     const b = this.b;
     if (!b || !this.submit || !armies.length) return;
     const pols = b.polityList();

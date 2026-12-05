@@ -87,6 +87,12 @@ const SEA_REACH_KM = 900;
 const SEA_COLONY_CHANCE = 0.2;
 /** Yearly roll for a realm with a fleet to propose portShare to a neighbour. */
 const PORT_SHARE_CHANCE = 0.12;
+/** GDD §6h.1 "Exploração por mar": yearly roll for a coastal chiefdom+ at peace to ship an explorador. */
+const SEA_SCOUT_CHANCE = 0.35;
+/** Sea exploration errands in the whole world at once (one per realm). */
+const SEA_SCOUT_MAX = 12;
+/** An explorador this close to the port (km) may be taken on board. */
+const SEA_SCOUT_PICK_KM = 250;
 
 const ideaIdx = (k: string): number => IDEAS.findIndex((d) => d.key === k);
 /** Research by need (researchNeed): toward the Galé on the coast, toward Ferro at war. */
@@ -94,7 +100,14 @@ const SEA_CHAIN = ["barcoRemo", "cobre", "vela", "bronze", "gale"].map(ideaIdx);
 const WAR_CHAIN = ["cobre", "bronze", "alavanca", "metalurgia", "ferro"].map(ideaIdx);
 
 /** Harness diagnostics only (never read by the sim). */
-export const navyAiStats = { thinks: 0, ports: 0, fleetsMax: 0, builds: 0, stock: 0, repairs: 0, strikes: 0, colonies: 0, embarks: 0, landings: 0, colonized: 0, portShare: 0, orders: {} as Record<string, number>, rejects: {} as Record<string, number> };
+export const navyAiStats = {
+  thinks: 0, ports: 0, fleetsMax: 0, builds: 0, stock: 0, repairs: 0, strikes: 0, colonies: 0, embarks: 0, landings: 0, colonized: 0, portShare: 0,
+  /** Sea exploration: errands started (to an unmet town / unknown land), explorers put ashore, by century. */
+  seaScouts: 0, seaScoutTown: 0, seaScoutLand: 0, seaScoutAshore: 0, seaScoutByCentury: [] as number[],
+  /** Each landing: the realm, day, peoples it knew and known-map blocks then (harness compares later). */
+  seaScoutLog: [] as { pol: number; day: number; met0: number; blocks0: number }[],
+  orders: {} as Record<string, number>, rejects: {} as Record<string, number>,
+};
 
 type Phase = "gather" | "board" | "sail" | "land" | "home";
 
@@ -328,8 +341,10 @@ export class NavyAi {
   }
 
   /** A sea cell next to the coast near (lon, lat) and the land cell beside it: the landing. */
-  private landing(lon: number, lat: number, maxR = 5): { sLon: number; sLat: number; tLon: number; tLat: number } | null {
+  private landing(lon: number, lat: number, maxR = 5, freeFor = 0): { sLon: number; sLat: number; tLon: number; tLat: number } | null {
     const grid = this.host.sh.ctx.world.grid;
+    // freeFor: only land that is free or that realm's own (a closed border refuses the disembark).
+    const owner = this.host.sh.ctx.field.owner;
     const c0 = simCellOf(lon, lat);
     const cx = c0 % SIM_W;
     const cy = (c0 - cx) / SIM_W;
@@ -350,7 +365,7 @@ export class NavyAi {
           const nx = (cx + dx + (k === 0 ? 1 : k === 1 ? -1 : 0) + SIM_W) % SIM_W;
           const ny = y + (k === 2 ? 1 : k === 3 ? -1 : 0);
           const nc = ny * SIM_W + nx;
-          if (grid.land[nc] >= 128 && grid.playable[nc]) ln = nc;
+          if (grid.land[nc] >= 128 && grid.playable[nc] && (!freeFor || !owner[nc] || owner[nc] === freeFor)) ln = nc;
         }
         if (ln < 0) continue;
         bestD = d;
@@ -374,6 +389,7 @@ export class NavyAi {
     for (const id of [...this.plans.keys()].sort((a, b) => a - b)) {
       const pl = this.plans.get(id)!;
       if (!h.sh.isAlive(pl.polity) || !this.fleetIds.has(id)) {
+        if (pl.colony === 2 && pl.army && h.sh.isAlive(pl.polity)) this.holdScout(pl.polity, pl.army, false, day);
         this.plans.delete(id);
         dirty = true;
       }
@@ -471,7 +487,10 @@ export class NavyAi {
     const idle = mine.filter((f) => !this.plans.has(f.id) && !f.moving && f.hull >= REPAIR_HULL && f.supplyTier !== "red" && f.transport > 0);
     if (idle.length) {
       if (atWar) this.planStrike(p, ports, idle[0], day);
-      else this.planColony(p, ports, idle[0], day);
+      else {
+        this.planColony(p, ports, idle[0], day);
+        if (!this.plans.has(idle[0].id)) this.planExplore(p, ports, idle[0], day);
+      }
     }
     // ---- portShare with a neighbour (yearly roll; relations decide) ----
     const prng = h.sh.rngFor("aiPortShare", p.id, day);
@@ -588,13 +607,87 @@ export class NavyAi {
     this.start({ fleet: f.id, polity: p.id, phase: "gather", army: col.id, pLon: port.lon, pLat: port.lat, ...land, colony: 1, since: day }, day);
   }
 
+  /**
+   * GDD §6h.1 "Exploração por mar": a coastal chiefdom, kingdom or empire at peace with an idle fleet ships an
+   * explorador to the nearest unmet people (or unknown land) on another land mass (war engine
+   * seaScoutTarget); an idle one near the port boards, else one is mustered there and boards later.
+   * Ashore it explores there on its own and melts away when done. One per realm, SEA_SCOUT_MAX worldwide.
+   */
+  private planExplore(p: PolityInfo, ports: number[], f: AiFleet, day: number): void {
+    const h = this.host;
+    if (POLITY_STAGE_INDEX[p.stage] < 2) return;
+    let all = 0;
+    for (const pl of this.plans.values())
+      if (pl.colony === 2) {
+        if (pl.polity === p.id) return;
+        all++;
+      }
+    if (all >= SEA_SCOUT_MAX) return;
+    if (!h.sh.rngFor("aiSeaScout", p.id, day).chance(SEA_SCOUT_CHANCE)) return;
+    const eng = this.engine();
+    const port = this.nearestPort(ports, f.lon, f.lat);
+    if (!eng?.seaScoutTarget || !port) return;
+    // The unmet town first, else unknown land: ashore on free land near it (the explorer walks the rest;
+    // sight ~180 km) on a course the fleet could sail (closed waters / open sea refuse it; "coastal" =
+    // the strictest hull).
+    const hk = eng.navy?.hooks;
+    let t: { lon: number; lat: number; town: boolean } | null = null;
+    let land: { sLon: number; sLat: number; tLon: number; tLat: number } | null = null;
+    for (let k = 0; k < 2 && !land; k++) {
+      t = eng.seaScoutTarget(p.id, port.lon, port.lat, day, k === 1);
+      if (!t) continue;
+      land = this.landing(t.lon, t.lat, 8, p.id);
+      if (land && hk?.seaPath) {
+        const r = hk.seaPath(p.id, "coastal", port.lon, port.lat, land.sLon, land.sLat);
+        if (!r || typeof r === "string") land = null;
+      }
+    }
+    if (!t || !land) return;
+    const sc = this.idleScout(p.id, port.lon, port.lat, day);
+    if (!sc && !this.submit({ kind: "buildUnit", polityId: p.id, settlementId: port.sid, unitKind: "explorador" }, day)) return;
+    navyAiStats.seaScouts++;
+    if (t.town) navyAiStats.seaScoutTown++;
+    else navyAiStats.seaScoutLand++;
+    const cent = Math.floor(day / 36500);
+    navyAiStats.seaScoutByCentury[cent] = (navyAiStats.seaScoutByCentury[cent] ?? 0) + 1;
+    this.start({ fleet: f.id, polity: p.id, phase: "gather", army: sc ? sc.id : 0, pLon: port.lon, pLat: port.lat, ...land, colony: 2, since: day }, day);
+  }
+
+  /** The war engine's sea-explorer helpers (optional). */
+  private engine(): {
+    seaScoutTarget?(pol: number, lon: number, lat: number, day: number, landOnly?: boolean): { lon: number; lat: number; town: boolean } | null;
+    unitHooks?: { knows?(a: number, b: number): boolean };
+    navy?: { hooks?: { seaPath?(polity: number, ship: string, lon0: number, lat0: number, lon1: number, lat1: number): unknown } };
+  } | null {
+    return ((this.host.sh.ctx.war as unknown as Row).engine ?? null) as ReturnType<NavyAi["engine"]>;
+  }
+
+  /**
+   * An own explorador near (lon, lat) not on an errand (lowest id). One exploring there is taken too
+   * (a fresh one mustered at the port with peoples left on its own land goes exploring at once).
+   */
+  private idleScout(p: PolityId, lon: number, lat: number, day: number): AiArmy | null {
+    for (const a of this.host.armiesToday(day))
+      if (a.polityId === p && a.kind === "scout" && !this.reservedSet.has(a.id) && !(a.flags & (ARMY_FLAG.inBattle | ARMY_FLAG.embarked)) && kmBetween(a.lon, a.lat, lon, lat) <= SEA_SCOUT_PICK_KM)
+        return a;
+    return null;
+  }
+
+  /** Held for the errand (the war engine keeps a delegated AI explorador from melting away), or let go. */
+  private holdScout(p: PolityId, id: number, on: boolean, day: number): void {
+    if (on) this.submit({ kind: "setExploring", polityId: p, armyId: id, on: false }, day);
+    this.submit({ kind: "setDelegated", polityId: p, armyId: id, delegated: on }, day);
+  }
+
   private start(plan: NavyPlan, day: number): void {
-    if (plan.colony) navyAiStats.colonies++;
-    else navyAiStats.strikes++;
+    if (plan.colony === 1) navyAiStats.colonies++;
+    else if (!plan.colony) navyAiStats.strikes++;
     this.plans.set(plan.fleet, plan);
     this.plans = new Map([...this.plans].sort((a, b) => a[0] - b[0]));
     this.rebuildReserved();
     this.submit({ kind: "moveFleet", polityId: plan.polity, fleetId: plan.fleet, toLon: plan.pLon, toLat: plan.pLat }, day);
+    if (!plan.army) return;
+    if (plan.colony === 2) this.holdScout(plan.polity, plan.army, true, day);
     this.submit({ kind: "move", polityId: plan.polity, armyId: plan.army, toLon: plan.pLon, toLat: plan.pLat }, day);
   }
 
@@ -614,13 +707,11 @@ export class NavyAi {
       const pl = this.plans.get(id)!;
       if (pl.fleet % 5 !== day % 5) continue;
       const f = fleets.find((x) => x.id === pl.fleet);
-      if (!f) {
-        this.plans.delete(id);
-        dirty = true;
-        continue;
-      }
       const a = pl.army ? (armies.find((x) => x.id === pl.army) ?? null) : null;
-      if (this.step(pl, f, a, day)) {
+      if (!f || this.step(pl, f, a, day)) {
+        // A sea explorer still held when the errand ends (fleet lost, or put ashore without landing
+        // where it meant to) is let go, so it melts away or explores like any idle AI explorador.
+        if (pl.colony === 2 && pl.army && a && this.host.sh.isAlive(pl.polity)) this.holdScout(pl.polity, pl.army, false, day);
         this.plans.delete(id);
         dirty = true;
       }
@@ -633,6 +724,8 @@ export class NavyAi {
     const P = pl.polity;
     const timeout = day - pl.since > PHASE_DAYS;
     const goHome = () => {
+      // A sea explorer not yet aboard is let go (it melts away at home like any idle AI explorador).
+      if (pl.colony === 2 && pl.army && (pl.phase === "gather" || pl.phase === "board")) this.holdScout(P, pl.army, false, day);
       pl.phase = "home";
       pl.since = day;
       pl.army = 0;
@@ -642,23 +735,40 @@ export class NavyAi {
     switch (pl.phase) {
       case "gather":
       case "board": {
+        // A sea explorer still to muster at the port: take it on as soon as it stands there.
+        if (pl.colony === 2 && !pl.army) {
+          if (timeout) return (goHome(), false);
+          const sc = this.idleScout(P, pl.pLon, pl.pLat, day);
+          if (sc) {
+            pl.army = sc.id;
+            this.rebuildReserved();
+            this.holdScout(P, sc.id, true, day);
+            this.submit({ kind: "move", polityId: P, armyId: sc.id, toLon: pl.pLon, toLat: pl.pLat }, day);
+          }
+          return false;
+        }
         // The land unit vanished (died / merged / disbanded) or the war ended for a strike: give up.
         if (!a || timeout || (!pl.colony && this.host.dip.warsOf(P) <= 0)) return (goHome(), false);
         const fk = kmBetween(f.lon, f.lat, pl.pLon, pl.pLat);
         const ak = kmBetween(a.lon, a.lat, f.lon, f.lat);
-        if (!f.moving && ak <= EMBARK_KM) {
+        // A sea explorer tries a little further out (the dispatcher's own reach decides; a cell is 30-39 km).
+        if (!f.moving && ak <= EMBARK_KM + (pl.colony === 2 ? 12 : 0)) {
           // Alongside: top the stock up for a strike (food for the host on the far shore), then board.
           if (!pl.colony && f.stockMax > 0 && f.stock < f.stockMax * STOCK_SHARE)
             this.submit({ kind: "fleetStock", polityId: P, fleetId: f.id, good: GOOD.grao, amount: Math.floor(f.stockMax * STOCK_SHARE - f.stock) }, day);
-          if (this.submit({ kind: "embark", polityId: P, armyId: a.id, fleetId: f.id }, day) && sail()) {
+          // A sea explorer once aboard sails on (the sail phase retries a refused course; it is gone from land).
+          if (this.submit({ kind: "embark", polityId: P, armyId: a.id, fleetId: f.id }, day) && (sail() || pl.colony === 2)) {
             pl.phase = "sail";
             pl.since = day;
-          } else pl.phase = "board";
-          return false;
+            return false;
+          }
+          pl.phase = "board";
+          // A sea explorer out of reach steps to the water's edge below (else wait for the next step).
+          if (pl.colony !== 2) return false;
         }
         if (f.moving) {
           // Fleet still sailing to the port: the land unit walks to the port town meanwhile.
-          if (!(a.flags & ARMY_FLAG.moving) && kmBetween(a.lon, a.lat, pl.pLon, pl.pLat) > 8) this.submit({ kind: "move", polityId: P, armyId: a.id, toLon: pl.pLon, toLat: pl.pLat }, day);
+          if (!(a.flags & ARMY_FLAG.moving) && kmBetween(a.lon, a.lat, pl.pLon, pl.pLat) > (pl.colony === 2 ? 60 : 8)) this.submit({ kind: "move", polityId: P, armyId: a.id, toLon: pl.pLon, toLat: pl.pLat }, day);
           return false;
         }
         // Anchored where its sea route ended: too far from the port means the route failed.
@@ -666,16 +776,30 @@ export class NavyAi {
         // The land unit walks to the shore beside the fleet (once per step, only when idle).
         if (!(a.flags & ARMY_FLAG.moving)) {
           const shore = this.landing(f.lon, f.lat, 2);
-          const tLon = shore ? shore.tLon : pl.pLon;
-          const tLat = shore ? shore.tLat : pl.pLat;
-          if (kmBetween(a.lon, a.lat, tLon, tLat) > 8) this.submit({ kind: "move", polityId: P, armyId: a.id, toLon: tLon, toLat: tLat }, day);
+          let tLon = shore ? shore.tLon : pl.pLon;
+          let tLat = shore ? shore.tLat : pl.pLat;
+          // A sea explorer goes to the water's edge of that shore cell, toward the fleet (cell centres
+          // are 30-39 km apart, the embark reach is ~30 km).
+          if (pl.colony === 2 && shore) {
+            let dLon = f.lon - tLon;
+            if (dLon > 180) dLon -= 360;
+            else if (dLon < -180) dLon += 360;
+            const eLon = tLon + dLon * 0.45;
+            const eLat = tLat + (f.lat - tLat) * 0.45;
+            if (this.host.sh.ctx.world.grid.land[simCellOf(eLon, eLat)] >= 128) {
+              tLon = eLon;
+              tLat = eLat;
+            }
+          }
+          if (kmBetween(a.lon, a.lat, tLon, tLat) > (pl.colony === 2 ? 3 : 8)) this.submit({ kind: "move", polityId: P, armyId: a.id, toLon: tLon, toLat: tLat }, day);
         }
         return false;
       }
       case "sail": {
         if (f.carried <= 0) {
           // Ashore: a colono founds its aldeia where it landed; a host is the tactics' again.
-          if (pl.colony) this.colonizeNear(P, pl.tLon, pl.tLat, day);
+          if (pl.colony === 1) this.colonizeNear(P, pl.tLon, pl.tLat, day);
+          else if (pl.colony === 2) this.exploreNear(P, pl.tLon, pl.tLat, day);
           goHome();
           return false;
         }
@@ -689,7 +813,12 @@ export class NavyAi {
           }
           return false;
         }
-        if (!f.moving) sail();
+        // A sea explorer whose course is refused (closed sea) is put back ashore at the port at once.
+        if (!f.moving && !sail() && pl.colony === 2 && kmBetween(f.lon, f.lat, pl.pLon, pl.pLat) <= 150) {
+          this.submit({ kind: "disembark", polityId: P, fleetId: f.id, toLon: pl.pLon, toLat: pl.pLat }, day);
+          pl.phase = "home";
+          pl.since = day;
+        }
         return false;
       }
       case "land":
@@ -711,6 +840,24 @@ export class NavyAi {
     for (const a of this.host.armiesToday(day))
       if (a.polityId === p && a.kind === "colonists" && kmBetween(a.lon, a.lat, lon, lat) <= 60) {
         this.submit({ kind: "colonize", polityId: p, armyId: a.id }, day);
+        return;
+      }
+  }
+
+  /** The realm's explorador just put ashore near (lon, lat) explores on its own from there. */
+  private exploreNear(p: PolityId, lon: number, lat: number, day: number): void {
+    for (const a of this.host.armiesToday(day))
+      if (a.polityId === p && a.kind === "scout" && !(a.flags & ARMY_FLAG.exploring) && kmBetween(a.lon, a.lat, lon, lat) <= 60) {
+        if (!this.submit({ kind: "setExploring", polityId: p, armyId: a.id, on: true }, day)) return;
+        navyAiStats.seaScoutAshore++;
+        // Harness only (never read by the sim): what the realm knew at the landing.
+        const knows = this.engine()?.unitHooks?.knows;
+        let met0 = 0;
+        if (knows) for (const q of this.host.sh.politiesToday(day)) if (q.id !== p && knows(p, q.id)) met0++;
+        const m = this.host.sh.ctx.world.fog?.landMap?.(p);
+        let blocks0 = 0;
+        if (m) for (let i = 0; i < m.length; i++) for (let v = m[i]; v; v &= v - 1) blocks0++;
+        navyAiStats.seaScoutLog.push({ pol: p, day, met0, blocks0 });
         return;
       }
   }

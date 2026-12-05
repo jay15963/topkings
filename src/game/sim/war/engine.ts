@@ -151,6 +151,16 @@ const AI_SCOUT_REACH_KM = 900;
 /** An AI explorador heads home after this many days in the field (bounds a hunt that cannot get through). */
 const AI_SCOUT_DAYS = 4 * 365;
 /**
+ * GDD §6h.1 "Exploração por mar": a fresh AI explorador with nothing to find on its own land mass waits
+ * this long at home for the naval AI to ship it (then melts away); one held by the naval AI (the
+ * delegated bit on an AI realm's scout) is never retired while on that errand (≤ AI_SCOUT_DAYS).
+ */
+const AI_SEA_SCOUT_WAIT = 60;
+/** Unknown land across the water a sea explorer may be sent to (km from the port). */
+const AI_SEA_SCOUT_LAND_KM = 700;
+/** An AI explorador put ashore abroad roams unknown land this long after landing when no people is left. */
+const AI_SEA_SCOUT_ROAM_DAYS = 540;
+/**
  * A land wish (GDD §6h.1 "Mapa conhecido da IA") sends AI exploradores to unknown blocks inside the
  * asking Vila's colony ring (COLONY_RING cells) plus this many cells of slack.
  */
@@ -898,17 +908,18 @@ export class WarEngine {
    * GDD §6f levante: the rebel host musters at once in the town that rose (no stage, cap, manpower or
    * Autoridade gate: the people take up arms). The men were already taken from the risen towns.
    */
-  spawnRebelHost(polity: number, sid: number, men: number, day: number): number {
+  spawnRebelHost(polity: number, sid: number, men: number, day: number, floor = MIN_ARMY_MEN, drawn = 0): number {
     const b = this.bridge;
     if (!b || this.S.order.length >= MAX || !this.checkActive()) return 0;
     const st = b.raw(sid);
     if (!st || !st.alive || st.polity !== polity) return 0;
-    const n = Math.max(MIN_ARMY_MEN, Math.floor(men));
+    const n = Math.max(floor, Math.floor(men));
     const ord = this.nextOrdinal(polity);
     const q = 0.75 + 0.05 * st.stage;
     const s = this.spawn(0, polity, n, st.cell, st.lon, st.lat, day, sid, q, hostName(b.shortName(polity) || "Sem-Nome", ord), ord);
     if (s < 0) return 0;
-    this.S.drawn[s] = 0;
+    // A militia's men go home when it disbands (like a levy); a rising's rebels do not.
+    this.S.drawn[s] = drawn;
     return this.S.id[s];
   }
 
@@ -1525,7 +1536,7 @@ export class WarEngine {
         return;
       }
       // AI scouts back home from exploring melt into the town (frees the realm for a fresh party).
-      if (S.kind[s] === 2 && !this.isPlayerDriven(s) && this.disband(S.polity[s], S.id[s], day).ok) {
+      if (S.kind[s] === 2 && !this.isPlayerDriven(s) && !this.seaHeld(s, day) && this.disband(S.polity[s], S.id[s], day).ok) {
         this.scoutStats.home++;
         return;
       }
@@ -1554,8 +1565,20 @@ export class WarEngine {
     const home = this.bridge?.raw(S.home[s]);
     const ai = this.isAiRealmUnit(s);
     const rng = createRng(mixSeed(this.seed, "explore", S.id[s], day));
-    const hLon = home ? home.lon : S.lon[s];
-    const hLat = home ? home.lat : S.lat[s];
+    let hLon = home ? home.lon : S.lon[s];
+    let hLat = home ? home.lat : S.lat[s];
+    // GDD §6h.1 "Exploração por mar": an AI party put ashore on another land mass hunts around where it
+    // stands (its home's land mass is out of reach on foot); done, it melts away there (retireScout).
+    let abroad = false;
+    if (ai) {
+      const comp = this.landComp();
+      const cc = comp[S.cell[s]];
+      if (cc && cc !== comp[simCellOf(wrapLon(hLon), hLat)]) {
+        abroad = true;
+        hLon = S.lon[s];
+        hLat = S.lat[s];
+      }
+    }
     // GDD §6h.1: an AI party hunts the nearest peoples its realm has not met (within AI_SCOUT_REACH_KM
     // of home) or unknown land its realm wants to settle, and turns home when nothing is left or after
     // AI_SCOUT_DAYS in the field.
@@ -1564,9 +1587,11 @@ export class WarEngine {
       if (target.land) this.scoutStats.legsLand++;
       else this.scoutStats.legsTown++;
     }
-    if (S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC || (ai && !target)) {
+    // Abroad with no unmet people left in reach: it roams the unknown land for a while (map only).
+    const roam = abroad && !target && day - S.raised[s] <= AI_SEA_SCOUT_ROAM_DAYS;
+    if (S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC || (ai && !target && !roam)) {
       S.flags[s] &= ~ARMY_FLAG.exploring;
-      const back = !!home && home.polity === pol && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) > 30;
+      const back = !abroad && !!home && home.polity === pol && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) > 30;
       const moving = back && !this.requestMove(s, home.lon, home.lat, day);
       // Home lost or already there: an AI party melts away at once instead of standing idle for ever.
       if (ai && !moving) {
@@ -1657,8 +1682,62 @@ export class WarEngine {
 
   /** An AI party done exploring: melts into its town on own land, else (abroad, no way home) is gone. */
   private retireScout(s: number, day: number): void {
+    if (this.seaHeld(s, day)) return;
     if (this.disband(this.S.polity[s], this.S.id[s], day).ok) this.scoutStats.home++;
     else this.kill(s);
+  }
+
+  /**
+   * GDD §6h.1 "Exploração por mar": an AI party kept for the naval AI: held by an errand (delegated bit,
+   * within AI_SCOUT_DAYS of mustering), or fresh and idle (AI_SEA_SCOUT_WAIT days to be picked up).
+   */
+  private seaHeld(s: number, day: number): boolean {
+    const S = this.S;
+    if (!this.isAiRealmUnit(s) || S.flags[s] & ARMY_FLAG.exploring || S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC) return false;
+    const age = day - S.raised[s];
+    if (S.flags[s] & ARMY_FLAG.delegated) return age <= AI_SCOUT_DAYS;
+    const home = this.bridge?.raw(S.home[s]);
+    // Just put ashore (spawned again on landing): a few days for the naval AI to send it exploring.
+    return age < AI_SEA_SCOUT_WAIT && (age <= 10 || (!!home && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) <= 100));
+  }
+
+  /**
+   * Naval AI (GDD §6h.1 "Exploração por mar"): where an explorador shipped from the port at lon/lat
+   * would go: the nearest town of a realm `pol` has not met on ANOTHER land mass within
+   * AI_SCOUT_REACH_KM, else the nearest block of its known map not yet known on another land mass within
+   * AI_SEA_SCOUT_LAND_KM (its best cell; only that with landOnly). Null when there is nothing across the water.
+   */
+  seaScoutTarget(pol: number, lon: number, lat: number, day: number, landOnly = false): { lon: number; lat: number; town: boolean } | null {
+    if (!this.bridge || !this.unitHooks.knows) return null;
+    const comp = this.landComp();
+    const hc = comp[simCellOf(wrapLon(lon), lat)];
+    if (!hc) return null;
+    const rng = createRng(mixSeed(this.seed, "seaScout", pol, day));
+    const town = landOnly ? null : this.scoutTownTarget(pol, lon, lat, lon, lat, hc, rng, true);
+    if (town) return { lon: town.lon, lat: town.lat, town: true };
+    const m = this.ctx.world.fog?.landMap?.(pol);
+    if (!m) return null;
+    const reps = this.landReps();
+    const c0 = simCellOf(wrapLon(lon), lat);
+    const bx = Math.floor((c0 % SIM_W) / LAND_BLOCK);
+    const by = Math.floor(Math.floor(c0 / SIM_W) / LAND_BLOCK);
+    const R = 6;
+    let best = -1;
+    let bKm = Infinity;
+    for (let gy = Math.max(0, by - R); gy <= Math.min(LAND_H - 1, by + R); gy++)
+      for (let gx = bx - R; gx <= bx + R; gx++) {
+        const k = gy * LAND_W + (((gx % LAND_W) + LAND_W) % LAND_W);
+        if (m[k >> 3] & (1 << (k & 7))) continue;
+        const c = reps[k];
+        if (c < 0 || !comp[c] || comp[c] === hc) continue;
+        const km = kmBetween(lon, lat, simLonOf(c), simLatOf(c));
+        if (km > AI_SEA_SCOUT_LAND_KM) continue;
+        if (km < bKm || (km === bKm && c < best)) {
+          bKm = km;
+          best = c;
+        }
+      }
+    return best >= 0 ? { lon: simLonOf(best), lat: simLatOf(best), town: false } : null;
   }
 
   /**
@@ -1764,7 +1843,7 @@ export class WarEngine {
   private repGrid: Int32Array | null = null;
 
   /** The nearest town of a realm `pol` has not met (see scoutTarget); with no rng the first found. */
-  private scoutTownTarget(pol: number, lon: number, lat: number, hLon: number, hLat: number, hc: number, rng: Rng | null): Readonly<Settlement> | null {
+  private scoutTownTarget(pol: number, lon: number, lat: number, hLon: number, hLat: number, hc: number, rng: Rng | null, abroad = false): Readonly<Settlement> | null {
     const b = this.bridge!;
     const knows = this.unitHooks.knows!;
     const lin = b.lineageOf(pol);
@@ -1794,7 +1873,8 @@ export class WarEngine {
       for (const st of byLat[y]) {
         const q = st.polity;
         if (!st.alive || q === pol || seen[q] === 2) continue;
-        if (comp[st.cell] !== hc || kmBetween(hLon, hLat, st.lon, st.lat) > AI_SCOUT_REACH_KM) continue;
+        // abroad (naval AI): only towns on another land mass than hc.
+        if ((abroad ? !comp[st.cell] || comp[st.cell] === hc : comp[st.cell] !== hc) || kmBetween(hLon, hLat, st.lon, st.lat) > AI_SCOUT_REACH_KM) continue;
         if (seen[q] === 0) {
           seen[q] = b.lineageOf(q) === lin || knows(pol, q) || b.stageOf(q) === "band" ? 2 : 1;
           touched.push(q);
@@ -5443,19 +5523,26 @@ export class WarEngine {
     }
     for (const q of S.builds) if (real[q.polity] && AI_ROLE_OF[q.k] >= 0) rc[q.polity * 3 + AI_ROLE_OF[q.k]]++;
     for (const [p, c] of S.cap) {
-      if (p === player || !real[p] || c[0] >= c[1] || ((p + S.month) & 1) !== 0) continue;
+      if (p === player || !real[p] || c[0] >= c[1]) continue;
+      // A realm at real war with no host at all (no unit, none queued, no levy) musters at once, every
+      // month, two units (a whole host): defenders were overrun before their first band (GDD §6h.1).
+      const none = rc[p * 3] + rc[p * 3 + 1] + rc[p * 3 + 2] === 0 && !this.hasHost(p);
+      if (!none && ((p + S.month) & 1) !== 0) continue;
       const capSid = b.capitalOf(p);
       if (!capSid || this.buildsAt(capSid) > 0) continue;
       const st = b.raw(capSid);
       if (!st || st.polity !== p) continue;
-      // Most lacking role (count / share), shock only from a Cidade's stage up; fall back down the list.
-      const n0 = rc[p * 3];
-      const n1 = rc[p * 3 + 1];
-      const n2 = rc[p * 3 + 2];
-      const order = [0, 1, 2].sort((x, y) => [n0, n1, n2][x] / AI_ROLE_SHARE[x] - [n0, n1, n2][y] / AI_ROLE_SHARE[y] || x - y);
-      let pick: UnitTypeId | null = null;
-      for (const role of order) if ((pick = this.aiRolePick(p, role, st.stage, st.mobile))) break;
-      if (pick && this.buildUnit(p, capSid, pick, day).ok) rc[p * 3 + AI_ROLE_OF[UNIT_CODE[pick]]]++;
+      for (let k = none ? 2 : 1; k > 0; k--) {
+        // Most lacking role (count / share), shock only from a Cidade's stage up; fall back down the list.
+        const n0 = rc[p * 3];
+        const n1 = rc[p * 3 + 1];
+        const n2 = rc[p * 3 + 2];
+        const order = [0, 1, 2].sort((x, y) => [n0, n1, n2][x] / AI_ROLE_SHARE[x] - [n0, n1, n2][y] / AI_ROLE_SHARE[y] || x - y);
+        let pick: UnitTypeId | null = null;
+        for (const role of order) if ((pick = this.aiRolePick(p, role, st.stage, st.mobile))) break;
+        if (!pick || !this.buildUnit(p, capSid, pick, day).ok) break;
+        rc[p * 3 + AI_ROLE_OF[UNIT_CODE[pick]]]++;
+      }
     }
     for (const s of S.order) {
       const p = S.polity[s];
@@ -5556,6 +5643,13 @@ export class WarEngine {
     for (let i = 0; i < warring.length; i++) real[warring[i]] = 0;
   }
 
+  /** Realm p has a soldier host in the field (aiUnits). */
+  private hasHost(p: number): boolean {
+    const S = this.S;
+    for (const s of S.order) if (S.polity[s] === p && S.kind[s] === 0) return true;
+    return false;
+  }
+
   /** Host slot s of realm p stands at one of p's critical towns (aiUnits disband guard). */
   private atCritTown(p: number, s: number): boolean {
     const S = this.S;
@@ -5580,6 +5674,36 @@ export class WarEngine {
   aiMayMove(polity: number, lon: number, lat: number, day: number): boolean {
     if (!this.mayEnter(polity, lon, lat)) return false;
     return !this.S.wards.length || this.wardAt(polity, lon, lat, day) < 0 || this.ctx.field.owner[simCellOf(wrapLon(lon), lat)] === polity;
+  }
+
+  /**
+   * AI reach pre-check (tactics/strategy; GDD §6h.1): (aLon, aLat) and (bLon, bLat) lie on the same
+   * walkable land (landComp: the exploradores' connected land of the planner grid). A point on an
+   * impassable cell (a coastal town, a host at the shore) takes the land of the nearest walkable cell
+   * within 2 cells; a host out at sea (aboard) → true. Pure: static grid, never saved.
+   */
+  aiSameLand(aLon: number, aLat: number, bLon: number, bLat: number): boolean {
+    const a = this.landNear(simCellOf(wrapLon(aLon), aLat));
+    const b = this.landNear(simCellOf(wrapLon(bLon), bLat));
+    return a === 0 || (b !== 0 && a === b);
+  }
+
+  /** Land component of `cell`, else of the first walkable cell in the 3×3 then 5×5 ring (0 = none). */
+  private landNear(cell: number): number {
+    const comp = this.landComp();
+    if (comp[cell]) return comp[cell];
+    const x = cell % SIM_W;
+    const y = (cell - x) / SIM_W;
+    for (let r = 1; r <= 2; r++)
+      for (let dy = -r; dy <= r; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= SIM_H) continue;
+        for (let dx = -r; dx <= r; dx++) {
+          const c = comp[yy * SIM_W + ((x + dx + SIM_W) % SIM_W)];
+          if (c) return c;
+        }
+      }
+    return 0;
   }
 
   // ---- read side (view only) ----
