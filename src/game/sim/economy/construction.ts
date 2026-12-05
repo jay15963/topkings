@@ -12,6 +12,7 @@ import {
   ECON_CYCLE_DAYS,
   GOOD,
   GOOD_COUNT,
+  MAX_BUILDING_LEVEL,
   MAX_LOTS,
   STRATA_COUNT,
   type EconOrder,
@@ -561,6 +562,12 @@ export interface CoreParts {
    * money and goods aside: the AI checks before ordering, instead of collecting refusals.
    */
   canStart(slot: number, s: EconSettlementView, b: number): boolean;
+  /**
+   * The 7 area potentials (0..255) of the town in `slot` into out[0..6]. A town the core has not
+   * adopted yet (founded this month, or a reused slot still holding the previous town's values) gets
+   * them computed fresh by the same rule adopt() uses. Read-only: never adopts or touches sim state.
+   */
+  areaView(slot: number, s: EconSettlementView | null, out: Uint8Array): void;
 }
 
 /**
@@ -807,6 +814,28 @@ export function createCoreParts(opts: {
     }
   }
 
+  /** The core holds this town's own extras in `slot` (adopt() ran for it). */
+  function isBound(slot: number, s: EconSettlementView): boolean {
+    return slot >= 0 && slot < boundId.length && boundId[slot] === s.id && (slot + 1) * 7 <= core.area.length;
+  }
+  const areaTmp = new Uint8Array(7);
+  function areaView(slot: number, s: EconSettlementView | null, out: Uint8Array): void {
+    if (s && !isBound(slot, s)) {
+      out.fill(0, 0, 7);
+      if (opts.area) opts.area(s, out, 0);
+      else {
+        const dp = deps ?? opts.getDeps();
+        if (dp) defaultArea(dp, s, out, 0);
+      }
+      return;
+    }
+    if (slot < 0 || (slot + 1) * 7 > core.area.length) {
+      out.fill(0, 0, 7);
+      return;
+    }
+    for (let k = 0; k < 7; k++) out[k] = core.area[slot * 7 + k];
+  }
+
   function prep(h: HostSlots, slot: number, s: EconSettlementView, r: HostRealm | null): boolean {
     deps = opts.getDeps();
     if (!deps) return false;
@@ -998,15 +1027,23 @@ export function createCoreParts(opts: {
     },
     core: () => core,
     templeFe: (slot) => (slot >= 0 && slot < core.cap ? core.fe[slot] : 0),
+    areaView,
     canStart(slot, s, b) {
       const d = opts.getDeps();
-      if (!d || b < 0 || b >= BUILDINGS.length || (slot + 1) * 7 > core.area.length) return false;
+      if (!d || slot < 0 || b < 0 || b >= BUILDINGS.length) return false;
       const T = coreTables();
       const def = BUILDINGS[b];
       if (s.stage < def.minStage) return false;
       if (def.coastal && d.grid.coastKm[s.cell] > 15) return false;
       const ideas = d.ideasMask(s.polity);
       if (methodsMask(b, ideas, opts.silenced ? opts.silenced() : false) === 0) return false;
+      // A town not adopted yet (founded this month): its land as it will be, not the slot's old bytes.
+      if (!isBound(slot, s) && T.areaKey[b] >= 0) {
+        areaView(slot, s, areaTmp);
+        const v = areaTmp[T.areaKey[b]];
+        return v > 0 && Math.min(def.maxLevel, MAX_BUILDING_LEVEL, Math.ceil((v / 255) * 5)) >= 1;
+      }
+      if ((slot + 1) * 7 > core.area.length) return false;
       let dep = -1;
       if (T.depositGoods[b] !== 0) {
         if (core.deposits.length === 0) return false;

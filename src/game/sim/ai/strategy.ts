@@ -10,11 +10,13 @@ import {
   AI_WAR_INTENT_MIN_DAYS,
   ARMY_FLAG,
   MAX_ARMIES_BY_STAGE,
-  MAX_COLONISTS_PER_REALM,
   MIN_ARMY_MEN,
   ORDER_COST,
   POLITY_STAGE_INDEX,
   SIM_W,
+  simCellOf,
+  simLatOf,
+  simLonOf,
   type Order,
   type PolityId,
   type PolityInfo,
@@ -26,7 +28,12 @@ import * as T from "../society/tuning";
 import { kmBetween } from "../society/dmath";
 import { fnvWord } from "../world/math";
 import { readJson, writeJson } from "../save/codec";
-import { monthOf, pairKey } from "../crown/shared";
+import { monthOf, pairKey, yearASOf } from "../crown/shared";
+import { riverWithin } from "../world/grid";
+// Site search ring (COLONY_RING_MIN…COLONY_RING cells, ~120–390 km), shared with the explorers.
+import { COLONY_RING, COLONY_RING_MIN, landAiStats, landBlockOf } from "../world/fog";
+import { areaPotentials } from "../economy/deposits";
+import { AREA_POTENTIAL } from "../economy/types";
 import type { AiArmy, AiHost } from "./host";
 import type { NavyAi, NavyState } from "./navy";
 
@@ -54,13 +61,24 @@ const REACH_COOLDOWN_YEARS = 10;
 const REACH_MIN_AGE_YEARS = 10;
 const REACH_POP_RATIO = 1.1;
 /**
- * AI colonists (M2a-2, §2.9): only realms in the player's neighbourhood (march-neighbours) and the
- * delegated/bot player realm send columns (elsewhere the M1 abstract colonization keeps the M1
- * rhythm, Decision 9). One seeded roll per think; a vila+ with this many people; at peace, solvent.
+ * Every AI realm colonizes with real columns since 2026-12-05 (GDD §6h.1): yearly roll by stage index
+ * (band, tribe, chiefdom, kingdom, empire) × the realm's temperament; a chiefdom/kingdom with a Vila
+ * and free green land in reach founds ~2–5 towns a century (plus the society's budding).
  */
-const COLONY_CHANCE = 0.25;
+const COLONY_CHANCE_BY_STAGE: readonly number[] = [0, 0.025, 0.04, 0.05, 0.05];
 const COLONY_MIN_POP = 3000;
-const COLONY_RIQUEZA = 120;
+const COLONY_RIQUEZA = 80;
+/** Restless realms (mean loyalty deficit) keep their people home. */
+const COLONY_MAX_UNREST = 0.45;
+/** The land must keep the colony's aldeia (people), the green of the founding colours. */
+const COLONY_KEEP_PEOPLE = 1000;
+/** Founding checks per site search (best-scored candidates first). */
+const COLONY_CHECKS = 40;
+/** A realm that found no known site asks its explorers for land this long (GDD §6h.1 "Mapa conhecido da IA"). */
+const COLONY_WISH_DAYS = 6 * 365;
+
+/** AI colonist diagnostics (harness only; never read by the sim). */
+export const colonyAiStats = { thinks: 0, rolls: 0, wishRetries: 0, noSource: 0, noSite: 0, sent: 0, refused: 0, retargeted: 0, disbanded: 0, sentHome: 0, siteScouted: 0, siteKnown: 0 };
 /**
  * Crown-era AI war gates ("mais guerras, mais batalhas", 2026-12-01; NEAR roll/cooldown raised in the M4
  * fix pass 4, 2026-12-02, after the Tesouro sinks thinned real wars 866 → 725 per 1000 y). While a dynasty rules the society's
@@ -109,6 +127,10 @@ export class Strategy {
   urgent = new Set<PolityId>();
   /** M5 Passada B naval AI (set by createWarAi): overseas targets + its state rides this save. */
   navy: NavyAi | null = null;
+  /** Scratch candidates of colonySite (no state). */
+  private siteBuf: { c: number; score: number }[] = [];
+  /** Scratch area potentials of colonySite (no state). */
+  private potBuf = new Uint8Array(8);
 
   constructor(host: AiHost) {
     this.host = host;
@@ -248,27 +270,71 @@ export class Strategy {
   }
 
   /**
-   * AI colonists (§2.9): at peace, a vila+ (stage ≥ 2) of ≥ COLONY_MIN_POP sends a column to free land
-   * 3–6 cells away (unowned or own frontier, ≥ 2 cells from any settlement). The war module validates
-   * and founds the aldeia on arrival; a refusal costs nothing.
+   * AI colonists (§2.9; GDD §6h.1 "IA que coloniza", 2026-12-05): every AI realm (not only the
+   * player's march-neighbours) at peace, tribe+, solvent and fed, with a Vila of ≥ COLONY_MIN_POP and
+   * room under its settlement capacity, rolls once a year (COLONY_CHANCE_BY_STAGE × a fixed per-realm
+   * temperament) and sends one column to the best free site in reach (colonySite). A column of its own
+   * standing idle (refused on arrival, route lost, a colono trained for the navy and left in port) is
+   * sent to a new site, else disbanded back into its town: it never blocks the realm forever.
    */
   private colonize(p: PolityInfo, day: number, isPlayer: boolean): void {
     const h = this.host;
-    const pl = h.playerPolity;
-    if (!isPlayer && !(pl && h.reach.has(pl, p.id))) return;
-    if (POLITY_STAGE_INDEX[p.stage] < 1) return;
-    const eco = h.sh.ctx.war.economy(p.id);
-    if (!eco || eco.riqueza < COLONY_RIQUEZA || (eco.colonists ?? 0) >= MAX_COLONISTS_PER_REALM) return;
-    for (const a of h.armiesToday(day))
-      if (a.polityId === p.id && a.kind === "colonists") {
-        // The player's columns wait for Colonizar on arrival (2026-12-04): the headless bot presses it.
-        if (isPlayer && !(a.flags & ARMY_FLAG.moving)) this.emit({ kind: "colonize", polityId: p.id, armyId: a.id }, day, isPlayer);
-        return;
-      }
+    const si = POLITY_STAGE_INDEX[p.stage];
+    colonyAiStats.thinks++;
+    if (si < 1) return;
     const b = h.sh.bridge;
     if (!b) return;
+    for (const a of h.armiesToday(day))
+      if (a.polityId === p.id && a.kind === "colonists") {
+        if (a.flags & ARMY_FLAG.moving) return;
+        // The player's columns wait for Colonizar on arrival (2026-12-04): the headless bot presses it.
+        if (isPlayer) {
+          this.emit({ kind: "colonize", polityId: p.id, armyId: a.id }, day, isPlayer);
+          return;
+        }
+        // A colono on a navy errand (waiting for its fleet) is the navy's.
+        if (this.navy?.reserved(a.id)) return;
+        const site = this.colonySite(p.id, simCellOf(a.lon, a.lat), h.sh.rngFor("aiColonyRetarget", p.id, day), day, true);
+        if (site >= 0 && h.submit({ kind: "move", polityId: p.id, armyId: a.id, toLon: simLonOf(site), toLat: simLatOf(site) }, day).ok) {
+          colonyAiStats.retargeted++;
+          return;
+        }
+        // No land site: a colono waiting in one of its towns stays for the navy (chiefdom+ ship colonos
+        // overseas); otherwise it melts back into its people, or walks home first when off its land.
+        let home = 0;
+        let homeKm = Infinity;
+        for (const sid of b.settlementsOf(p.id)) {
+          const s = b.settlement(sid);
+          if (!s) continue;
+          const km = kmBetween(a.lon, a.lat, s.lon, s.lat);
+          if (km < homeKm) {
+            homeKm = km;
+            home = sid;
+          }
+        }
+        if (homeKm <= 30 && si >= 2) return;
+        if (h.submit({ kind: "disband", polityId: p.id, armyId: a.id }, day).ok) colonyAiStats.disbanded++;
+        else if (home) {
+          const s = b.settlement(home)!;
+          if (h.submit({ kind: "move", polityId: p.id, armyId: a.id, toLon: s.lon, toLat: s.lat }, day).ok) colonyAiStats.sentHome++;
+        }
+        return;
+      }
+    const eco = h.sh.ctx.war.economy(p.id);
+    if (!eco || eco.riqueza < COLONY_RIQUEZA || eco.autoridade < ORDER_COST.colonistsAutoridade + 5) return;
+    // No runaway: hungry, broke or restless realms and crowns at their settlement capacity stay home.
+    if (eco.comida < 0 || (eco.riquezaNet < 0 && eco.riqueza < COLONY_RIQUEZA * 3) || p.unrest > COLONY_MAX_UNREST) return;
+    if (p.settlements >= T.CAPACITY_SETTLEMENTS[si] * T.FOUND_CAPACITY_SLACK) return;
     const rng = h.sh.rngFor("aiColony", p.id, day);
-    if (!rng.chance(COLONY_CHANCE)) return;
+    // Fixed temperament per realm (0.7…1.3): some peoples spread, others stay.
+    const temper = 0.7 + 0.6 * ((fnvWord(0x9e3779b9, p.id) >>> 8) / 16777216);
+    // GDD §6h.1 "Mapa conhecido da IA": a realm whose last roll found no known site keeps looking
+    // every year while its explorers search for land (the wish), without a new roll.
+    const fog = isPlayer ? undefined : h.sh.ctx.world.fog;
+    const wish = fog?.landWish ? fog.landWish(p.id, day) : -1;
+    if (wish < 0 && !rng.chance(COLONY_CHANCE_BY_STAGE[si] * temper)) return;
+    if (wish < 0) colonyAiStats.rolls++;
+    else colonyAiStats.wishRetries++;
     let from = 0;
     let fromPop = 0;
     for (const sid of b.settlementsOf(p.id)) {
@@ -279,46 +345,95 @@ export class Strategy {
       }
     }
     const src = from ? b.settlement(from) : null;
-    if (!src) return;
+    if (!src) {
+      colonyAiStats.noSource++;
+      return;
+    }
+    const best = this.colonySite(p.id, src.cell, rng, day, !isPlayer);
+    if (best < 0) {
+      colonyAiStats.noSite++;
+      // No known green site: the explorers look for land around this Vila (war engine aiScouts).
+      if (wish < 0) fog?.wishLand?.(p.id, src.cell, day + COLONY_WISH_DAYS);
+      return;
+    }
+    fog?.clearLandWish?.(p.id);
+    if (!isPlayer) {
+      if (landAiStats.scouted.has(p.id * 65536 + landBlockOf(best))) colonyAiStats.siteScouted++;
+      else colonyAiStats.siteKnown++;
+    }
+    const r = this.emit({ kind: "sendColonists", polityId: p.id, settlementId: from, toLon: simLonOf(best), toLat: simLatOf(best) }, day, isPlayer);
+    if (r.ok) colonyAiStats.sent++;
+    else colonyAiStats.refused++;
+  }
+
+  /**
+   * The colony site for a realm around `cell` (GDD §6h.1): free or own land 3–COLONY_RING cells away
+   * whose land keeps the 1,000-person aldeia with Campos > 0 (the green of the founding colours: food3 ×
+   * FOOD_PEOPLE × era × TOWN_CAP_MULT × √2 ≥ 1000 and landCampos > 0), scored by that food with a
+   * river and a coast bonus and a small distance cost, and pre-validated with the very founding check the order uses (100 km from every
+   * town, off the nodes, no Ermo, no Rascunho guard, no foreign land). One of the best few is picked by
+   * `rng` so a site whose route failed is not retried forever. −1 = none.
+   */
+  private colonySite(polity: PolityId, cell: number, rng: { next(): number }, day: number, knownOnly: boolean): number {
+    const h = this.host;
+    const b = h.sh.bridge;
+    if (!b) return -1;
+    // GDD §6h.1 "Mapa conhecido da IA": an AI realm only weighs land its known map covers.
+    const known = knownOnly ? (h.sh.ctx.world.fog?.landMap?.(polity) ?? null) : null;
     const grid = h.sh.ctx.world.grid;
     const owner = h.sh.ctx.field.owner;
-    const cx = src.cell % SIM_W;
-    const cy = (src.cell - cx) / SIM_W;
-    let best = -1;
-    let bestF = 0;
-    for (let dy = -6; dy <= 6; dy++)
-      for (let dx = -6; dx <= 6; dx++) {
+    const keep = T.FOOD_PEOPLE * T.eraFactor(yearASOf(day)) * T.TOWN_CAP_MULT * T.STAGE_SQRT[1];
+    const cx = cell % SIM_W;
+    const cy = (cell - cx) / SIM_W;
+    const cand = this.siteBuf;
+    cand.length = 0;
+    const R = COLONY_RING;
+    for (let dy = -R; dy <= R; dy++) {
+      const y = cy + dy;
+      if (y < 1 || y >= grid.h - 1) continue;
+      for (let dx = -R; dx <= R; dx++) {
         const r2 = dx * dx + dy * dy;
-        if (r2 < 9 || r2 > 36) continue;
-        const y = cy + dy;
-        if (y < 0 || y >= grid.h) continue;
+        if (r2 < COLONY_RING_MIN * COLONY_RING_MIN || r2 > R * R) continue;
         const c = y * SIM_W + ((cx + dx + SIM_W) % SIM_W);
-        if (!grid.playable[c] || !grid.land[c]) continue;
+        if (!grid.playable[c] || grid.land[c] < 140 || grid.ermo[c]) continue;
         const own = owner[c];
-        if (own && own !== p.id) continue;
-        const f = grid.fertility[c];
-        if (f <= bestF) continue;
-        // GDD §6f: 100 km from every town and off the resource nodes (the founding rules themselves).
-        if (b.checkFound) {
-          if (!b.checkFound(p.id, -180 + ((c % SIM_W) + 0.5) * (360 / SIM_W), 90 - (y + 0.5) * (360 / SIM_W)).ok) continue;
-        } else {
-          let near = false;
-          for (let ny = -1; ny <= 1 && !near; ny++)
-            for (let nx = -1; nx <= 1 && !near; nx++) {
-              const yy = y + ny;
-              if (yy >= 0 && yy < grid.h && b.settlementAt(yy * SIM_W + ((cx + dx + nx + SIM_W) % SIM_W))) near = true;
-            }
-          if (near) continue;
+        if (own && own !== polity) continue;
+        if (known) {
+          const k = landBlockOf(c);
+          if (!(known[k >> 3] & (1 << (k & 7)))) continue;
         }
-        {
-          bestF = f;
-          best = c;
+        let f3 = 0;
+        for (let ny = -1; ny <= 1; ny++) {
+          const row = (y + ny) * SIM_W;
+          for (let nx = -1; nx <= 1; nx++) {
+            const cc = row + ((cx + dx + nx + SIM_W) % SIM_W);
+            if (grid.playable[cc]) f3 += grid.fertility[cc] * (grid.land[cc] / 255);
+          }
         }
+        const people = f3 * keep;
+        if (people < COLONY_KEEP_PEOPLE) continue;
+        const river = riverWithin(grid.river, c, 1, 4) ? 1.25 : 1;
+        const coast = grid.coastKm[c] <= 25 ? 1.1 : 1;
+        cand.push({ c, score: people * river * coast * (1 - 0.03 * Math.sqrt(r2)) });
       }
-    if (best < 0) return;
-    const lon = -180 + ((best % SIM_W) + 0.5) * (360 / SIM_W);
-    const lat = 90 - (Math.floor(best / SIM_W) + 0.5) * (360 / SIM_W);
-    this.emit({ kind: "sendColonists", polityId: p.id, settlementId: from, toLon: lon, toLat: lat }, day, isPlayer);
+    }
+    if (!cand.length) return -1;
+    cand.sort((a, z) => z.score - a.score || a.c - z.c);
+    const ok: number[] = [];
+    const pot = this.potBuf;
+    for (let i = 0; i < cand.length && i < COLONY_CHECKS && ok.length < 3; i++) {
+      const c = cand[i].c;
+      // Campos 0% (no Fazenda possible) is painted "Sem campos" (yellow) by the founding colours
+      // (SimStatic.landCampos, same areaPotentials at stage 1); the AI skips it too. Saara green is
+      // taken as 0 here (conservative: it only ever adds Campos).
+      areaPotentials(grid, c, 1, 0, pot, 0);
+      if (pot[AREA_POTENTIAL.campos] === 0) continue;
+      if (!b.checkFound || b.checkFound(polity, simLonOf(c), simLatOf(c)).ok) ok.push(c);
+    }
+    if (!ok.length) return -1;
+    // Mostly the best; sometimes the 2nd/3rd (a failed route is not retried every year).
+    const u = rng.next();
+    return ok[u < 0.6 || ok.length === 1 ? 0 : u < 0.85 || ok.length === 2 ? 1 : 2];
   }
 
   /** Raise armies up to the limit with RAISE_SHARE of the manpower (§6). */

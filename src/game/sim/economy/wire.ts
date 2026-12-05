@@ -17,6 +17,8 @@ import { MAX_LOTS } from "./types";
 
 /** View-only scratch for depositVerdicts (a fresh list for a town not adopted yet). */
 const SCRATCH_CORE = { deposits: [] as Deposit[], slotDeps: new Int32Array(SLOT_DEPOSITS).fill(-1) };
+/** Scratch for area(slot, id) (filled and read at once). */
+const AREA_VIEW = new Uint8Array(7);
 import type { Deposit, DepositView } from "./types";
 import { installEconomyAi } from "../ai/economy";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
@@ -203,10 +205,13 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
   let depSentViewer = -1;
   econ.installCore({
     ...core,
-    area(slot) {
-      const a = core.core().area;
+    area(slot, id) {
+      // A town founded this month is adopted by the core on its first month: until then its land is
+      // computed fresh (same rule), never the empty or previous occupant's bytes of the slot.
+      const s = id !== undefined && id >= 0 ? deps.settlement(id) : null;
+      core.areaView(slot, s, AREA_VIEW);
       const out: number[] = [];
-      for (let k = 0; k < 7; k++) out.push(a[slot * 7 + k] / 255);
+      for (let k = 0; k < 7; k++) out.push(AREA_VIEW[k] / 255);
       return out;
     },
     slotDeposits(slot) {

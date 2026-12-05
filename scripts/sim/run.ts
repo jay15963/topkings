@@ -33,7 +33,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { Simulation, type SnapshotPool } from "../../src/game/sim/Simulation";
 import { CHECKPOINT_STEP_MS, CheckpointError, checkpointTimings } from "../../src/game/sim/save/checkpoint";
-import { botGateStats } from "../../src/game/sim/ai/strategy";
+import { botGateStats, colonyAiStats } from "../../src/game/sim/ai/strategy";
+import { landAiStats } from "../../src/game/sim/world/fog";
 import {
   CIV_BIRTH_KINDS,
   POLITY_STAGES,
@@ -159,6 +160,12 @@ function cloneCheckpoint(cp: SimCheckpoint): SimCheckpoint {
 
 async function run(o: RunOpts): Promise<RunResult> {
   const { label, sliceDays, snapshotDays, verbose } = o;
+  // Per-run AI colonist counters (module-level: --verify runs several games in one process).
+  for (const k of Object.keys(colonyAiStats) as (keyof typeof colonyAiStats)[]) colonyAiStats[k] = 0;
+  landAiStats.merges = 0;
+  landAiStats.mergeBlocks = 0;
+  landAiStats.scouted.clear();
+  landAiStats.track = true;
   const t0 = now();
   const sim = await Simulation.create({
     seed,
@@ -328,6 +335,7 @@ async function run(o: RunOpts): Promise<RunResult> {
           `   ${String(yearAS).padStart(6)} │ ${POLITY_STAGES.map((k) => String(s.polities[k]).padStart(6)).join("")} │ ${String(civ).padStart(10)} │ ${s.settlements.map((v) => String(v).padStart(5)).join(" ").padEnd(28)} │ ${String(Math.round(s.pop)).padStart(9)} │ ${String(sim.field.activeCount).padStart(6)} │ ${fmt(ms, 3).padStart(6)} │ ${sim.lastChecksum.toString(16).padStart(8, "0")}`,
         );
         console.log(`          ${arrivalLine(sim)}`);
+        console.log(`          ${landLine(sim)}`);
       }
     }
   }
@@ -389,6 +397,10 @@ async function run(o: RunOpts): Promise<RunResult> {
       const ws = (sim.war as unknown as { engine?: { stats(): { scouts: number; scoutOrdered: number; scoutGone: number; scoutHome: number; scoutLost: number } } }).engine?.stats();
       const wp = (sim.war as unknown as { engine?: { prof: { kindWork: number[]; kindPlans: number[]; queuePeak: number; planWork: number; detours: number; detourFails: number; detourWork: number } } }).engine?.prof;
       if (wp) console.log(`   AI plan queue: work hosts/colonists/scouts ${wp.kindWork.map((w) => Math.round(w / 1000) + "k").join("/")} · plans ${wp.kindPlans.join("/")} · queue peak ${wp.queuePeak} · player detours ${wp.detours} (${wp.detourFails} failed, ${Math.round(wp.detourWork / 1000)}k work)`);
+      {
+        const c = colonyAiStats;
+        console.log(`   AI colonos: ${c.rolls} yearly rolls passed · ${c.sent} columns sent (${c.refused} refused) · no Vila ${c.noSource} · no free green land ${c.noSite} · idle columns retargeted ${c.retargeted} / disbanded ${c.disbanded} / sent home ${c.sentHome}`);
+      }
       if (ws) console.log(`   AI exploradores: ${ws.scouts} in the field now · ${ws.scoutOrdered} ordered · ${ws.scoutGone} gone (${ws.scoutHome} back home, ${ws.scoutLost} lost to attrition, ${ws.scoutGone - ws.scoutHome - ws.scoutLost} other)`);
       if (process.env.TK_REVOLT_DIAG) {
         // Mean revolt breakdown of the critical towns (GDD §6f balance diagnostics).
@@ -451,6 +463,26 @@ async function run(o: RunOpts): Promise<RunResult> {
 }
 
 /** Povos que chegam: arrivals so far and alive crowns in isolated continents (Australia, Americas). */
+/** GDD §6h.1 "Mapa conhecido da IA": mean known land per stage, map-share merges, colony sites by provenance, explorer legs. */
+function landLine(sim: Simulation): string {
+  const acc = new Map<string, [number, number]>();
+  for (const p of sim.society.polities()) {
+    if (p.stage === "band") continue;
+    const f = sim.knowledge.landKnownFrac?.(p.id) ?? 0;
+    const a = acc.get(p.stage) ?? [0, 0];
+    a[0] += f;
+    a[1]++;
+    acc.set(p.stage, a);
+  }
+  const tiers = ["tribe", "chiefdom", "kingdom", "empire"].map((k) => {
+    const a = acc.get(k);
+    return `${k} ${a ? fmt((100 * a[0]) / a[1], 2) : "-"}%`;
+  });
+  const ws = (sim.war as unknown as { engine?: { stats(): { scoutLegsLand: number; scoutLegsTown: number } } }).engine?.stats();
+  const c = colonyAiStats;
+  return `mapa: known land ${tiers.join(" · ")} · map-share merges ${landAiStats.merges} (+${landAiStats.mergeBlocks} blocks) · colony sites scouted ${c.siteScouted} / known ${c.siteKnown} · wish retries ${c.wishRetries} · explorer legs to land ${ws?.scoutLegsLand ?? 0} / to towns ${ws?.scoutLegsTown ?? 0}`;
+}
+
 function arrivalLine(sim: { society: unknown }): string {
   const soc = sim.society as { engine?: { arrivalStats?: Record<string, number>; alive?: { died: number; capital: { lon: number; lat: number } | null }[] } };
   const st = soc.engine?.arrivalStats;

@@ -19,7 +19,7 @@
  * seeded streams per (purpose, id, day), fixed iteration order, + − × ÷ sqrt in state code (the
  * heading for the snapshot uses atan2: view only).
  */
-import { createRng, mixSeed } from "../../core/names";
+import { createRng, mixSeed, type Rng } from "../../core/names";
 import {
   AI_REPLAN_MIN_DAYS,
   ARMY_FLAG,
@@ -85,10 +85,11 @@ import {
 } from "../types";
 import { foundRefusalText, type FoundRefusal } from "../society/territory";
 import type { WarBridge } from "../society/bridge";
-import type { Polity } from "../society/model";
+import type { Polity, Settlement } from "../society/model";
 import { GraphReader, GraphWriter } from "../society/codec";
 import { clamp, dcosDeg, fnv, kmBetween, KM_PER_DEG, wrapDLon } from "../society/dmath";
 import { yearPhrase } from "../society/naming";
+import { COLONY_RING, LAND_BLOCK, LAND_H, LAND_W, landBlockOf } from "../world/fog";
 import { FOCUS_CODE, FOCUS_OF_CODE, foldEcon, newEconRec, raiseCost, refillMonth, settlementIncome, upkeepOf, type EconRec } from "./economy";
 import { battleName, battlePlace, colonistsName, emPlace, hostName, menPt } from "./names";
 import { CK_BIG_RIVER, CK_SEA, MinHeap, PathPlanner } from "./path";
@@ -143,7 +144,16 @@ const SHELTER_KM = 15;
 /** Exploradores below this share of their full strength stop exploring and head home. */
 const SCOUT_HOME_FRAC = 0.6;
 /** AI exploradores alive or queued in the whole world at most (perf). */
-const AI_SCOUTS_MAX = 12;
+const AI_SCOUTS_MAX = 32;
+/** AI exploradores look for unknown peoples within this many km of their home town (GDD §6h.1). */
+const AI_SCOUT_REACH_KM = 900;
+/** An AI explorador heads home after this many days in the field (bounds a hunt that cannot get through). */
+const AI_SCOUT_DAYS = 4 * 365;
+/**
+ * A land wish (GDD §6h.1 "Mapa conhecido da IA") sends AI exploradores to unknown blocks inside the
+ * asking Vila's colony ring (COLONY_RING cells) plus this many cells of slack.
+ */
+const AI_SCOUT_RING_SLACK = 2;
 /** GDD §6f: a host this close to its own town, standing, is its garrison (society/tuning GARRISON_KM). */
 const GARRISON_KM = 22;
 /** An AI host sent home to resupply regroups at least this long after its ETA (the war AI leaves it be). */
@@ -783,6 +793,11 @@ export class WarEngine {
     return this.S.polity[s] === this.ctx.diplomacy.playerPolity && !(this.S.flags[s] & ARMY_FLAG.delegated);
   }
 
+  /** A unit of an AI realm (not the player's, delegated or not): AI-only explorer rules use this. */
+  private isAiRealmUnit(s: number): boolean {
+    return this.S.polity[s] !== this.ctx.diplomacy.playerPolity;
+  }
+
   private march(day: number): number {
     return marchKmPerDay(yearASOf(day));
   }
@@ -1322,7 +1337,13 @@ export class WarEngine {
     // 1. AI plan queue (work budget, FIFO by request day then army id).
     S.budget = Math.min(PLAN_BUDGET_CARRY, S.budget + PLAN_BUDGET_PER_DAY);
     while (S.queue.length && S.budget > 0) {
-      const q = S.queue.shift()!;
+      // AI exploradores only plan out of a full day's budget: low on budget, hosts and colonists go first.
+      let qi = 0;
+      if (S.budget < PLAN_BUDGET_PER_DAY) {
+        while (qi < S.queue.length && S.used[S.queue[qi].slot] && S.kind[S.queue[qi].slot] === 2) qi++;
+        if (qi >= S.queue.length) break;
+      }
+      const q = qi ? S.queue.splice(qi, 1)[0] : S.queue.shift()!;
       if (!S.used[q.slot] || S.id[q.slot] !== q.armyId) continue;
       if (S.battle[q.slot] || S.retreatUntil[q.slot] > day) continue;
       const w0 = this.prof.planWork;
@@ -1513,15 +1534,52 @@ export class WarEngine {
     const own = this.ctx.field.owner;
     const knows = this.unitHooks.knows;
     const home = this.bridge?.raw(S.home[s]);
-    if (S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC) {
-      S.flags[s] &= ~ARMY_FLAG.exploring;
-      if (home && home.polity === pol && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) > 30) this.requestMove(s, home.lon, home.lat, day);
-      this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} voltam para casa`, "Cansados e desfalcados, os batedores encerram a exploração e retornam à cidade.");
-      return;
-    }
+    const ai = this.isAiRealmUnit(s);
     const rng = createRng(mixSeed(this.seed, "explore", S.id[s], day));
     const hLon = home ? home.lon : S.lon[s];
     const hLat = home ? home.lat : S.lat[s];
+    // GDD §6h.1: an AI party hunts the nearest peoples its realm has not met (within AI_SCOUT_REACH_KM
+    // of home) or unknown land its realm wants to settle, and turns home when nothing is left or after
+    // AI_SCOUT_DAYS in the field.
+    const target = ai && day - S.raised[s] <= AI_SCOUT_DAYS ? this.scoutTarget(pol, S.lon[s], S.lat[s], hLon, hLat, rng, day) : null;
+    if (target && S.men[s] >= S.menMax[s] * SCOUT_HOME_FRAC) {
+      if (target.land) this.scoutStats.legsLand++;
+      else this.scoutStats.legsTown++;
+    }
+    if (S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC || (ai && !target)) {
+      S.flags[s] &= ~ARMY_FLAG.exploring;
+      const back = !!home && home.polity === pol && kmBetween(S.lon[s], S.lat[s], home.lon, home.lat) > 30;
+      const moving = back && !this.requestMove(s, home.lon, home.lat, day);
+      // Home lost or already there: an AI party melts away at once instead of standing idle for ever.
+      if (ai && !moving) {
+        this.retireScout(s, day);
+        return;
+      }
+      this.alertFor(s, "armyArrived", "armyArrived", day, `${S.names[s]} voltam para casa`, "Cansados e desfalcados, os batedores encerram a exploração e retornam à cidade.");
+      return;
+    }
+    if (target) {
+      // A 150-350 km leg toward the target town, a little off the bearing; a few tries for a cell
+      // the planner can reach (sight is 180 km: stopping ~90 km short is enough to meet them).
+      const d = kmBetween(S.lon[s], S.lat[s], target.lon, target.lat);
+      let dLon = target.lon - S.lon[s];
+      if (dLon > 180) dLon -= 360;
+      else if (dLon < -180) dLon += 360;
+      const dLat = target.lat - S.lat[s];
+      const g2 = this.ctx.world.grid;
+      for (let k = 0; k < 6; k++) {
+        const f = Math.min(1, Math.max(150, Math.min(350, d - 90)) / Math.max(1, d)) * (1 - 0.15 * k * rng.next());
+        const side = (rng.next() - 0.5) * 0.5 * (k + 1);
+        const lat = S.lat[s] + dLat * f - dLon * f * side * 0.5;
+        const lon = wrapLon(S.lon[s] + dLon * f + dLat * f * side * 0.5);
+        if (lat > 72 || lat < -55) continue;
+        const c = simCellOf(lon, lat);
+        if (!g2.playable[c] || g2.cost[c] >= 255 || this.planner.mc[c] >= 255) continue;
+        if (!this.requestMove(s, lon, lat, day)) return;
+      }
+      S.lastPlan[s] = day; // no reachable cell today: retried in upkeep
+      return;
+    }
     let best = -1;
     let bLon = 0;
     let bLat = 0;
@@ -1545,16 +1603,222 @@ export class WarEngine {
     if (best < 0 || this.requestMove(s, bLon, bLat, day)) S.lastPlan[s] = day; // retried in upkeep
   }
 
+  /**
+   * Connected land per cell for exploradores (0 = impassable): flood fill over the planner's cost grid
+   * (8-neighbour, x wraps). Built once on first use from static data (never saved).
+   */
+  private landComp(): Int32Array {
+    if (this.compGrid) return this.compGrid;
+    const mc = this.planner.mc;
+    const comp = new Int32Array(SIM_CELLS);
+    const stack: number[] = [];
+    let id = 0;
+    for (let c0 = 0; c0 < SIM_CELLS; c0++) {
+      if (comp[c0] || mc[c0] >= 255) continue;
+      comp[c0] = ++id;
+      stack.push(c0);
+      while (stack.length) {
+        const c = stack.pop()!;
+        const x = c % SIM_W;
+        const y = (c - x) / SIM_W;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= SIM_H) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const n = yy * SIM_W + ((x + dx + SIM_W) % SIM_W);
+            if (comp[n] || mc[n] >= 255) continue;
+            comp[n] = id;
+            stack.push(n);
+          }
+        }
+      }
+    }
+    return (this.compGrid = comp);
+  }
+  private compGrid: Int32Array | null = null;
+
+  /** An AI party done exploring: melts into its town on own land, else (abroad, no way home) is gone. */
+  private retireScout(s: number, day: number): void {
+    if (this.disband(this.S.polity[s], this.S.id[s], day).ok) this.scoutStats.home++;
+    else this.kill(s);
+  }
+
+  /**
+   * GDD §6h.1: where an AI party heads next: a town of a realm (not a band) that `pol` has not met,
+   * within AI_SCOUT_REACH_KM of home, or (while the realm has a land wish) unknown land around the Vila
+   * that wants a colony. With an rng: the nearest to lon/lat; without one: any (the "anything left to
+   * find?" test of aiScouts). Null when nothing is left to find in reach.
+   */
+  private scoutTarget(pol: number, lon: number, lat: number, hLon: number, hLat: number, rng: Rng | null, day: number): { lon: number; lat: number; land: boolean } | null {
+    const b = this.bridge;
+    const knows = this.unitHooks.knows;
+    if (!b || !knows) return null;
+    // Only peoples a party on foot can reach: the same land mass as the home town (no sea crossing).
+    const comp = this.landComp();
+    const hc = comp[simCellOf(wrapLon(hLon), hLat)];
+    if (!hc) return null;
+    // GDD §6h.1 "Mapa conhecido da IA": a realm that wants a colony and knows no site also hunts
+    // unknown land around the Vila that asked (preferred unless an unmet town is much nearer).
+    const fog = this.ctx.world.fog;
+    const wish = fog?.landWish ? fog.landWish(pol, day) : -1;
+    const land = wish >= 0 ? this.scoutLandTarget(pol, wish, hc, lon, lat, hLon, hLat) : -1;
+    if (land >= 0 && !rng) return { lon: simLonOf(land), lat: simLatOf(land), land: true };
+    const town = this.scoutTownTarget(pol, lon, lat, hLon, hLat, hc, rng);
+    // The realm wants land: an unmet town wins only when it is less than half as far.
+    if (land >= 0 && (!town || kmBetween(lon, lat, simLonOf(land), simLatOf(land)) <= 2 * kmBetween(lon, lat, town.lon, town.lat)))
+      return { lon: simLonOf(land), lat: simLatOf(land), land: true };
+    return town ? { lon: town.lon, lat: town.lat, land: false } : null;
+  }
+
+  /**
+   * The unknown land block nearest the party around a land wish (GDD §6h.1): blocks of `pol`'s
+   * known map not yet known, inside the wish Vila's colony ring (+ AI_SCOUT_RING_SLACK) and AI_SCOUT_REACH_KM of
+   * home, on the home land mass, whose best cell is colonizable-looking land, free or own. Returns
+   * that cell (−1 = none).
+   */
+  private scoutLandTarget(pol: number, wishCell: number, hc: number, lon: number, lat: number, hLon: number, hLat: number): number {
+    const m = this.ctx.world.fog?.landMap?.(pol);
+    if (!m) return -1;
+    const reps = this.landReps();
+    const comp = this.landComp();
+    const owner = this.ctx.field.owner;
+    const wLon = simLonOf(wishCell);
+    const wLat = simLatOf(wishCell);
+    const wcx = wishCell % SIM_W;
+    const wcy = (wishCell - wcx) / SIM_W;
+    // Only blocks colonySite can use: the same COLONY_RING (in cells) around the Vila, measured to the
+    // block's best cell with a little slack (a block straddling the ring edge still holds ring cells).
+    const rr = COLONY_RING + AI_SCOUT_RING_SLACK;
+    const gy0 = Math.max(0, Math.floor((wcy - rr) / LAND_BLOCK));
+    const gy1 = Math.min(LAND_H - 1, Math.floor((wcy + rr) / LAND_BLOCK));
+    const gx0 = Math.floor((wcx - rr) / LAND_BLOCK);
+    const gx1 = Math.floor((wcx + rr) / LAND_BLOCK);
+    let best = -1;
+    let bScore = Infinity;
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const k = gy * LAND_W + ((gx % LAND_W) + LAND_W) % LAND_W;
+        if (m[k >> 3] & (1 << (k & 7))) continue;
+        const c = reps[k];
+        if (c < 0 || comp[c] !== hc) continue;
+        const o = owner[c];
+        if (o && o !== pol) continue;
+        const cx = c % SIM_W;
+        const ddx = ((cx - wcx + SIM_W + (SIM_W >> 1)) % SIM_W) - (SIM_W >> 1);
+        const ddy = (c - cx) / SIM_W - wcy;
+        if (ddx * ddx + ddy * ddy > rr * rr) continue;
+        const cLon = simLonOf(c);
+        const cLat = simLatOf(c);
+        const dw = kmBetween(wLon, wLat, cLon, cLat);
+        if (kmBetween(hLon, hLat, cLon, cLat) > AI_SCOUT_REACH_KM) continue;
+        const score = kmBetween(lon, lat, cLon, cLat) + dw;
+        if (score < bScore || (score === bScore && c < best)) {
+          bScore = score;
+          best = c;
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Static per known-map block: its most fertile cell an explorer would look for (playable land, not
+   * Ermo, walkable, fertility > 0), −1 = none. Built once on first use (never saved).
+   */
+  private landReps(): Int32Array {
+    if (this.repGrid) return this.repGrid;
+    const g = this.ctx.world.grid;
+    const mc = this.planner.mc;
+    const reps = new Int32Array(LAND_W * LAND_H).fill(-1);
+    const bestF = new Float32Array(LAND_W * LAND_H);
+    for (let c = 0; c < SIM_CELLS; c++) {
+      if (!g.playable[c] || g.land[c] < 140 || g.ermo[c] || mc[c] >= 255) continue;
+      const f = g.fertility[c];
+      if (!(f > 0)) continue;
+      const k = landBlockOf(c);
+      if (f > bestF[k]) {
+        bestF[k] = f;
+        reps[k] = c;
+      }
+    }
+    return (this.repGrid = reps);
+  }
+  private repGrid: Int32Array | null = null;
+
+  /** The nearest town of a realm `pol` has not met (see scoutTarget); with no rng the first found. */
+  private scoutTownTarget(pol: number, lon: number, lat: number, hLon: number, hLat: number, hc: number, rng: Rng | null): Readonly<Settlement> | null {
+    const b = this.bridge!;
+    const knows = this.unitHooks.knows!;
+    const lin = b.lineageOf(pol);
+    const comp = this.landComp();
+    const latReach = AI_SCOUT_REACH_KM / KM_PER_DEG;
+    // Towns bucketed by whole degree of latitude, rebuilt when a town is founded (derived, never saved).
+    const rev = b.settlementRev();
+    let byLat = this.scoutIdx;
+    if (!byLat || this.scoutIdxRev !== rev) {
+      byLat = this.scoutIdx = Array.from({ length: 181 }, () => []);
+      this.scoutIdxRev = rev;
+      for (const p of b.polityList())
+        if (!p.died) for (const st of b.settlementObjsOf(p.id)) if (st.alive && !st.mobile) byLat[Math.max(0, Math.min(180, Math.floor(st.lat) + 90))].push(st);
+    }
+    // Who-knows-whom once per realm per call (1 = a target, 2 = skip), only when a town is in reach.
+    const seen = this.scoutSeen;
+    const touched = this.scoutTouched;
+    touched.length = 0;
+    let best: Readonly<Settlement> | null = null;
+    let bScore = Infinity;
+    // Noise hashed per town id (one rng draw for the salt), so the pick never depends on bucket
+    // order: towns that changed hands keep their old slot until the next rebuild, a restored game not.
+    const salt = rng ? Math.floor(rng.next() * 0x7fffffff) : 0;
+    const y0 = Math.max(0, Math.floor(hLat - latReach) + 90);
+    const y1 = Math.min(180, Math.floor(hLat + latReach) + 90);
+    for (let y = y0; y <= y1 && !(best && !rng); y++) {
+      for (const st of byLat[y]) {
+        const q = st.polity;
+        if (!st.alive || q === pol || seen[q] === 2) continue;
+        if (comp[st.cell] !== hc || kmBetween(hLon, hLat, st.lon, st.lat) > AI_SCOUT_REACH_KM) continue;
+        if (seen[q] === 0) {
+          seen[q] = b.lineageOf(q) === lin || knows(pol, q) || b.stageOf(q) === "band" ? 2 : 1;
+          touched.push(q);
+          if (seen[q] === 2) continue;
+        }
+        if (!rng) {
+          best = st;
+          break;
+        }
+        const score = kmBetween(lon, lat, st.lon, st.lat) + ((fnv(fnv(salt, st.id), st.id) >>> 8) & 0xffff) * (250 / 65536);
+        if (score < bScore || (score === bScore && best && st.id < best.id)) {
+          bScore = score;
+          best = st;
+        }
+      }
+    }
+    for (const q of touched) seen[q] = 0;
+    return best;
+  }
+  private scoutIdx: Readonly<Settlement>[][] | null = null;
+  private scoutIdxRev = -1;
+  private scoutSeen = new Uint8Array(65536);
+  private scoutTouched: number[] = [];
+
   private upkeepDay(s: number, day: number): void {
     const S = this.S;
     // An exploring scout worn below SCOUT_HOME_FRAC turns home mid-leg (checked every 5 days), not only
     // at the next waypoint: legs are 180-400 km, and waiting for the waypoint lost ~4 in 10 AI parties.
-    if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring && S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC && !S.battle[s] && (day + S.id[s]) % 5 === 0) this.exploreNext(s, day);
-    // An exploring scout left without a route (blocked plan, new order) tries again every 10 days.
-    if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring && !S.routes[s] && !S.battle[s] && (day + S.id[s]) % 10 === 0) {
+    if (S.kind[s] === 2 && S.flags[s] & ARMY_FLAG.exploring && S.men[s] < S.menMax[s] * SCOUT_HOME_FRAC && !S.battle[s] && (day + S.id[s]) % 5 === 0) {
+      this.exploreNext(s, day);
+      if (!S.used[s]) return; // an AI party melted away
+    }
+    // An exploring scout left without a route (blocked plan, new order) tries again every 10 days; an
+    // AI party done exploring whose way home failed melts away instead of standing idle for ever.
+    if (S.kind[s] === 2 && !S.routes[s] && !S.battle[s] && (day + S.id[s]) % 10 === 0 && (S.flags[s] & ARMY_FLAG.exploring || this.isAiRealmUnit(s))) {
       let queued = false;
       for (const q of S.queue) if (q.slot === s) queued = true;
-      if (!queued) this.exploreNext(s, day);
+      if (!queued) {
+        if (S.flags[s] & ARMY_FLAG.exploring) this.exploreNext(s, day);
+        else this.retireScout(s, day);
+        if (!S.used[s]) return;
+      }
     }
     if (S.retreatUntil[s] && S.retreatUntil[s] <= day) {
       S.retreatUntil[s] = 0;
@@ -5003,7 +5267,7 @@ export class WarEngine {
   /** unitsDay quiet cache per slot (never saved; NaN = do the full pass). */
   private quietMen = new Float64Array(MAX).fill(NaN);
   /** Harness only (never read by the sim, not saved): AI exploradores ordered, gone (any cause), back home. */
-  readonly scoutStats = { ordered: 0, gone: 0, home: 0, lost: 0 };
+  readonly scoutStats = { ordered: 0, gone: 0, home: 0, lost: 0, legsLand: 0, legsTown: 0 };
   private quietLen = new Int32Array(MAX);
   private quietVis = new Float64Array(MAX);
   /** aiUnits scratch: over-limit realm → its host that sends a unit home. */
@@ -5055,10 +5319,11 @@ export class WarEngine {
   }
 
   /**
-   * AI realms explore too (user request 2026-12-04): about every six years a chiefdom, kingdom or
-   * empire without exploradores in the field orders one in its capital; it leaves exploring on its own.
-   * At most AI_SCOUTS_MAX AI parties in the world at once (perf: each 180-400 km leg is a fresh path
-   * search; every three years with no cap, scouts took ~3/4 of all AI route planning).
+   * AI realms explore (GDD §6h.1): once a year (staggered) a tribe, chiefdom, kingdom or empire with
+   * peoples it has not met within AI_SCOUT_REACH_KM of its capital orders an explorador there, up to
+   * one party in the field (two for kingdoms and empires); it hunts those peoples on its own and
+   * melts home when none is left. At most AI_SCOUTS_MAX AI parties in the world at once (perf: each
+   * 150-350 km leg is a path search).
    */
   private aiScouts(day: number): void {
     const S = this.S;
@@ -5068,22 +5333,25 @@ export class WarEngine {
     let live = 0;
     for (const s of S.order)
       if (S.kind[s] === 2) {
-        has[S.polity[s]] = 2;
+        if (has[S.polity[s]] < 255) has[S.polity[s]]++;
         if (S.polity[s] !== player) live++;
       }
     for (const q of S.builds)
       if (q.k === UNIT_CODE.explorador) {
-        has[q.polity] = 2;
+        if (has[q.polity] < 255) has[q.polity]++;
         if (q.polity !== player) live++;
       }
     for (const p of b.polityList()) {
       const id = p.id;
       if (live >= AI_SCOUTS_MAX) break;
-      if (p.died || id === player || has[id] === 2 || (id * 7 + S.month) % 72 !== 0) continue;
+      if (p.died || id === player || (id * 7 + S.month) % 12 !== 0) continue;
       const stg = b.stageOf(id);
-      if (stg !== "chiefdom" && stg !== "kingdom" && stg !== "empire") continue;
+      if (stg !== "tribe" && stg !== "chiefdom" && stg !== "kingdom" && stg !== "empire") continue;
+      if (has[id] >= (stg === "kingdom" || stg === "empire" ? 2 : 1)) continue;
       const capSid = b.capitalOf(id);
       if (!capSid || this.buildsAt(capSid) > 0) continue;
+      const cap = b.raw(capSid);
+      if (!cap || !this.scoutTarget(id, cap.lon, cap.lat, cap.lon, cap.lat, null, day)) continue;
       const r = this.econOf(id);
       const def = UNIT_DEFS.explorador;
       if (r.riqueza < def.riqueza * 3 || r.mao < def.mao * 2) continue;
@@ -5517,6 +5785,6 @@ export class WarEngine {
     const S = this.S;
     let scouts = 0;
     for (const s of S.order) if (S.kind[s] === 2 && !this.isPlayerDriven(s)) scouts++;
-    return { scouts, scoutOrdered: this.scoutStats.ordered, scoutGone: this.scoutStats.gone, scoutHome: this.scoutStats.home, scoutLost: this.scoutStats.lost, units: S.order.length, battles: S.battles.length, queue: S.queue.length, budget: S.budget, nodes: this.planner.nodes, edges: this.planner.edges, planWork: this.prof.planWork, cacheHits: this.planner.cacheHits };
+    return { scouts, scoutOrdered: this.scoutStats.ordered, scoutGone: this.scoutStats.gone, scoutHome: this.scoutStats.home, scoutLost: this.scoutStats.lost, scoutLegsLand: this.scoutStats.legsLand, scoutLegsTown: this.scoutStats.legsTown, units: S.order.length, battles: S.battles.length, queue: S.queue.length, budget: S.budget, nodes: this.planner.nodes, edges: this.planner.edges, planWork: this.prof.planWork, cacheHits: this.planner.cacheHits };
   }
 }

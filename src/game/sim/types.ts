@@ -1014,6 +1014,12 @@ export interface SimStatic {
   noFound?: Uint8Array | null;
   /** Land food per cell (SocietyTerritoryApi.landFoodMask): 0 not playable, else 1 + round(food3 × 28). */
   landFood?: Uint8Array | null;
+  /**
+   * Campos potential (0..255) an aldeia founded on each cell would get (economy areaPotentials, stage 1,
+   * Saara Verde at the time the static was built): the founding wash and cursor hint read it so they
+   * never call green a land whose town gets Campos 0. 0 where landFood is 0. Absent on old builds.
+   */
+  landCampos?: Uint8Array | null;
 }
 
 // ---------------------------------------------------------------------------------------------

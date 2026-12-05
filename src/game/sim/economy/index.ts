@@ -381,8 +381,11 @@ export interface EconCoreHook {
   checksum(): number;
   drainEvents(): EconEvent[];
   templeFe(slot: number): number;
-  /** Area potentials 0..1 of a slot (AREA_POTENTIAL order). */
-  area(slot: number): number[];
+  /**
+   * Area potentials 0..1 of a slot (AREA_POTENTIAL order). With the town's id, a town the core has not
+   * adopted yet (founded this month) gets them computed fresh instead of the slot's stale bytes.
+   */
+  area(slot: number, id?: SettlementId): number[];
   /** Deposits within reach of a slot (ids). */
   slotDeposits(slot: number): number[];
   /**
@@ -1964,7 +1967,7 @@ export function createEconomy(parts: EconParts = {}) {
           employed: [st.employed[slot * 3], st.employed[slot * 3 + 1], st.employed[slot * 3 + 2]],
           instrucao: st.instrucao[slot],
           obraCap: st.obraCap[slot],
-          area: coreHook ? coreHook.area(slot) : [],
+          area: coreHook ? coreHook.area(slot, id) : [],
           ...depositFields(slot, viewer, s.lon, s.lat),
           // M5 Teia: the town's Feira (its nearest own seat; unknown → the capital's).
           feiraNode: net.nodeOfSettlement(id) || capF,
@@ -2655,7 +2658,7 @@ export function createEconomy(parts: EconParts = {}) {
     /** Installers for the parts that land later (ai/economy.ts, construction.ts). */
     /** Area potentials 0..1 of a slot (econ-core), or null when the core is not installed (AI reads it). */
     areaOf(slot: number): number[] | null {
-      return coreHook ? coreHook.area(slot) : null;
+      return coreHook ? coreHook.area(slot, slot >= 0 && slot < st.n ? st.sid[slot] : -1) : null;
     },
     setAi(fn: ((p: PolityId, day: number) => void) | null) {
       aiHook = fn;

@@ -315,7 +315,8 @@ class TerritoryLayer implements RenderLayer {
   /**
    * tSuit: where the selected colonist may found and how good the land is. R class (0 none,
    * 1 red: water's edge excluded — ice, Ermo, a Rascunho's guard or another realm's town land;
-   * 2 yellow: the land keeps fewer than the colony's 1,000 people; 3 green), G quality 0…255
+   * 2 yellow: the land keeps fewer than the colony's 1,000 people, or its aldeia would get Campos 0;
+   * 3 green), G quality 0…255
    * (aldeia capacity / 2,000). The 100 km discs round towns come from tRing in the shader.
    */
   private buildSuit(player: number): void {
@@ -330,6 +331,8 @@ class TerritoryLayer implements RenderLayer {
     }
     const plane = this.plane;
     const pol = this.polOfTown;
+    // Campos of the aldeia each cell would get (economy rule): green needs a Fazenda to be possible.
+    const lcm = st?.landCampos && st.landCampos.length === SIM_CELLS ? st.landCampos : null;
     const perCode = aldeiaCapOf(29, this.yearAS); // capacity per food3 unit (code 29 = food3 1)
     for (let c = 0; c < SIM_CELLS; c++) {
       const lf = lfm[c];
@@ -343,7 +346,7 @@ class TerritoryLayer implements RenderLayer {
         if (owner !== undefined && owner !== player) cls = 1;
         else {
           const cap = ((lf - 1) / 28) * perCode;
-          cls = cap >= COLONY_PEOPLE ? 3 : 2;
+          cls = cap >= COLONY_PEOPLE && (!lcm || lcm[c] > 0) ? 3 : 2;
           q = Math.min(255, Math.round((cap / 2000) * 255));
         }
       }
@@ -618,9 +621,20 @@ class TerritoryLayer implements RenderLayer {
     const lf = st?.landFood ? st.landFood[c] : 0;
     if (lf > 0) {
       const cap = Math.round(aldeiaCapOf(lf, this.yearAS) / 50) * 50;
+      // Campos of the aldeia that would stand here (the economy's own rule, SimStatic.landCampos):
+      // the same % its city card will show, so the hint and the card never disagree.
+      const lc = st?.landCampos && st.landCampos.length === SIM_CELLS ? st.landCampos[c] : -1;
+      const campos = lc >= 0 ? ` Campos ${Math.round((lc / 255) * 100)}%.` : "";
+      if (lc === 0) {
+        const keeps =
+          cap < COLONY_PEOPLE
+            ? ` A terra em volta sustenta só ~${cap.toLocaleString("pt-BR")} pessoas; a aldeia de 1.000 encolhe até lá.`
+            : ` A terra em volta sustenta ~${cap.toLocaleString("pt-BR")} pessoas.`;
+        return { ok: true, poor: true, text: `Sem campos: a aldeia daqui não teria terra de lavoura (Campos 0%, nenhuma Fazenda).${keeps}` };
+      }
       if (cap < COLONY_PEOPLE)
-        return { ok: true, poor: true, text: `Terra pobre: dá para fundar, mas a terra em volta sustenta só ~${cap.toLocaleString("pt-BR")} pessoas; a aldeia de 1.000 encolhe até lá, a menos que as fazendas dela a alimentem.` };
-      return { ok: true, text: `Boa terra: a terra em volta sustenta ~${cap.toLocaleString("pt-BR")} pessoas. Leve os colonos até aqui e aperte Colonizar.` };
+        return { ok: true, poor: true, text: `Terra pobre: dá para fundar, mas a terra em volta sustenta só ~${cap.toLocaleString("pt-BR")} pessoas; a aldeia de 1.000 encolhe até lá, a menos que as fazendas dela a alimentem.${campos}` };
+      return { ok: true, text: `Boa terra: a terra em volta sustenta ~${cap.toLocaleString("pt-BR")} pessoas.${campos} Leve os colonos até aqui e aperte Colonizar.` };
     }
     return { ok: true, text: "Aqui se pode fundar uma cidade: leve os colonos até aqui e aperte Colonizar." };
   }

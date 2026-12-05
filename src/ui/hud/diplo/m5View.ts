@@ -78,7 +78,7 @@ export const TREATY_LABEL: Record<TreatyKind, string> = {
 };
 
 export const TREATY_BLURB: Record<TreatyKind, string> = {
-  mapShare: "Os dois reinos veem o território um do outro.",
+  mapShare: "Os dois povos juntam os mapas: cada um passa a conhecer as terras que o outro já descobriu (na assinatura e de novo uma vez por ano). Vale mais para quem conhece pouco.",
   openBorders: "Exércitos dos dois lados podem cruzar e se abastecer nas cidades.",
   alliance: "Cada um é chamado às guerras do outro, defensivas e ofensivas, e precisa aceitar; recusar custa relação.",
   portShare: "Frotas reparam nos portos do outro (marinha chega na próxima passada).",

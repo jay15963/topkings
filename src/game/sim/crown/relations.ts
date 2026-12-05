@@ -29,6 +29,10 @@ export const TREATY_NAME: Record<DiploTreaty, string> = {
 export const TREATY_THRESHOLD: Record<DiploTreaty, number> = { mapShare: 5, openBorders: 25, alliance: 50, portShare: 20 };
 /** Relation hit on the other side when a treaty is broken. */
 export const TREATY_BREAK_HIT: Record<DiploTreaty, number> = { mapShare: 5, openBorders: 15, alliance: 35, portShare: 10 };
+/** mapShare value (GDD §6h.1): +1 per this many unknown land blocks (~156 km) the partner knows… */
+const MAP_VALUE_BLOCKS = 6;
+/** …up to this much. */
+const MAP_VALUE_MAX = 10;
 /** Baseline bonus a treaty gives the pair while it lasts. */
 const TREATY_BASE: Record<DiploTreaty, number> = { mapShare: 4, openBorders: 8, alliance: 20, portShare: 5 };
 
@@ -71,6 +75,10 @@ export interface RelationsHost {
   aiForPlayer(): boolean;
   /** Territory reveal (sim-explore's revealPolity). */
   reveal(viewer: PolityId, target: PolityId): void;
+  /** Known maps (GDD §6h.1): merge both realms' maps (mapShare). Optional (tests / stand-ins). */
+  shareMaps?(a: PolityId, b: PolityId): void;
+  /** Known maps: land blocks `from` knows that `of` does not. */
+  mapGain?(of: PolityId, from: PolityId): number;
   /** Sends a pact proposal / break / envoy through the crown's validator (AI path). */
   submit(kind: "improve" | "propose" | "break", from: PolityId, to: PolityId, treaty: DiploTreaty | null, day: number): void;
 }
@@ -283,7 +291,30 @@ export class Relations {
   /** Relation + interest − threshold (≥ 0 = `to` would sign `t` with `from` today). */
   margin(from: PolityId, to: PolityId, t: DiploTreaty, day: number): number {
     if (t === "alliance" && this.allyCount(to) >= MAX_ALLIES) return -100;
-    return Math.round(this.get(from, to, day) + this.interest(to, from, day) - TREATY_THRESHOLD[t]);
+    return Math.round(this.get(from, to, day) + this.interest(to, from, day) + (t === "mapShare" ? this.mapValue(to, from) : 0) - TREATY_THRESHOLD[t]);
+  }
+
+  /**
+   * GDD §6h.1 "Mapa conhecido da IA": what a map share is worth to `of` beyond the relation: +1 per
+   * MAP_VALUE_BLOCKS land blocks `from` knows and `of` does not, up to MAP_VALUE_MAX.
+   */
+  mapValue(of: PolityId, from: PolityId): number {
+    const g = this.host?.mapGain?.(of, from) ?? 0;
+    return Math.min(MAP_VALUE_MAX, Math.floor(g / MAP_VALUE_BLOCKS));
+  }
+
+  /**
+   * Partners of a map share merge their known maps once a year (a twelfth of the pairs a month,
+   * pairKey % 12; sorted keys, so a resumed game merges in the same order).
+   */
+  private shareMapsMonth(day: number): void {
+    const h = this.host;
+    if (!h?.shareMaps || !this.treaties.size) return;
+    const phase = monthOf(day) % 12;
+    const keys: number[] = [];
+    for (const [k, m] of this.treaties) if (m & TREATY_BIT.mapShare && k % 12 === phase) keys.push(k);
+    keys.sort((x, y) => x - y);
+    for (const k of keys) h.shareMaps(Math.floor(k / 65536), k % 65536);
   }
 
   // ---- write side ----
@@ -403,6 +434,7 @@ export class Relations {
     if (this.lastProposal.size > 4096) {
       for (const [k, d] of [...this.lastProposal]) if (day - d >= PROPOSAL_COOLDOWN_DAYS) this.lastProposal.delete(k);
     }
+    this.shareMapsMonth(day);
     this.aiMonth(day);
   }
 
@@ -473,11 +505,20 @@ export class Relations {
     for (const t of ["alliance", "openBorders", "mapShare"] as const) {
       if (m & TREATY_BIT[t]) continue;
       if (this.proposalCooldown(me, other, t, day)) continue;
-      const myWish = rel + myInterest() - TREATY_THRESHOLD[t];
-      if (myWish < 0) continue;
+      // A map share is worth more to a realm that would learn new land (GDD §6h.1).
+      // The map value (a 4 KB scan) is only computed when it could change the verdict.
+      const myBase = rel + myInterest();
+      if (myBase - TREATY_THRESHOLD[t] < 0) {
+        if (t !== "mapShare" || myBase + MAP_VALUE_MAX - TREATY_THRESHOLD[t] < 0) continue;
+        if (myBase + this.mapValue(me, other) - TREATY_THRESHOLD[t] < 0) continue;
+      }
       // = margin(me, other, t, day) with the cached interest
       if (t === "alliance" && this.allyCount(other) >= MAX_ALLIES) continue;
-      if (Math.round(rel + theirInterest() - TREATY_THRESHOLD[t]) < 0) continue;
+      const theirBase = rel + theirInterest();
+      if (Math.round(theirBase - TREATY_THRESHOLD[t]) < 0) {
+        if (t !== "mapShare" || Math.round(theirBase + MAP_VALUE_MAX - TREATY_THRESHOLD[t]) < 0) continue;
+        if (Math.round(theirBase + this.mapValue(other, me) - TREATY_THRESHOLD[t]) < 0) continue;
+      }
       if (t === "alliance" && this.allyCount(me) >= MAX_ALLIES) continue;
       if (!rng.chance(t === "alliance" ? 0.25 : 0.5)) continue;
       h.submit("propose", me, other, t, day);
@@ -509,7 +550,12 @@ export class Relations {
       const mask = this.treatyMask(player, p.id);
       const interest = this.interest(p.id, player, day);
       const margin = {} as Record<DiploTreaty, number>;
-      for (const t of DIPLO_TREATIES) margin[t] = t === "alliance" && this.allyCount(p.id) >= MAX_ALLIES ? -100 : Math.round(rel + interest - TREATY_THRESHOLD[t]);
+      for (const t of DIPLO_TREATIES)
+        margin[t] =
+          t === "alliance" && this.allyCount(p.id) >= MAX_ALLIES
+            ? -100
+            : // The map value (a 4 KB scan per realm) only matters while the maps are not shared yet.
+              Math.round(rel + interest + (t === "mapShare" && !(mask & TREATY_BIT.mapShare) ? this.mapValue(p.id, player) : 0) - TREATY_THRESHOLD[t]);
       realms.push({
         id: p.id,
         rel,

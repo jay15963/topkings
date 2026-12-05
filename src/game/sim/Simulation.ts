@@ -266,6 +266,22 @@ export class Simulation {
           if (s.mobile) fn(s.polity, s.cell);
         }),
       viewLineage: () => this.fogLineage,
+      // Known maps (GDD §6h.1 "Mapa conhecido da IA"): parent realm and settled towns.
+      parentOf: (p) => {
+        const b = this.society.bridge as import("./society/bridge").WarBridge | null | undefined;
+        for (const q of b?.polityList() ?? []) if (q.id === p) return q.parentId || 0;
+        return 0;
+      },
+      forEachTown: (fn) =>
+        (this.society.bridge as import("./society/bridge").WarBridge | null | undefined)?.forEachSettlement((s) => {
+          if (s.alive && !s.mobile) fn(s.polity, s.cell);
+        }),
+      townCellsOf: (p) => {
+        const b = this.society.bridge as import("./society/bridge").WarBridge | null | undefined;
+        const out: number[] = [];
+        for (const s of b?.settlementObjsOf(p) ?? []) if (s.alive && !s.mobile) out.push(s.cell);
+        return out;
+      },
     });
     const world: SimWorldApi = {
       grid,
@@ -950,7 +966,25 @@ export class Simulation {
   }
 
   staticInfo(): SimStatic {
-    return { seed: this.seedText, startDay: this.startDay, ...this.society.staticInfo(), noFound: this.society.territory?.noFoundMask() ?? null, landFood: this.society.territory?.landFoodMask() ?? null };
+    const landFood = this.society.territory?.landFoodMask() ?? null;
+    return { seed: this.seedText, startDay: this.startDay, ...this.society.staticInfo(), noFound: this.society.territory?.noFoundMask() ?? null, landFood, landCampos: landFood ? this.landCamposMask(landFood) : null };
+  }
+
+  /**
+   * SimStatic.landCampos: the Campos potential (0..255) of the aldeia (stage 1) a colony founded on
+   * each playable cell would get, by the economy's own areaPotentials, so the founding wash, the cursor
+   * hint and the city card read one evaluation. View only (no sim state); ~120k cells × ~25, once per static.
+   */
+  private landCamposMask(landFood: Uint8Array): Uint8Array {
+    const out = new Uint8Array(SIM_CELLS);
+    const green = this.eras.view(Math.max(0, this.day)).saaraGreen || 0;
+    const buf = this.areaBuf;
+    for (let c = 0; c < SIM_CELLS; c++) {
+      if (!landFood[c]) continue;
+      areaPotentials(this.grid, c, 1, green, buf, 0);
+      out[c] = buf[0]; // AREA_POTENTIAL.campos
+    }
+    return out;
   }
 
   private ownerChanges = new Int32Array(4096);

@@ -325,7 +325,7 @@ export function createCrown(ctx: CrownContext): CrownImpl {
   /** warId·65536 + ally: allies that already answered a call for that war (no second call). */
   let calledAllies: number[] = [];
   // sim-explore's knowledge (world.fog, deterministic sim state); hooks override (tests / stand-ins).
-  const fogApi = () => (ctx.world as { fog?: { knows(a: number, b: number): boolean; revealPolity(a: number, b: number): void } }).fog ?? null;
+  const fogApi = () => (ctx.world as { fog?: import("../world/fog").FogApi }).fog ?? null;
   const knows = (a: PolityId, b: PolityId) => {
     if (!a || !b || a === b) return true;
     if (hooks.knows) return hooks.knows(a, b);
@@ -347,6 +347,9 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     player: () => playerPolity(),
     aiForPlayer: () => realmDelegated,
     reveal,
+    // GDD §6h.1 "Mapa conhecido da IA": map sharing merges known maps; its worth in the AI's eyes.
+    shareMaps: (a, b) => void fogApi()?.shareLand?.(a, b),
+    mapGain: (of, from) => fogApi()?.landGain?.(of, from) ?? 0,
     submit(kind, from, to, treaty, day) {
       const order: Order =
         kind === "improve"
@@ -483,6 +486,8 @@ export function createCrown(ctx: CrownContext): CrownImpl {
     // Any treaty reveals the other's land; map sharing is the explicit one.
     reveal(a, b);
     reveal(b, a);
+    // Map sharing: the two known maps merge at once (then yearly while it lasts, Relations).
+    if (t === "mapShare" && !hooks.reveal) fogApi()?.shareLand?.(a, b);
     const p0 = playerPolity();
     const mine = a === p0 || b === p0;
     if (mine || t === "alliance")
