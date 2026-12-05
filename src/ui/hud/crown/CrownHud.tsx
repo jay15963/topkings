@@ -24,6 +24,7 @@ import { exposeDebugHandle, haptic, shortcutsBlocked } from "../hudStore";
 import { attachSimHud } from "../simHud";
 import { attachCrown, useCrownView } from "./crownStore";
 import { attachNavy } from "../navy/navyView";
+import { LandUnit, coarsePointer, type Unit } from "../unit";
 import { FakeCrown, fakeRequested, gcKm } from "./fake";
 import { cameraOf, clampInto, frameAt, freeRectForPreview, screenOfApprox } from "./frame";
 import Ceremony from "./Ceremony";
@@ -186,12 +187,12 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
           else if (a.siegeId && !(store.selected && a.polityId !== store.player)) store.setSiegeOpen(a.siegeId);
           if (a.polityId === store.player) {
             if (id === store.selected) {
-              // Tapping the selected unit again lets it go (deferred one tick: see above).
+              // Tapping the selected unit again cancels its destination (preview or march); with
+              // nothing to cancel, a touch screen lets it go (no right click there). Deferred one
+              // tick: see above.
               reclick = window.setTimeout(() => {
                 if (store.selected !== id) return;
-                bus.emit("sfx", { name: "close" });
-                haptic(6);
-                store.deselect();
+                void cancelDestination(new LandUnit(a));
               }, 0);
               return;
             }
@@ -255,14 +256,36 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
     };
 
     const confirm = async () => {
-      const pv = store.preview;
-      const a = store.army(pv?.armyId ?? 0);
-      if (!pv || !a) return;
-      store.clearPreview();
-      store.setMoveMode(false);
+      if (!store.preview) return;
       haptic([10, 30, 14]);
-      await store.submit({ kind: "move", polityId: store.player, armyId: a.id, toLon: pv.toLon, toLat: pv.toLat });
+      await store.confirmPreview();
     };
+
+    /** Shared by hosts and fleets (../unit.ts): drop the preview, else stop the march / voyage. */
+    const cancelDestination = async (u: Unit): Promise<void> => {
+      const pv = store.preview;
+      if (pv && pv.unit.sameAs(u)) {
+        store.clearPreview();
+        store.setMoveMode(false);
+        bus.emit("sfx", { name: "close" });
+        haptic(6);
+        store.say("Destino cancelado.", "ink", 1800);
+        return;
+      }
+      if (u.moving) {
+        haptic(6);
+        const r = await store.submit(u.stopOrder(store.player), "close");
+        if (r.ok) store.say(u.domain === "sea" ? "A frota para onde está." : "A hoste para onde está.", "ink", 2200);
+        return;
+      }
+      if (coarsePointer()) {
+        bus.emit("sfx", { name: "close" });
+        haptic(6);
+        if (u.domain === "land") store.deselect();
+        else navy.select(0);
+      }
+    };
+    store.setCancelDestination(cancelDestination);
 
     const sendColonists = async () => {
       const t = store.colonistTarget;
@@ -342,17 +365,21 @@ export default function CrownHud({ bus, sim, time }: CrownHudProps) {
       if (store.colonistFrom) store.setColonists(0);
       else if (store.followPick) store.setFollowPick(false);
       else if (store.prodigyAim) store.setProdigyAim(null);
-      else if (store.preview || store.previewPending || store.moveMode) {
+      else if (store.selected) {
+        // Right click lets the unit go at once (its preview / Mover mode go with it).
         store.clearPreview();
         store.setMoveMode(false);
+        store.deselect();
       } else if (store.campTarget) store.setCampTarget(null);
-      else if (store.selected || store.camp) store.deselect();
-      else if (navy.pick) {
-        navy.setPick(""); // plays its own tick
-        return false;
-      } else if (navy.selected) {
+      else if (store.camp) store.deselect();
+      else if (navy.selected) {
+        // A fleet goes the same way (its pick and preview with it).
+        store.clearPreview();
         navy.select(0); // plays its own "close"
         return false;
+      } else if (store.preview || store.previewPending || store.moveMode) {
+        store.clearPreview();
+        store.setMoveMode(false);
       } else return false;
       return true;
     };

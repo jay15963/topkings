@@ -17,6 +17,8 @@ import GoodIcon from "../economy/GoodIcon";
 import { GOODS_UI, fmtNum } from "../economy/meta";
 import { CLOSED_SEA_TEXT, MERGE_KM, km, OPEN_SEA_TEXT, FLEET_REASON_TEXT, FLEET_TIER_TEXT, NavyStore, attachNavy, useNavy, type FleetView, type Tier } from "./navyView";
 import styles from "./Navy.module.css";
+import { NavalUnit } from "../unit";
+import { etaText } from "../crown/format";
 
 export const SHIP_GLYPH: Record<string, string> = {
   barcoRemo: "M-9 2 Q0 6 9 2 L7 5 Q0 8 -7 5 Z M-6 1 L-9 -4 M-2 1 L-4 -5 M2 1 L1 -5 M6 1 L6 -4",
@@ -71,61 +73,82 @@ export default function NavyHud({ bus }: { bus: Bus }) {
   const widthKm = useRef(4000);
   useEffect(() => bus.on("camera", (c) => void (widthKm.current = c.widthKm)), [bus]);
 
-  // Map taps: the fleet's pick (move / disembark) and taps on our fleets.
+  // Map taps: the fleet's route (shared Unit flow) / Desembarcar pick, and taps on our fleets.
   useEffect(() => {
+    const fleetReject = (reason: string) => {
+      if (reason === "openSea") {
+        crown.say(OPEN_SEA_TEXT, "vermilion", 5200);
+        navy.openSeaBlock = true;
+        navy.bump();
+        window.setTimeout(() => {
+          navy.openSeaBlock = false;
+          navy.bump();
+        }, 5300);
+      } else if (reason === "closedSea") {
+        crown.say(CLOSED_SEA_TEXT, "vermilion", 4200);
+        navy.closedSea = true;
+        navy.bump();
+        window.setTimeout(() => {
+          navy.closedSea = false;
+          navy.bump();
+        }, 4300);
+      }
+    };
     const offs = [
       bus.on("mapTap", ({ lon, lat, unitId }) => {
         const pid = crown.player;
         if (!pid) return;
         const f = navy.selected ? navy.fleet(navy.selected) : undefined;
+        const kmPerPx = widthKm.current / Math.max(1, window.innerWidth);
         // A tap on another unit is a selection, not a destination.
+        if (f && !unitId && navy.pick !== "disembark") {
+          // Exactly like a host (shared Unit flow, ../unit.ts): the first tap draws the sim's route
+          // preview (same stroke, colours and ETA pennant); a tap on its end (or OK / Enter) sends it.
+          const pv = crown.preview;
+          if (pv && pv.unit.domain === "sea" && pv.unit.id === f.id && km(lon, lat, pv.toLon, pv.toLat) / kmPerPx <= CONFIRM_PX) {
+            navy.pick = "";
+            navy.bump();
+            void crown.confirmPreview().then((r) => r && !r.ok && fleetReject(r.reason as string));
+            return;
+          }
+          const u = new NavalUnit(f);
+          void crown.requestUnitPreview(u, lon, lat).then((p) => {
+            if (p || crown.previewPending || navy.selected !== f.id) return;
+            crown.say(crown.previewFail || "Sem caminho por mar até lá.", "vermilion", 3600);
+            bus.emit("sfx", { name: "orderRejected" });
+          });
+          return;
+        }
         if (f && !unitId) {
-          // Two taps, like a host: the first stakes the destination, a tap on the stake confirms.
-          const kind: "move" | "disembark" = navy.pick === "disembark" ? "disembark" : "move";
+          // Desembarcar: the first tap stakes the beach, a tap on the stake confirms.
+          const kind = "disembark" as const;
           const t = navy.target;
-          const kmPerPx = widthKm.current / Math.max(1, window.innerWidth);
           if (!t || t.kind !== kind || km(lon, lat, t.lon, t.lat) / kmPerPx > CONFIRM_PX) {
             navy.target = { lon, lat, kind };
             navy.bump();
             bus.emit("sfx", { name: "routeDraw" });
-            crown.say(kind === "move" ? "Toque de novo no destino para confirmar" : "Toque de novo na praia para desembarcar", "gold", 2200);
+            crown.say("Toque de novo na praia para desembarcar", "gold", 2200);
             return;
           }
-          const pick = kind;
           navy.pick = "";
           navy.target = null;
           navy.bump();
-          const o =
-            pick === "move"
-              ? NavyStore.order({ kind: "moveFleet", polityId: pid, fleetId: f.id, toLon: t.lon, toLat: t.lat })
-              : NavyStore.order({ kind: "disembark", polityId: pid, fleetId: f.id, toLon: t.lon, toLat: t.lat });
-          void crown.submit(o, pick === "move" ? "orderGiven" : "armyArrived").then((r) => {
-            if (!r.ok && (r.reason as string) === "openSea") {
-              crown.say(OPEN_SEA_TEXT, "vermilion", 5200);
-              navy.openSeaBlock = true;
-              navy.bump();
-              window.setTimeout(() => {
-                navy.openSeaBlock = false;
-                navy.bump();
-              }, 5300);
-            }
-            if (!r.ok && (r.reason as string) === "closedSea") {
-              crown.say(CLOSED_SEA_TEXT, "vermilion", 4200);
-              navy.closedSea = true;
-              navy.bump();
-              window.setTimeout(() => {
-                navy.closedSea = false;
-                navy.bump();
-              }, 4300);
-            }
-            else if (r.ok && pick === "disembark") crown.say("As tropas descem à praia.", "gold", 2400);
+          const o = NavyStore.order({ kind: "disembark", polityId: pid, fleetId: f.id, toLon: t.lon, toLat: t.lat });
+          void crown.submit(o, "armyArrived").then((r) => {
+            if (!r.ok) fleetReject(r.reason as string);
+            else crown.say("As tropas descem à praia.", "gold", 2400);
           });
           return;
         }
         // A tap on a fleet marker: render-navy registers fleets as −fleetId (army ids share numbers).
         const tapped = unitId && unitId < 0 ? navy.fleet(-unitId) : undefined;
         if (tapped && tapped.polityId === pid) {
-          navy.select(tapped.id);
+          // Tapping the selected fleet again cancels its destination, like a host.
+          if (tapped.id === navy.selected) void crown.cancelDestination(new NavalUnit(tapped));
+          else {
+            crown.clearPreview();
+            navy.select(tapped.id);
+          }
           return;
         }
         // Cities and realms: the map-click router (ui/hud/mapClick.ts, run by CivCard).
@@ -144,7 +167,10 @@ export default function NavyHud({ bus }: { bus: Bus }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (navy.target) {
+      if (crown.preview?.unit.domain === "sea") {
+        crown.clearPreview();
+        if (navy.pick) navy.setPick("");
+      } else if (navy.target) {
         navy.target = null;
         navy.bump();
       } else if (navy.pick) navy.setPick("");
@@ -154,7 +180,7 @@ export default function NavyHud({ bus }: { bus: Bus }) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [navy]);
+  }, [navy, crown]);
 
   const f = navy.selected ? navy.fleet(navy.selected) : undefined;
   // An army in the thumb zone wins the bottom-left corner; the fleet card comes back when it is released.
@@ -210,6 +236,7 @@ function FleetCard({ bus, navy, f }: { bus: Bus; navy: NavyStore; f: FleetView }
     : [];
   const room = Math.max(0, f.stockCap - held);
   const step = (g: number) => Math.max(1, Math.min(room, Math.round(Math.max(5, (port?.stock[g] ?? 0) * 0.25))));
+  const pv = crown.preview && crown.preview.unit.domain === "sea" && crown.preview.unit.id === f.id ? crown.preview : null;
   const hullPct = f.hull / Math.max(1, f.hullMax);
   const coastal = f.ships.some((s) => s.kind === "barcoRemo");
   const near = navy
@@ -435,8 +462,28 @@ function FleetCard({ bus, navy, f }: { bus: Bus; navy: NavyStore; f: FleetView }
         <button type="button" className={styles.action} onClick={() => bus.emit("flyTo", { lon: f.lon, lat: f.lat, widthKm: 900 })}>
           Ir até
         </button>
+        <button type="button" className={styles.ok} disabled={!pv} data-ready={pv ? true : undefined} onClick={() => {
+          navy.setPick("");
+          void crown.confirmPreview();
+        }}>
+          OK
+        </button>
       </div>
-      {navy.pick && <p className={styles.pickHint}>{navy.pick === "move" ? "Escolha o destino no mar (Esc cancela)" : "Escolha a praia (Esc cancela)"}</p>}
+      {(pv || (crown.previewPending && crown.previewFleet === f.id)) && (
+        <div className={styles.eta} key={pv ? `${pv.toLon.toFixed(3)},${pv.toLat.toFixed(3)}` : "pending"} aria-live="polite">
+          {pv ? (
+            <>
+              <b>{etaText(pv.plan.etaDays, pv.plan.arriveDay, pv.toLat).split(" · ")[0]}</b>
+              <span>{etaText(pv.plan.etaDays, pv.plan.arriveDay, pv.toLat).split(" · ")[1]}</span>
+              <span>{Math.round(pv.plan.totalKm)} km</span>
+              <em>Toque de novo ou OK</em>
+            </>
+          ) : (
+            <span>Traçando a rota…</span>
+          )}
+        </div>
+      )}
+      {navy.pick && !pv && <p className={styles.pickHint}>{navy.pick === "move" ? "Escolha o destino no mar (Esc cancela)" : "Escolha a praia (Esc cancela)"}</p>}
     </section>
   );
 }

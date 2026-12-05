@@ -1114,6 +1114,63 @@ export class NavyEngine {
     return null;
   }
 
+  /**
+   * Route preview of a fleet (pure: never changes the fleet). Same shape as a host's RoutePlan so the
+   * UI draws it with the same quill-stroke preview and confirms it with the same second tap.
+   */
+  planRoute(polity: number, fleetId: number, toLon: number, toLat: number, day: number): import("../crownTypes").RoutePlan {
+    const fail = (reason: string): import("../crownTypes").RoutePlan => ({ ok: false, reason, points: [], pointKm: [], segments: [], totalKm: 0, etaDays: -1, arriveDay: -1 });
+    const f = this.fleet(fleetId);
+    if (!f || f.polity !== polity) return fail("Essa frota não existe mais.");
+    if (f.foe) return fail("A frota está em combate.");
+    const px = f.px;
+    const py = f.py;
+    const seg = f.seg;
+    const r = this.route(f, toLon, toLat);
+    const lon = f.px;
+    const lat = f.py;
+    f.px = px;
+    f.py = py;
+    f.seg = seg;
+    if (r === "closedSea") return fail("Mar fechado: é preciso guerra, aliança, fronteiras abertas ou portos compartilhados.");
+    if (r === "openSea") return fail("Só pela costa: o Barco a Remo não entra em mar aberto.");
+    if (r) return fail("Sem caminho por mar até lá.");
+    const points: [number, number][] = [[f.lon, f.lat]];
+    const pointKm: number[] = [0];
+    let total = 0;
+    let pl = f.lon;
+    let pa = f.lat;
+    // lon unwrapped along the path (the route renderer never jumps at ±180)
+    let ux = f.lon;
+    for (let i = 0; i < lon.length; i++) {
+      total += kmBetween(pl, pa, lon[i], lat[i]);
+      ux += wrapDLon(lon[i] - pl);
+      pl = lon[i];
+      pa = lat[i];
+      points.push([ux, lat[i]]);
+      pointKm.push(total);
+    }
+    // ≤ 64 points like a host's plan (keep the ends)
+    if (points.length > 64) {
+      const step = (points.length - 1) / 63;
+      const pts: [number, number][] = [];
+      const kms: number[] = [];
+      for (let k = 0; k < 64; k++) {
+        const j = k === 63 ? points.length - 1 : Math.round(k * step);
+        pts.push(points[j]);
+        kms.push(pointKm[j]);
+      }
+      points.length = 0;
+      points.push(...pts);
+      pointKm.length = 0;
+      pointKm.push(...kms);
+    }
+    const v = Math.max(1, this.speedOf(f));
+    const eta = Math.max(1, Math.ceil(total / v));
+    // Drawn with the host's march stroke on purpose: a fleet's preview must read exactly like a host's (user request).
+    return { ok: true, points, pointKm, segments: [{ fromKm: 0, toKm: total, kind: "march" }], totalKm: total, etaDays: eta, arriveDay: day + eta };
+  }
+
   /** "sobem X · ficam Y" for the Embarcar button. */
   embarkPreview(polity: number, armyId: number, fleetId: number): { board: number; stay: number } | null {
     const f = this.fleet(fleetId);

@@ -464,6 +464,7 @@ function fallbackResult(q: SimQuery): SimQueryResult {
         stats: { day: 0, polities: { band: 0, tribe: 0, chiefdom: 0, kingdom: 0, empire: 0 }, births: {}, settlements: [], pop: 0, checksum: 0 },
       };
     case "route":
+    case "fleetRoute":
       return { kind: "route", plan: { ok: false, points: [], pointKm: [], segments: [], totalKm: 0, etaDays: -1, arriveDay: -1 } };
     case "realm":
       return { kind: "realm", economy: null };

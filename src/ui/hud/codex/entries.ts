@@ -217,10 +217,10 @@ const HAND: CodexEntry[] = [
     id: "desselecionar",
     title: "Selecionar e desselecionar",
     category: "tempo",
-    summary: "Clique numa unidade para selecioná-la; botão direito no mapa, um novo clique nela, o ✕ ou Esc a soltam.",
+    summary: "Clique numa unidade para selecioná-la; botão direito no mapa, o ✕ ou Esc a soltam; um novo clique nela cancela o destino.",
     body:
-      "Clique numa unidade sua (no mapa ou no [[painel-unidades|painel de unidades]]) para selecioná-la. Embaixo, à esquerda, aparecem a faixa da unidade, o painel com posturas e [[unidades]] e a barra de ordens (**Mover**, **Acampar**, **OK**).\n\nPara **soltar** a unidade, use qualquer um:\n\n• **Botão direito** em qualquer ponto do mapa. Se uma escolha estiver armada (destino do **Mover**, alvo do **Seguir**, colonos, Prodígio, alvo de uma frota), o primeiro clique direito só a cancela; o segundo solta a unidade.\n\n• **Clique de novo** na unidade selecionada.\n\n• O **✕** na faixa da unidade (Desselecionar).\n\n• **Esc**.\n\nO botão direito também solta uma [[frota]] selecionada. Arrastar com o botão direito continua movendo a câmera.",
-    aliases: ["desselecionar", "soltar unidade", "botão direito", "selecionar"],
+      "Clique numa unidade sua (no mapa ou no [[painel-unidades|painel de unidades]]) para selecioná-la. Embaixo, à esquerda, aparecem a faixa da unidade, o painel com posturas e [[unidades]] e a barra de ordens (**Mover**, **Acampar**, **OK**).\n\nPara **soltar** a unidade, use qualquer um:\n\n• **Botão direito** em qualquer ponto do mapa. Se uma escolha estiver armada (destino do **Mover**, alvo do **Seguir**, colonos, Prodígio, alvo de uma frota), o primeiro clique direito só a cancela; o segundo solta a unidade.\n\n• No celular, **toque de novo** na unidade selecionada quando ela não tem destino.\n\n• O **✕** na faixa da unidade (Desselecionar).\n\n• **Esc**.\n\nO botão direito também solta uma [[frota]] selecionada. Arrastar com o botão direito continua movendo a câmera.\n\n**Cancelar o destino:** clicar de novo na unidade selecionada (hoste ou frota) cancela o destino dela: primeiro a rota em prévia; se ela já está a caminho, ela para onde está. A unidade continua selecionada.",
+    aliases: ["desselecionar", "soltar unidade", "botão direito", "selecionar", "cancelar destino", "parar"],
   },
   {
     id: "salvar",
@@ -1008,7 +1008,7 @@ const HAND: CodexEntry[] = [
     category: "marinha",
     summary: "Um grupo de navios que navega junto; soma combate, transporte e estoque.",
     body:
-      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Selecione-a e clique num ponto do mar: aparece a rota marítima com o tempo de viagem; clique de novo **no mesmo ponto** para confirmar (uma linha dourada tracejada marca o destino escolhido; Esc desfaz), igual às hostes em terra. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas a até 40 km (botão Juntar no cartão), **separar** um navio numa frota nova (⇱) e **dissolver** navio por navio. Se houver um [[barco-remo|Barco a Remo]] na frota, ela toda só navega pela costa.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
+      "Navios prontos formam uma frota (até 30 navios), como as [[unidades]] formam um [[exercito|exército]]. Ela se move **exatamente como uma hoste**: selecione-a e clique num ponto do mar; aparece a rota (o mesmo traço, as mesmas cores e a flâmula com o tempo de viagem, também no cartão da frota); clique de novo **no destino**, aperte **OK** ou Enter para confirmar (Esc desfaz). **Clicar de novo na frota** cancela o destino: a rota em prévia ou a viagem em curso (a frota para onde está). O **botão direito** no mapa solta a frota. A frota anda no ritmo do navio mais lento. Dá para **juntar** frotas a até 40 km (botão Juntar no cartão), **separar** um navio numa frota nova (⇱) e **dissolver** navio por navio. Se houver um [[barco-remo|Barco a Remo]] na frota, ela toda só navega pela costa.\n\nA frota **soma** a capacidade de transporte e de [[estoque-frota|estoque]] dos navios. Cada navio tem **casco** (a vida dele) e a frota tem a sua barra de [[desgaste-mar|desgaste]]. Frotas aparecem no [[painel-unidades|painel de unidades]] e nos grupos.",
     aliases: ["frotas", "esquadra"],
   },
   {

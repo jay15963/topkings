@@ -36,6 +36,7 @@ import {
 } from "@/game/sim/types";
 import type { LumeSnapshot } from "@/game/sim/lume/types";
 import type { LumeEvent } from "@/game/sim/lume";
+import { LandUnit, type Unit } from "../unit";
 
 /** What the crown HUD reads. Arrays are never mutated in place (new references on change). */
 export interface CrownData {
@@ -51,6 +52,9 @@ export interface CrownData {
 
 /** A drawn route preview waiting for confirmation (second tap within 44 px, or OK). */
 export interface Preview {
+  /** The unit the route is for (a host or a fleet: one flow for both, see ../unit.ts). */
+  unit: Unit;
+  /** The host's id (0 for a fleet). */
   armyId: ArmyId;
   toLon: number;
   toLat: number;
@@ -648,37 +652,68 @@ export class CrownStore {
     this.bumpView();
   }
 
+  /** Tap on the selected unit (host or fleet): cancel its destination. Installed by CrownHud. */
+  cancelDestination: (u: Unit) => Promise<void> = async () => {};
+  setCancelDestination(fn: (u: Unit) => Promise<void>): void {
+    this.cancelDestination = fn;
+  }
+
+  /** Send the previewed route as the unit's move order (host or fleet). */
+  async confirmPreview(): Promise<OrderResult | null> {
+    const pv = this.preview;
+    if (!pv || !this.player) return null;
+    this.clearPreview();
+    this.setMoveMode(false);
+    return this.submit(pv.unit.moveOrder(this.player, pv.toLon, pv.toLat));
+  }
+
   clearPreview(): void {
     this.previewSeq++;
     this.previewPending = false;
+    this.previewFleet = 0;
     if (!this.preview) return;
     this.preview = null;
     this.bus.emit("routePreview", { plan: null });
     this.bumpView();
   }
 
+  /** Why the last route preview failed (pt-BR, from the sim's plan), or "". */
+  previewFail = "";
+  /** The fleet whose preview is drawn (fleets are selected in the navy store; 0 = none). */
+  previewFleet = 0;
+
   /** Ask for a route preview of the selected unit to (lon, lat); draws it when it arrives. */
   async requestPreview(toLon: number, toLat: number, clamped: boolean): Promise<Preview | null> {
-    const id = this.selected;
-    if (!id) return null;
+    const a = this.army(this.selected);
+    if (!a) return null;
+    return this.requestUnitPreview(new LandUnit(a), toLon, toLat, clamped);
+  }
+
+  /** Route preview of any unit (host or fleet): same stroke, same pennant, same second-tap confirm. */
+  async requestUnitPreview(unit: Unit, toLon: number, toLat: number, clamped = false): Promise<Preview | null> {
+    const id = unit.id;
+    const stillOn = () => (unit.domain === "land" ? this.selected === id : this.previewFleet === id);
+    if (unit.domain === "sea") this.previewFleet = id;
     const seq = ++this.previewSeq;
     this.previewPending = true;
+    this.previewFail = "";
     this.bumpView();
     let plan: RoutePlan;
     try {
-      plan = this.fake ? await this.fake.route(id, toLon, toLat) : await this.queryRoute(id, toLon, toLat);
+      plan = this.fake && unit.domain === "land" ? await this.fake.route(id, toLon, toLat) : await this.queryUnitRoute(unit, toLon, toLat);
     } catch {
       plan = { ok: false, reason: ORDER_REJECT_TEXT.unreachable, points: [], pointKm: [], segments: [], totalKm: 0, etaDays: 0, arriveDay: 0 };
     }
-    if (seq !== this.previewSeq || this.selected !== id) return null;
+    if (seq !== this.previewSeq || !stillOn()) return null;
     this.previewPending = false;
     if (!plan.ok) {
       this.preview = null;
+      this.previewFail = plan.reason ?? "";
       this.bus.emit("routePreview", { plan: null });
       this.bumpView();
       return null;
     }
-    this.preview = { armyId: id, toLon, toLat, plan, clamped };
+    this.preview = { unit, armyId: unit.domain === "land" ? id : 0, toLon, toLat, plan, clamped };
     this.bus.emit("routePreview", { plan });
     this.bus.emit("sfx", { name: "routeDraw" });
     this.bumpView();
@@ -717,10 +752,10 @@ export class CrownStore {
     return r;
   }
 
-  private async queryRoute(armyId: ArmyId, toLon: number, toLat: number): Promise<RoutePlan> {
+  private async queryUnitRoute(unit: Unit, toLon: number, toLat: number): Promise<RoutePlan> {
     const sim = this.sim;
     if (!sim) throw new Error("no sim");
-    const r = await sim.query({ kind: "route", armyId, toLon, toLat });
+    const r = await sim.query(unit.routeQuery(toLon, toLat));
     if (r.kind !== "route") throw new Error("bad answer");
     return r.plan;
   }
@@ -758,6 +793,8 @@ export function attachCrown(bus: Bus): CrownStore {
   if (!s) {
     s = new CrownStore(bus);
     stores.set(bus, s);
+    // Dev handle for screenshots and checks (like __topkingsNavy / __topkingsEcon).
+    if (typeof window !== "undefined") (window as unknown as { __topkingsCrown?: CrownStore }).__topkingsCrown = s;
   }
   return s;
 }

@@ -1620,6 +1620,8 @@ export class Simulation {
         return { kind: "stats", stats: { ...this.society.stats(), checksum: this.lastChecksum } };
       case "route":
         return { kind: "route", plan: this.war.plan({ armyId: q.armyId, toLon: q.toLon, toLat: q.toLat }, Math.max(0, this.day)) };
+      case "fleetRoute":
+        return { kind: "route", plan: (this.war as WarApi & { fleetRoute(p: number, f: number, lon: number, lat: number, day: number): import("./crownTypes").RoutePlan }).fleetRoute(q.polityId, q.fleetId, q.toLon, q.toLat, Math.max(0, this.day)) };
       case "realm":
         return { kind: "realm", economy: this.war.economy(q.id) };
       case "timelapse":

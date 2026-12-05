@@ -717,9 +717,9 @@ export class FleetLayer {
     }
     for (const k of SHIP_KINDS) this.ships[k].commit();
     this.wake.commit();
-    // map pick of the selected fleet (move / disembark): a live dashed line to the cursor
+    // Desembarcar pick of the selected fleet: a live dashed line to the cursor (Mover uses the shared route preview)
     const sr = selFleet ? this.recs.get(selFleet) : undefined;
-    if (sr && !sr.dying && nav?.pick && mouse && Number.isFinite(mouse.x) && this.mouseOnSea(f, mouse.x, mouse.y, this.xz)) {
+    if (sr && !sr.dying && nav?.pick === "disembark" && mouse && Number.isFinite(mouse.x) && this.mouseOnSea(f, mouse.x, mouse.y, this.xz)) {
       this.px[0] = this.xz.x;
       this.pz[0] = this.xz.z;
       const land = nav.pick === "disembark";

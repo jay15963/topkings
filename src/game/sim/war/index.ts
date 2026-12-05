@@ -75,6 +75,8 @@ export function createWar(ctx: WarContext): WarApi & {
   canBuildShip(polity: number, settlementId: number, kind: ShipKind): string | null;
   /** "sobem X · ficam Y" for the Embarcar button. */
   embarkPreview(polity: number, armyId: number, fleetId: number): { board: number; stay: number } | null;
+  /** Route preview of a fleet (pure; the same RoutePlan a host gets). */
+  fleetRoute(polity: number, fleetId: number, toLon: number, toLat: number, day: number): import("../crownTypes").RoutePlan;
   /** Naval strength (ranking / AI). */
   navyStrength(polity: number): number;
 } {
@@ -159,6 +161,7 @@ export function createWar(ctx: WarContext): WarApi & {
     shipBuilds: (polity: number) => e.navy.shipBuilds(polity),
     canBuildShip: (polity: number, sid: number, kind: ShipKind) => e.navy.canBuild(polity, sid, kind),
     embarkPreview: (polity: number, armyId: number, fleetId: number) => e.navy.embarkPreview(polity, armyId, fleetId),
+    fleetRoute: (polity: number, fleetId: number, toLon: number, toLat: number, day: number) => e.navy.planRoute(polity, fleetId, toLon, toLat, day),
     navyStrength: (polity: number) => e.navy.strength(polity),
     drainAlerts: () => e.drainAlerts(),
     checksum: (h) => e.checksum(h),

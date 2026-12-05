@@ -1037,6 +1037,8 @@ export type SimQuery =
   // ---- M2a ----
   /** Route preview for a unit (tap destination → curve + ETA + coloured segments). Pure. */
   | ({ kind: "route" } & RouteQuery)
+  /** Route preview for a fleet (same shape as a host's; same two-tap confirm in the UI). Pure. */
+  | { kind: "fleetRoute"; polityId: PolityId; fleetId: number; toLon: number; toLat: number }
   /** Economy of any realm (civ card). */
   | { kind: "realm"; id: PolityId }
   /** Every player order so far (replay export, dev). */
