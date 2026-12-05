@@ -385,6 +385,12 @@ export interface EconCoreHook {
   area(slot: number): number[];
   /** Deposits within reach of a slot (ids). */
   slotDeposits(slot: number): number[];
+  /**
+   * View: the slot's deposits with the very verdict a build would get (pickDeposit's rules), so the
+   * city card never says "ao alcance" for a deposit the order then refuses. A town not adopted yet
+   * (founded this month) gets its list computed fresh from (lon, lat).
+   */
+  depositVerdicts?(slot: number, polity: PolityId, lon: number, lat: number): { ids: number[]; why: string[]; bySlot: number[] };
   /** Revealed deposits for a viewer (null = nothing changed since `sinceDay`). */
   depositViews(viewer: PolityId, day: number): DepositView[] | null;
   /** Methods bitmask the viewer may pick for a building (Ideas). */
@@ -797,6 +803,21 @@ export function createEconomy(parts: EconParts = {}) {
     // materials, army goods) at the capital Feira price: the base of the per-good sales tax.
     for (let g = 0; g < GOOD_COUNT; g++) sold[g] = r.cons[g] * r.price[g];
     return { goodRate: new Int16Array(r.goodTax), stratum: [r.stratumTax[0], r.stratumTax[1], r.stratumTax[2]], tariff: r.tariff, production: r.prodTax, soldValue: sold, incentivePaid: r.subsPaid };
+  }
+
+  /** City view: the deposits a town keeps and, per deposit, the build verdict (with the town using it). */
+  function depositFields(slot: number, viewer: PolityId, lon: number, lat: number): Pick<CityEconView, "deposits" | "depositWhy"> {
+    if (!coreHook) return { deposits: [] };
+    if (!coreHook.depositVerdicts) return { deposits: coreHook.slotDeposits(slot) };
+    const v = coreHook.depositVerdicts(slot, viewer, lon, lat);
+    const why = v.why.map((w, i) => {
+      if (w !== "otherTown") return w;
+      const os = v.bySlot[i];
+      const sid = os >= 0 && os < st.n ? st.sid[os] : -1;
+      const nm = sid >= 0 && deps?.settlementName ? deps.settlementName(sid) : "";
+      return nm ? `otherTown:${nm}` : w;
+    });
+    return { deposits: v.ids, depositWhy: why };
   }
 
   // ---- slots ----
@@ -1918,7 +1939,9 @@ export function createEconomy(parts: EconParts = {}) {
             staff: st.lotStaff[i],
             eff: st.lotEff[i],
             profit: st.lotProfit[i],
-            progress: st.lotBuild[i] > 0 ? 0 : 1,
+            // GDD §6h: real progress (obra done ÷ the level's obra) and the obra still to spend.
+            progress: st.lotBuild[i] > 0 && st.lotBuilding[i] >= 0 ? Math.max(0, Math.min(0.999, 1 - st.lotBuild[i] / Math.max(1, costAt(BUILDINGS[st.lotBuilding[i]], st.lotLevel[i] + 1).obra))) : st.lotBuild[i] > 0 ? 0 : 1,
+            obraLeft: st.lotBuild[i] > 0 ? st.lotBuild[i] : 0,
             owner: (st.lotOwner[i] as 0 | 1 | 2) ?? 0,
             methodsMask: coreHook && st.lotBuilding[i] >= 0 ? coreHook.methodsMask(viewer, st.lotBuilding[i]) : 0,
           });
@@ -1939,7 +1962,7 @@ export function createEconomy(parts: EconParts = {}) {
           instrucao: st.instrucao[slot],
           obraCap: st.obraCap[slot],
           area: coreHook ? coreHook.area(slot) : [],
-          deposits: coreHook ? coreHook.slotDeposits(slot) : [],
+          ...depositFields(slot, viewer, s.lon, s.lat),
           // M5 Teia: the town's Feira (its nearest own seat; unknown → the capital's).
           feiraNode: net.nodeOfSettlement(id) || capF,
           feiraName: net.nameOf(net.nodeOfSettlement(id) || capF),

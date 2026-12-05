@@ -1514,7 +1514,12 @@ export class SocietyEngine {
     let span = 0;
     // Poleis: a town on a rugged peninsula / island coast of the dense cluster answers to its own
     // valley first; beyond POLIS_KM from the capital it drifts toward a city-state of its own.
-    const polis = this.rugged[s.cell] * this.density[s.cell];
+    // Only truly ragged ground makes a polis (2026-12-04): a straight coast (half sea around) no
+    // longer counts, only capes, peninsulas, islands and ranges; a town tied to the capital by river,
+    // Veio or Crown route feels half the pull.
+    const river = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40);
+    const routed = river || (this.revoltHooks.routeLinked ? this.revoltHooks.routeLinked(s.id) : false);
+    const polis = this.ragged(s.cell) * this.density[s.cell];
     if (frag > 0.05 || polis > T.POLIS_MIN) {
       // Distance to the capital, cached per capital (both fixed unless a camp roams).
       if (s.capKmOf !== cap.id || s.mobile || cap.mobile) {
@@ -1524,14 +1529,13 @@ export class SocietyEngine {
       span = T.FRAG_SPAN_LOYALTY * frag * Math.max(0, s.capKm / T.FRAG_SPAN_KM - 1);
       if (polis > T.POLIS_MIN) {
         const far = Math.min(2, Math.max(0, s.capKm / T.POLIS_KM - 1));
-        const pull = Math.min(1, polis / T.POLIS_FULL);
+        const pull = Math.min(1, polis / T.POLIS_FULL) * (routed ? 0.5 : 1);
         // Rugged both ends (island, cape or range between them): the valley answers to itself.
-        const split = this.rugged[cap.cell] > 0.35 && this.rugged[s.cell] > 0.35 ? T.POLIS_SPLIT_LOYALTY : 0;
+        const split = this.ragged(cap.cell) > 0.3 && this.ragged(s.cell) > 0.3 ? T.POLIS_SPLIT_LOYALTY : 0;
         span += (T.POLIS_LOYALTY + split) * pull * far;
       }
     }
-    const river = capLinked && (g.river[s.cell] >= 3 || g.veio[s.cell] > 40);
-    const linked = river || (this.revoltHooks.routeLinked ? this.revoltHooks.routeLinked(s.id) : false) ? T.ROUTE_LINK_LOYALTY : 0;
+    const linked = routed ? T.ROUTE_LINK_LOYALTY : 0;
     const culture = -0.8 * T.CULTURE_LOYALTY_WEIGHT * this.cultDist(s.culture, p.culture);
     const legit = 0.04 * p.legitimacy;
     const over = -0.5 * p.overext;
@@ -2346,6 +2350,12 @@ export class SocietyEngine {
   /** Reach in travel days (GDD §3 "Autoridade"), shortened in fragmented lands. */
   private reachOf(p: Polity): number {
     return STAGE_REACH_DAYS[p.stage] * (1 - T.FRAG_REACH * this.polFrag[p.id]);
+  }
+
+  /** Ragged ground 0..1 for the polis pull: ruggedness above a straight coast's (capes, islands, ranges). */
+  private ragged(cell: number): number {
+    const r = this.rugged[cell] - T.POLIS_STRAIGHT_COAST;
+    return r > 0 ? r / (1 - T.POLIS_STRAIGHT_COAST) : 0;
   }
 
   /**

@@ -86,6 +86,9 @@ function useShortScreen(): boolean {
   }, []);
   return short;
 }
+/** Icon row pitch (40 px medallion + 6 px gap) and the room kept for the "+N avisos" tag. */
+const ICON_PITCH = 46;
+const ICON_MORE_W = 84;
 /** Hidden cards kept behind the visible ones ("+N avisos" never grows past this). */
 const MAX_QUEUED = 5;
 const LIFE_PAUSED_S = 60;
@@ -168,7 +171,19 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
   const unitSelected = crown.selected !== 0 || crown.camp !== 0;
   // A phone in landscape (≤ 430 px tall) has room for two cards above the map-mode toggle.
   const short = useShortScreen();
-  const maxVisible = unitSelected ? 1 : short ? MAX_VISIBLE_SHORT : MAX_VISIBLE;
+  // M5 icon row: as many medallions as fit between the realm card and the right column (GDD §6c).
+  const stackRef = useRef<HTMLDivElement>(null);
+  const [rowFit, setRowFit] = useState(0);
+  useEffect(() => {
+    const el = stackRef.current;
+    if (!el || !realmMode) return;
+    const measure = () => setRowFit(Math.max(1, Math.floor((el.clientWidth - ICON_MORE_W) / ICON_PITCH)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [realmMode]);
+  const maxVisible = realmMode && rowFit > 0 ? rowFit : unitSelected ? 1 : short ? MAX_VISIBLE_SHORT : MAX_VISIBLE;
   const maxVisRef = useRef(maxVisible);
   useEffect(() => {
     maxVisRef.current = maxVisible;
@@ -462,7 +477,7 @@ export default function NoticeStack({ bus, time }: NoticeStackProps) {
       data-realm={realmMode || undefined}
       data-unit={unitSelected || undefined}
     >
-      <div className={styles.stack} aria-live="polite">
+      <div ref={stackRef} className={styles.stack} aria-live="polite">
         {visible.map((it) => (
           <NoticeCard
             key={it.n.id}

@@ -735,6 +735,8 @@ export interface LotView {
   profit: number;
   /** 0..1 construction progress (1 = working). */
   progress: number;
+  /** GDD §6h: obra points still to spend on the level being built (0 = working). */
+  obraLeft?: number;
   owner: 0 | 1 | 2;
   /** Methods the realm may pick now (bit i = method i unlocked). */
   methodsMask: number;
@@ -761,6 +763,11 @@ export interface CityEconView {
   area: number[];
   /** Deposits within reach (ids). */
   deposits: number[];
+  /**
+   * Per deposit (same order), the sim's build verdict: "ok", "freeLand", "otherRealm", "noReserve",
+   * "hidden" (needs an Idea), "inactive" (Saara Verde gone) or "otherTown:<name>" (worked by that town).
+   */
+  depositWhy?: string[];
   /** M5 Teia: id and name of the Feira this town belongs to (web node; 0 = none yet → capital Feira). */
   feiraNode?: number;
   feiraName?: string;

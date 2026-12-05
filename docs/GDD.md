@@ -373,6 +373,20 @@ Inspirado em grand strategy (EU4, Victoria 3, Civ6), com nomes e forma próprios
 - **Secessões e levantes** nascem Chefia se as cidades que saem somam ao menos metade do limite de Chefia (15 mil); senão, Tribo. A união tribal vira Chefia ao somar 30 mil.
 - **Calibragem (sim 300 anos, seed A7F3):** 40 reinos vivos ao fim (meta ~40); com 80 mil eram 86, com 100 mil 52, com 120 mil 28.
 
+## 6h. Filas de produção à vista — pedido do usuário, 2026-12-04
+
+- **Ao lado (à esquerda) da placa de cada cidade sua:** um medalhão com o ícone da unidade (ou navio) que a cidade está produzindo agora, com um anel dourado que enche conforme o progresso e um selo "+N" quando há mais itens na fila. Passar o mouse mostra a fila inteira com os dias que faltam. Ao terminar, o medalhão some (ou passa ao próximo item).
+- **Painel "Obras" no canto superior direito**, na mesma coluna de Unidades e Diplomacia (recolhível como eles): para cada cidade com prédios em construção, o nome da cidade e cada obra com o nível que está sendo erguido, barra de progresso e tempo estimado. Clicar numa linha abre a janela da cidade e voa até ela.
+- O progresso das obras passa a ser real (antes o lote mostrava só "em obra 0%"): obra feita ÷ obra do nível. O tempo estimado usa a obra por mês da cidade, que gasta nos lotes em ordem.
+- Só para as cidades do jogador; nada muda na simulação.
+
+### 6h.1 Correções do mesmo dia (pedidos do usuário, 2026-12-04)
+
+- **Motivo da jazida = motivo da ordem:** o cartão da cidade não adivinha mais se uma jazida serve; ele mostra o veredito da própria simulação (o mesmo que aceita ou recusa a obra): ao alcance, em uso por esta cidade, em terra livre, em terra de outro reino, esgotada, precisa de Ideia, só no Saara Verde, ou **já é explorada por <cidade>** (cada jazida serve a uma obra só). Uma cidade recém-fundada calcula a sua lista na hora, sem esperar o primeiro mês.
+- **Geografia de cidade-estado (revolta):** a força "Costa recortada, ilhas e serras" mede só o relevo recortado da costa e das serras; **costa reta não conta** (antes quase toda cidade litorânea do Velho Mundo levava +60), a ligação com a capital por rio, Veio ou Rota da Coroa **corta pela metade**, e ela **não tem nada a ver** com o território da cidade ainda não encostar no da capital.
+- **Guarnição na hora:** a guarnição é lida das hostes paradas no momento (não de um índice diário), então vale assim que a hoste para, mesmo com o jogo pausado. Só tropa com 100 homens ou mais conta; colonos e exploradores não.
+- **Fileira de avisos:** os medalhões de aviso correm na linha dos botões do reino, do fim deles até perto da coluna da direita, e cabem **tantos quanto a largura da tela** permite (19 numa tela de 1600 px, 4 num celular deitado); o resto espera em "+N avisos".
+
 ## 7. Guerra (M2)
 
 - Exércitos são tokens livres. Tocar → tocar destino → prévia da rota curva (string-pulling + Catmull-Rom) com ETA, trechos coloridos (atrito vermelho, embarque azul, travessia de rio âmbar) → tocar de novo para confirmar, ou arrastar.

@@ -6,7 +6,7 @@
  * the row of round buttons right under the card: Lume, Pesquisa, Livro de Contas, Diplomacia,
  * Ranking, Enciclopédia.
  */
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type { Bus } from "@/game/core/bus";
 import type { SfxName } from "@/game/core/types";
 import Flag from "../flags/Flag";
@@ -176,6 +176,29 @@ export default function ShellBar({ bus }: { bus: Bus }) {
   useCrownData(crown);
   useEcon(econ);
   const codex = useCodex();
+  // The notice icon row runs along this bar's line, from its right end to the right column: publish where.
+  const barRef = useRef<HTMLDivElement>(null);
+  const hasPlayer = crown.player !== 0;
+  useEffect(() => {
+    const el = barRef.current;
+    const root = document.documentElement;
+    if (!el) return;
+    const put = () => {
+      const r = el.getBoundingClientRect();
+      root.style.setProperty("--shell-bar-right", `${Math.ceil(r.right)}px`);
+      root.style.setProperty("--shell-bar-top", `${Math.round(r.top)}px`);
+    };
+    put();
+    const ro = new ResizeObserver(put);
+    ro.observe(el);
+    window.addEventListener("resize", put);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", put);
+      root.style.removeProperty("--shell-bar-right");
+      root.style.removeProperty("--shell-bar-top");
+    };
+  }, [hasPlayer]);
   if (!crown.player) return null;
   const lume = Math.floor(crown.data.realm?.lume ?? 0);
   const win = shell.window;
@@ -188,7 +211,7 @@ export default function ShellBar({ bus }: { bus: Bus }) {
     shell.toggle(w);
   };
   return (
-    <div className={styles.shellBar} role="toolbar" aria-label="Painéis do reino">
+    <div ref={barRef} className={styles.shellBar} role="toolbar" aria-label="Painéis do reino">
       <ShellBtn
         label="Lume"
         hint="[[lume|Lume]]: Profecia, Rei-Nume, Heróis e Relicários."

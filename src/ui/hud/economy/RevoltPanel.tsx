@@ -46,7 +46,7 @@ const FACTOR_HELP: Partial<Record<RevoltFactor["key"], string>> = {
   culture: "Gente de outra cultura obedece menos. Cultura irmã pesa menos que uma estrangeira.",
   legitimacy: "A legitimidade do governante acalma todas as cidades.",
   overext: "Reino grande demais para o seu estágio: cada cidade a mais pesa.",
-  frag: "Terra fragmentada, ilhas e penínsulas longe da capital puxam para um governo próprio.",
+  frag: "Geografia, não território: uma cidade em costa recortada, ilha, península ou serra, numa região densa do Velho Mundo e longe da capital, puxa para ser cidade-estado. Costa reta não conta. Ligada à capital por rio, Veio ou Rota da Coroa, a força cai pela metade. Território que ainda não encosta no da capital não pesa.",
   link: "Rio, Veio ou uma [[rotas-da-coroa|Rota da Coroa]] ligando a cidade à capital.",
   war: "O cansaço de guerra do reino.",
   garrison: "Uma [[exercito|hoste]] própria parada na cidade (a até ~22 km, sem rota e fora de batalha). Mais homens, mais calma.",
@@ -207,7 +207,7 @@ export default function RevoltPanel({ bus, sid, name }: { bus: Bus; sid: number;
               </Tip>
               {view && (
                 <>
-                  <Tip text="Uma hoste própria parada na cidade (a até ~22 km, sem rota e fora de batalha) reduz a revolta e o tamanho de um levante, e impede que a cidade adira a um levante vizinho.">
+                  <Tip text="Uma hoste própria parada na cidade (a até ~22 km, sem rota e fora de batalha) reduz a revolta e o tamanho de um levante, e impede que a cidade adira a um levante vizinho. Só tropa conta, com 100 homens ou mais: colonos e exploradores não são guarnição. Vale na hora em que a hoste para.">
                     <span className={styles.revoltChip} data-on={view.garrisonMen >= 100 || undefined}>
                       ⚔ {view.garrisonMen >= 100 ? `Guarnição: ${fmtNum(view.garrisonMen)} homens` : "Sem guarnição"}
                     </span>

@@ -25,6 +25,7 @@ import GoodIcon from "../economy/GoodIcon";
 import { GOODS_UI, fmtNum } from "../economy/meta";
 import { Term, Tip } from "../codex/Tip";
 import UnitPanel from "./UnitPanel";
+import BuildsPanel from "./BuildsPanel";
 import styles from "./Shell.module.css";
 
 const FOLD_KEY = "topkings.diploPanelFolded";
@@ -124,11 +125,12 @@ function fmtSpan(days: number): string {
   return `há ${y} ${y === 1 ? "ano" : "anos"}`;
 }
 
-/** The unit panel and the diplomacy panel stacked in the top-right column (they share its height). */
+/** The unit, works (GDD §6h) and diplomacy panels stacked in the top-right column (they share its height). */
 export function ShellRightColumn({ bus }: { bus: Bus }) {
   return (
     <div className={styles.rightCol}>
       <UnitPanel bus={bus} />
+      <BuildsPanel bus={bus} />
       <DiploPanel bus={bus} />
     </div>
   );

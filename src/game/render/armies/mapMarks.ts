@@ -20,6 +20,19 @@ import { ARMY_FLAG, SETTLEMENT_FLAG, SIM_H, SIM_W, type ArmyInfo, type FlagSpec,
 import { fmtPop, getMapOverlay, releaseMapOverlay, type ArmyBadge, type AttrIcon, type AttrTier, type CityPlate, type MapOverlay, type PlateRevolt } from "./mapOverlay";
 import { REVOLT_FLAG, REVOLT_LABEL, REVOLT_TOP, type CityRevoltBlock } from "../../sim/society/revolt";
 import { RISE_MONTHS } from "../../sim/society/tuning";
+import { UNIT_DEFS } from "../../sim/war/units";
+import { SHIP_DEFS } from "../../sim/war/naval";
+import { UNIT_DEFAULT_GLYPH, UNIT_GLYPH } from "@/ui/hud/diplo/m5View";
+import { SHIP_GLYPH } from "@/ui/hud/navy/NavyHud";
+
+/** One queued build on a plate: unit or ship, its days and progress. */
+interface QueuedBuild {
+  label: string;
+  glyph: string;
+  ship: boolean;
+  start: number;
+  done: number;
+}
 
 /** What the badge needs from a drawn host (armies/index.ts UnitRec). */
 export interface MarkUnit {
@@ -285,6 +298,22 @@ export class MapMarks {
       if (sg.state !== "investing" && sg.state !== "starving" && sg.state !== "breached") continue;
       (sieges ??= new Map()).set(sg.settlementId, sg);
     }
+    // GDD §6h: the player's unit and ship queues by town (the plate medallion shows the one in work).
+    const snap = this.ctx.sim.snapshot;
+    const today = snap?.day ?? 0;
+    let queues: Map<number, QueuedBuild[]> | null = null;
+    for (const b of snap?.unitBuilds ?? []) {
+      const def = (UNIT_DEFS as Record<string, { label: string } | undefined>)[b.kind];
+      const list = (queues ??= new Map()).get(b.settlementId) ?? [];
+      list.push({ label: def?.label ?? String(b.kind), glyph: UNIT_GLYPH[b.kind] ?? UNIT_DEFAULT_GLYPH, ship: false, start: b.startDay, done: b.doneDay });
+      queues.set(b.settlementId, list);
+    }
+    for (const b of snap?.shipBuilds ?? []) {
+      const def = (SHIP_DEFS as Record<string, { label: string } | undefined>)[b.kind];
+      const list = (queues ??= new Map()).get(b.settlementId) ?? [];
+      list.push({ label: def?.label ?? String(b.kind), glyph: SHIP_GLYPH[b.kind] ?? UNIT_DEFAULT_GLYPH, ship: true, start: b.startDay, done: b.doneDay });
+      queues.set(b.settlementId, list);
+    }
     const cand = this.cand;
     cand.length = 0;
     for (let i = 0; i < this.n; i++) {
@@ -319,6 +348,7 @@ export class MapMarks {
         if (rf & (REVOLT_FLAG.risk | REVOLT_FLAG.imminent | REVOLT_FLAG.risen)) extra += 18;
         if (this.revoltMode && !(rf & REVOLT_FLAG.capital)) extra += 32;
       }
+      if (own && queues?.has(this.sid[i])) extra += 64; // GDD §6h queue medallion (left side; symmetric box)
       cand.push({ i, sx: this.sxy.sx, sy: this.sxy.sy, w: name.length * 7 + 62 + extra, pri, y: 0 });
     }
     cand.sort((a, b) => b.pri - a.pri);
@@ -361,6 +391,15 @@ export class MapMarks {
         const o = item.revolt;
         if (!pr) item = { ...item, revolt: undefined };
         else if (!o || o.tier !== pr.tier || o.pct !== pr.pct || o.text !== pr.text || o.chip !== pr.chip) item = { ...item, revolt: pr };
+        this.plateCache.set(id, item);
+      }
+      // GDD §6h: the unit / ship in work above the plate (gold ring = progress, +N = more queued)
+      const ql = own(this.pol[i], this.player) ? queues?.get(id) : undefined;
+      const pq = ql && ql.length ? plateQueue(ql, today) : undefined;
+      if (pq || item.queue) {
+        const o = item.queue;
+        if (!pq) item = { ...item, queue: undefined };
+        else if (!o || o.glyph !== pq.glyph || o.more !== pq.more || Math.abs(o.p - pq.p) > 0.01 || o.text !== pq.text) item = { ...item, queue: pq };
         this.plateCache.set(id, item);
       }
       // a besieged town carries the siege bar on its plate (progress toward the fall)
@@ -481,4 +520,21 @@ export class MapMarks {
     if (this.ov) releaseMapOverlay(this.canvas);
     this.ov = null;
   }
+}
+
+function own(pol: number, player: number): boolean {
+  return pol !== 0 && pol === player;
+}
+
+/** GDD §6h: the plate's queue medallion — the build in work (earliest start), its progress and the list. */
+function plateQueue(list: QueuedBuild[], today: number): NonNullable<CityPlate["queue"]> {
+  const q = list.slice().sort((a, b) => a.start - b.start || a.done - b.done);
+  const cur = q[0];
+  const span = Math.max(1, cur.done - cur.start);
+  const p = Math.max(0, Math.min(1, (today - cur.start) / span));
+  const lines = q.map((b, k) => {
+    const left = Math.max(0, Math.ceil(b.done - today));
+    return `${k === 0 ? "⚒ " : `${k + 1}. `}${b.label}: ${left > 0 ? `${left} ${left === 1 ? "dia" : "dias"}` : "pronta"}`;
+  });
+  return { glyph: cur.glyph, ship: cur.ship, p, more: q.length - 1, text: lines.join(" | ") };
 }

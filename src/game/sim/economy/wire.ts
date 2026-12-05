@@ -12,7 +12,11 @@ import { createCoreParts } from "./construction";
 import { createBaseline, setBaselineArmyRows } from "./baseline";
 import { generateDeposits, areaPotentials, depositRevealed, depositActive } from "./deposits";
 import { ideaBit, methodsMaskFor } from "./catalog";
-import { SLOT_DEPOSITS } from "./production";
+import { SLOT_DEPOSITS, cacheDeposits } from "./production";
+import { MAX_LOTS } from "./types";
+
+/** View-only scratch for depositVerdicts (a fresh list for a town not adopted yet). */
+const SCRATCH_CORE = { deposits: [] as Deposit[], slotDeps: new Int32Array(SLOT_DEPOSITS).fill(-1) };
 import type { Deposit, DepositView } from "./types";
 import { installEconomyAi } from "../ai/economy";
 import { DAYS_PER_YEAR, START_YEAR_AS } from "../../core/types";
@@ -211,6 +215,43 @@ export function wireEconomy(econ: EconomyImpl, host: EconHost): void {
         if (v >= 0) out.push(v);
       }
       return out;
+    },
+    depositVerdicts(slot, polity, lon, lat) {
+      const c = core.core();
+      let ids: number[] = [];
+      for (let k = 0; k < SLOT_DEPOSITS; k++) {
+        const v = c.slotDeps[slot * SLOT_DEPOSITS + k];
+        if (v >= 0) ids.push(v);
+      }
+      // A town founded this month has no list yet (the core adopts it on its first month): show
+      // the list it will get (same rule), never an empty one.
+      if (ids.length === 0) {
+        SCRATCH_CORE.deposits = c.deposits;
+        cacheDeposits(SCRATCH_CORE as never, 0, lon, lat);
+        ids = [];
+        for (let k = 0; k < SLOT_DEPOSITS; k++) if (SCRATCH_CORE.slotDeps[k] >= 0) ids.push(SCRATCH_CORE.slotDeps[k]);
+      }
+      const green = deps.saharaGreen();
+      const ideas = host.ideas.adopted(polity);
+      const why: string[] = [];
+      const bySlot: number[] = [];
+      for (const d of ids) {
+        const dep = deposits[d];
+        let w = "ok";
+        let by = -1;
+        const own = deps.cellOwner ? deps.cellOwner(dep.cell) : polity;
+        if (!depositActive(dep, green)) w = "inactive";
+        else if (!depositRevealed(dep, ideas, revealBit[d])) w = "hidden";
+        else if (own !== polity) w = own ? "otherRealm" : "freeLand";
+        else if (c.depReserve.length > d && c.depReserve[d] === 0) w = "noReserve";
+        else if (c.depLot.length > d && c.depLot[d] >= 0 && ((c.depLot[d] / MAX_LOTS) | 0) !== slot) {
+          w = "otherTown";
+          by = (c.depLot[d] / MAX_LOTS) | 0;
+        }
+        why.push(w);
+        bySlot.push(by);
+      }
+      return { ids, why, bySlot };
     },
     depositViews(viewer, day) {
       // Map-level data: resend on viewer/Ideas change or once a year (exhaustion / exploitation).

@@ -39,6 +39,8 @@ export interface CityPlate {
   siege?: { p: number; text: string };
   /** GDD §6f revolt medallion (risk / imminent / risen) or, in the Revolta map mode, the % chip. */
   revolt?: PlateRevolt;
+  /** GDD §6h: the player's unit / ship in work (glyph path, 0..1 progress, more queued, tooltip lines joined " | "). */
+  queue?: { glyph: string; ship: boolean; p: number; more: number; text: string };
 }
 
 /** A plate's revolt mark: tier, revolt % and the tooltip lines (joined with " | "). */
@@ -105,10 +107,26 @@ const CSS = `
 .tkmo-in{animation:tkmo-pop .42s cubic-bezier(.2,1.5,.4,1) both}
 @keyframes tkmo-pop{from{transform:translateY(5px) scale(.7);opacity:0}to{transform:none;opacity:1}}
 .tkmo-anc{transform:translate(-50%,-100%)}
-.tkmo-city{display:flex;align-items:center;gap:4px;padding:1px 7px 1px 3px;border-radius:9px;white-space:nowrap;
+.tkmo-city{position:relative;display:flex;align-items:center;gap:4px;padding:1px 7px 1px 3px;border-radius:9px;white-space:nowrap;
  background:linear-gradient(#f7ecd2,#e3cfa4);color:#3a2612;border:1px solid rgba(90,60,25,.55);box-shadow:0 2px 5px rgba(20,12,4,.38),inset 0 1px 0 rgba(255,255,255,.55);
  font-size:11px;line-height:15px;font-weight:700;letter-spacing:.02em}
 .tkmo-city.s1{font-size:12px;line-height:16px}.tkmo-city.s2{font-size:13.5px;line-height:18px;padding:2px 8px 2px 4px}
+.tkmo-q{position:absolute;right:calc(100% + 6px);top:50%;width:26px;height:26px;margin-top:-13px;display:grid;place-items:center;pointer-events:auto;cursor:help;color:#3a2612;
+ animation:tkmo-qin .45s cubic-bezier(.2,1.5,.4,1) both}
+.tkmo-q .ring{position:absolute;inset:0;border-radius:50%;background:conic-gradient(#f6c94a var(--q),rgba(60,38,14,.55) 0);box-shadow:0 2px 6px rgba(20,12,4,.45),0 0 8px rgba(246,201,74,.45);transition:background .4s}
+.tkmo-q .ring::after{content:"";position:absolute;inset:3px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fffaf0,#efdcae 70%,#d9bf86);box-shadow:inset 0 0 0 1px rgba(90,60,25,.5)}
+.tkmo-q.ship .ring::after{background:radial-gradient(circle at 35% 30%,#f2fbff,#bcdcef 70%,#8fbad6)}
+.tkmo-q svg{position:relative;width:15px;height:15px;animation:tkmo-qbob 2.4s ease-in-out infinite}
+.tkmo-q .more{position:absolute;right:-9px;top:-5px;min-width:15px;padding:0 3px;border-radius:8px;background:linear-gradient(#a3241a,#6e130c);color:#fff3d6;font-size:9.5px;line-height:14px;font-weight:800;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.5),0 0 0 1px #f6d98a}
+.tkmo-q::before{content:"";position:absolute;right:-6px;top:50%;width:6px;height:1px;margin-top:-.5px;background:rgba(246,217,138,.8)}
+.tkmo-q .tt{display:none;position:absolute;bottom:31px;left:0;background:linear-gradient(#f7ecd2,#e8d6ae);color:#3a2612;border:1px solid #9a7a40;border-radius:6px;
+ padding:4px 9px 5px;font-size:11px;line-height:14.5px;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.4);font-weight:600;text-align:left;z-index:2}
+.tkmo-q .tt b{display:block;font-size:12.5px;font-weight:800;color:#6a4a12}
+.tkmo-q .tt small{display:block;font-size:10px;font-style:italic;opacity:.7;margin-top:2px}
+.tkmo-q:hover .tt{display:block}
+@keyframes tkmo-qin{from{transform:translateX(6px) scale(.4);opacity:0}to{transform:none;opacity:1}}
+@keyframes tkmo-qbob{0%,100%{transform:translateY(0)}50%{transform:translateY(-1px) rotate(-4deg)}}
+@media (prefers-reduced-motion: reduce){.tkmo-q,.tkmo-q svg{animation:none}}
 .tkmo-siege{display:flex;align-items:center;gap:3px;margin-left:2px}.tkmo-siege::before{content:"⚔";font-size:11px;color:#ffd9c9;text-shadow:0 1px 2px rgba(0,0,0,.8)}.tkmo-siege .tkmo-bar{width:34px;height:6px}
 .tkmo-rv{position:relative;pointer-events:auto;cursor:help;flex:none;display:grid;place-items:center;width:15px;height:15px;margin:0 -2px 0 1px;border-radius:50%;
  box-shadow:0 0 0 1px rgba(40,20,6,.85),0 1px 3px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.45)}
@@ -278,6 +296,30 @@ function RevoltMark({ r }: { r: PlateRevolt }): ReactElement {
   );
 }
 
+/** GDD §6h: the build in work above a town plate — glyph in a gold progress ring, "+N" when more wait. */
+function QueueMark({ q }: { q: NonNullable<CityPlate["queue"]> }): ReactElement {
+  const deg = Math.round(Math.max(0.03, q.p) * 360);
+  const lines = q.text.split(" | ");
+  return (
+    <span className={`tkmo-q${q.ship ? " ship" : ""}`} style={{ ["--q" as string]: `${deg}deg` }}>
+      <span className="ring" />
+      <svg viewBox="-12 -12 24 24" aria-hidden>
+        <path d={q.glyph} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      {q.more > 0 && <b className="more">+{q.more}</b>}
+      <span className="tt">
+        <b>{q.ship ? "Estaleiro" : "Em produção"}</b>
+        {lines.map((l, i) => (
+          <span key={i} style={{ display: "block" }}>
+            {l}
+          </span>
+        ))}
+        <small>Abra a cidade para mudar a fila</small>
+      </span>
+    </span>
+  );
+}
+
 const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement {
   const fs = it.size === 2 ? 16 : it.size === 1 ? 14 : 12;
   return (
@@ -292,6 +334,7 @@ const CityView = memo(function CityView({ it }: { it: CityPlate }): ReactElement
           {it.revolt.pct}%
         </span>
       )}
+      {it.queue && <QueueMark q={it.queue} />}
       {it.siege && (
         <div className="tkmo-hint tkmo-siege">
           <div className="tkmo-bar red">
@@ -390,7 +433,7 @@ const Holder = memo(
 );
 
 function sigOf(it: OverlayItem): string {
-  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}|${it.siege ? `${Math.round(it.siege.p * 50)}${it.siege.text}` : ""}|${it.revolt ? `${it.revolt.tier}${it.revolt.pct}${it.revolt.chip ? 1 : 0}${it.revolt.text}` : ""}`;
+  if (it.kind === "city") return `${it.name}|${it.pop}|${it.rel}|${it.capital ? 1 : 0}|${it.size}|${flagSig(it.flag)}|${it.siege ? `${Math.round(it.siege.p * 50)}${it.siege.text}` : ""}|${it.revolt ? `${it.revolt.tier}${it.revolt.pct}${it.revolt.chip ? 1 : 0}${it.revolt.text}` : ""}|${it.queue ? `${it.queue.glyph.length}${Math.round(it.queue.p * 60)}${it.queue.more}${it.queue.text}` : ""}`;
   if (it.kind === "fleet") return `f|${it.tier}|${Math.round(it.fill * 20)}|${it.supply}|${it.supplyText}|${it.ships}|${it.rel}|${flagSig(it.flag)}`;
   return `${it.tier}|${Math.round(it.fill * 20)}|${it.colony}|${it.rel}|${it.reasons.map((r) => r.icon + r.text).join(",")}|${flagSig(it.flag)}`;
 }

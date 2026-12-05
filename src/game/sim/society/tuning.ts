@@ -365,6 +365,8 @@ export const POLIS_MIN = 0.12;
  *  Strong on purpose: ~120 km from the capital in a rugged dense land is enough to drift free. */
 export const POLIS_LOYALTY = 5;
 export const POLIS_FULL = 0.3;
+/** Ruggedness of a straight coast (half sea around: density.ts gives ~0.49); the polis pull counts only what is above it. */
+export const POLIS_STRAIGHT_COAST = 0.5;
 export const POLIS_KM = 60;
 /** Extra pull when the town and its capital are on different shores (a sea or a high range between). */
 export const POLIS_SPLIT_LOYALTY = 2;

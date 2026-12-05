@@ -832,10 +832,11 @@ export class WarEngine {
   garrisonAt(polity: number, lon: number, lat: number): number {
     const S = this.S;
     if (!S.order.length) return 0;
+    // Straight scan of the hosts (not the day's spatial hash): a host that arrived after the hash was
+    // built, or while the game is paused, counts at once in the city card (bug 2026-12-04).
     let men = 0;
-    this.near(lon, lat, GARRISON_KM, (s) => {
-      if (S.polity[s] === polity && S.kind[s] === 0 && !S.routes[s] && !S.battle[s] && kmBetween(lon, lat, S.lon[s], S.lat[s]) <= GARRISON_KM) men += S.men[s];
-    });
+    for (const s of S.order)
+      if (S.polity[s] === polity && S.kind[s] === 0 && !S.routes[s] && !S.battle[s] && Math.abs(S.lat[s] - lat) < 0.3 && kmBetween(lon, lat, S.lon[s], S.lat[s]) <= GARRISON_KM) men += S.men[s];
     return men;
   }
 

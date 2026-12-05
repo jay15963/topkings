@@ -169,7 +169,7 @@ export const REVOLT_LABEL: Record<RevoltFactor["key"], string> = {
   culture: "Cultura diferente",
   legitimacy: "Legitimidade da coroa",
   overext: "Reino grande demais",
-  frag: "Terra fragmentada / ilhas",
+  frag: "Costa recortada, ilhas e serras",
   link: "Ligação por rio, Veio ou Rota da Coroa",
   war: "Guerra",
   garrison: "Guarnição",

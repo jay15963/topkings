@@ -893,22 +893,22 @@
 }
 
 /* ------------------------------------------------------------------ M5 notice icons (GDD §6c) */
-/* With a realm, notices are a row of medallion ICONS to the right of the realm card (TopBar publishes
-   its width in --realm-card-w), grand-strategy style: hovering one unfolds its parchment card below it,
+/* With a realm, notices are a row of medallion ICONS on the panel-button line, from the end of the
+   ShellBar (it publishes --shell-bar-right / --shell-bar-top) to just before the right column; as many as fit, grand-strategy style: hovering one unfolds its parchment card below it,
    a click opens the central decision modal, a right-swipe / Delete dismisses it. */
 .root[data-realm] .stack {
-  top: calc(var(--safe-top) + 12px);
-  left: calc(var(--safe-left) + 12px + var(--realm-card-w, 360px) + 14px);
-  right: calc(var(--safe-right) + 300px);
+  top: var(--shell-bar-top, calc(var(--safe-top) + 74px));
+  left: calc(var(--shell-bar-right, 360px) + 16px);
+  right: calc(var(--safe-right) + 244px);
   width: auto;
   flex-direction: row;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: flex-start;
   gap: 6px;
 }
 .root[data-realm][data-left] .stack {
-  left: calc(var(--safe-left) + 300px);
-  right: calc(var(--safe-right) + 12px + var(--realm-card-w, 360px) + 14px);
+  left: calc(var(--safe-left) + 244px);
+  right: calc(100vw - var(--shell-bar-right, 360px) + 16px);
   flex-direction: row-reverse;
 }
 .root[data-realm] .slot {

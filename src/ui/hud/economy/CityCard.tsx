@@ -547,25 +547,52 @@ export function depositsNear(store: EconStore, c: CityEconView): NearDeposit[] {
     if (Math.abs(d.lat - at.lat) > 2.5) continue;
     const km = kmBetween(at.lon, at.lat, d.lon, d.lat);
     if (km > DEPOSIT_REACH_KM * 2) continue;
-    const mine = c.deposits.includes(d.id);
+    const k = c.deposits.indexOf(d.id);
+    const mine = k >= 0;
     const owner = ownerAt ? ownerAt(d.lon, d.lat) : me;
-    const outside = owner !== me;
-    const why = d.exhausted
-      ? "esgotada"
-      : km > DEPOSIT_REACH_KM
-        ? `fora da área de segurança (${Math.round(km)} km; a área tem ${DEPOSIT_REACH_KM} km)`
+    // The sim's own build verdict (same rule as the order) wins over anything read from the map.
+    const v = mine ? c.depositWhy?.[k] : undefined;
+    let why: string;
+    let usable: boolean;
+    if (km > DEPOSIT_REACH_KM) {
+      why = `fora da área de segurança (${Math.round(km)} km; a área tem ${DEPOSIT_REACH_KM} km)`;
+      usable = false;
+    } else if (v) {
+      usable = v === "ok";
+      why =
+        v === "ok"
+          ? d.exploited
+            ? "em uso por esta cidade"
+            : "ao alcance"
+          : v === "freeLand"
+            ? "em terra livre: o território das suas cidades cresce com a população até ela"
+            : v === "otherRealm"
+              ? `em terra de ${realmShort(store, owner, me)}: jazida de outro reino nunca é usada`
+              : v === "noReserve"
+                ? "esgotada"
+                : v === "hidden"
+                  ? "precisa de uma Ideia para ser explorada"
+                  : v === "inactive"
+                    ? "só existe enquanto durar o Saara Verde"
+                    : v.startsWith("otherTown:")
+                      ? `já é explorada por ${v.slice(10)}: cada jazida serve a uma obra só`
+                      : "já é explorada por outra cidade sua: cada jazida serve a uma obra só";
+    } else {
+      usable = false;
+      const outside = owner !== me;
+      why = d.exhausted
+        ? "esgotada"
         : outside
           ? owner
             ? `em terra de ${realmShort(store, owner, me)}: jazida de outro reino nunca é usada`
-            : "em terra livre: o território da cidade cresce com a população até ela"
-          : mine
-          ? d.exploited
-            ? "em uso"
-            : "ao alcance"
+            : "em terra livre: o território das suas cidades cresce com a população até ela"
           : d.exploited
-            ? "em uso por outra cidade"
-            : "ao alcance, mas a cidade já tem outras 6 jazidas na lista";
-    out.push({ id: d.id, good: d.good, km, usable: mine && !d.exhausted && !outside && km <= DEPOSIT_REACH_KM, why });
+            ? "já é explorada por outra cidade sua: cada jazida serve a uma obra só"
+            : c.deposits.length >= 6
+              ? "fora da lista desta cidade: cada cidade usa até 6 jazidas (a mais próxima de cada bem primeiro)"
+              : "fora do alcance desta cidade";
+    }
+    out.push({ id: d.id, good: d.good, km, usable, why });
   }
   out.sort((a, b) => a.km - b.km);
   return out;
